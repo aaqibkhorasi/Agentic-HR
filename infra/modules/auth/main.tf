@@ -58,13 +58,11 @@ resource "aws_cognito_user_pool" "this" {
     }
   }
 
-  dynamic "lambda_config" {
-    for_each = var.pre_token_generation_lambda_arn == null ? [] : [var.pre_token_generation_lambda_arn]
-    content {
-      pre_token_generation_config {
-        lambda_arn     = lambda_config.value
-        lambda_version = "V2_0"
-      }
+  # Copies tenant_id, employee_id and role into every access token (see lambda.tf).
+  lambda_config {
+    pre_token_generation_config {
+      lambda_arn     = aws_lambda_function.pre_token.arn
+      lambda_version = "V2_0"
     }
   }
 }

@@ -9,4 +9,5 @@ module "auth" {
 
   name_prefix         = local.name_prefix
   deletion_protection = false
+  lambda_source_dir   = "${path.root}/../../../auth"
 }

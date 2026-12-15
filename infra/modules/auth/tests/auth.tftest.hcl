@@ -3,12 +3,41 @@ mock_provider "aws" {
     defaults = {
       id       = "us-east-1_TestPool"
       endpoint = "cognito-idp.us-east-1.amazonaws.com/us-east-1_TestPool"
+      arn      = "arn:aws:cognito-idp:us-east-1:111111111111:userpool/us-east-1_TestPool"
+    }
+  }
+
+  mock_resource "aws_lambda_function" {
+    defaults = {
+      arn = "arn:aws:lambda:us-east-1:111111111111:function:agentic-hr-test-pre-token"
+    }
+  }
+
+  mock_resource "aws_iam_role" {
+    defaults = {
+      arn = "arn:aws:iam::111111111111:role/agentic-hr-test-pre-token"
+    }
+  }
+
+  mock_resource "aws_cloudwatch_log_group" {
+    defaults = {
+      arn = "arn:aws:logs:us-east-1:111111111111:log-group:/aws/lambda/agentic-hr-test-pre-token"
+    }
+  }
+}
+
+mock_provider "archive" {
+  mock_data "archive_file" {
+    defaults = {
+      output_path         = "build/pre_token.zip"
+      output_base64sha256 = "dGVzdA=="
     }
   }
 }
 
 variables {
-  name_prefix = "agentic-hr-test"
+  name_prefix       = "agentic-hr-test"
+  lambda_source_dir = "../../../auth"
 }
 
 run "users_cannot_sign_themselves_up" {
@@ -90,21 +119,66 @@ run "deletion_protection_follows_variable" {
   }
 }
 
-run "no_pre_token_trigger_by_default" {
-  assert {
-    condition     = length(aws_cognito_user_pool.this.lambda_config) == 0
-    error_message = "No Lambda trigger should be attached unless an ARN is given."
-  }
-}
-
-run "pre_token_trigger_attached_when_given" {
-  variables {
-    pre_token_generation_lambda_arn = "arn:aws:lambda:us-east-1:111111111111:function:pre-token"
-  }
-
+run "pre_token_trigger_is_this_function_with_v2" {
   assert {
     condition     = aws_cognito_user_pool.this.lambda_config[0].pre_token_generation_config[0].lambda_version == "V2_0"
     error_message = "The pre token generation trigger must use V2_0 so it can change access tokens."
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool.this.lambda_config[0].pre_token_generation_config[0].lambda_arn == aws_lambda_function.pre_token.arn
+    error_message = "The trigger must point at the module's pre token function."
+  }
+}
+
+run "only_this_pool_can_invoke_the_function" {
+  assert {
+    condition     = aws_lambda_permission.cognito.principal == "cognito-idp.amazonaws.com"
+    error_message = "Only Cognito may invoke the function."
+  }
+
+  assert {
+    condition     = aws_lambda_permission.cognito.source_arn == aws_cognito_user_pool.this.arn
+    error_message = "The invoke permission must be limited to this user pool."
+  }
+}
+
+run "function_runtime_and_limits" {
+  assert {
+    condition     = aws_lambda_function.pre_token.runtime == "python3.12"
+    error_message = "The function must run on Python 3.12."
+  }
+
+  assert {
+    condition     = aws_lambda_function.pre_token.handler == "pre_token.handler"
+    error_message = "The handler must be pre_token.handler."
+  }
+
+  assert {
+    condition     = aws_lambda_function.pre_token.timeout <= 5
+    error_message = "Cognito waits at most 5 seconds for a trigger."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_group.pre_token.retention_in_days == 14
+    error_message = "Logs must be kept for 14 days."
+  }
+}
+
+run "function_role_can_only_write_its_own_logs" {
+  assert {
+    condition = alltrue([
+      for st in jsondecode(aws_iam_role_policy.pre_token_logs.policy).Statement :
+      st.Effect == "Allow" && alltrue([for r in flatten([st.Resource]) : r != "*"])
+    ])
+    error_message = "The function role must not use wildcard resources."
+  }
+
+  assert {
+    condition = toset(flatten([
+      for st in jsondecode(aws_iam_role_policy.pre_token_logs.policy).Statement : flatten([st.Action])
+    ])) == toset(["logs:CreateLogStream", "logs:PutLogEvents"])
+    error_message = "The function role may only write log events."
   }
 }
 

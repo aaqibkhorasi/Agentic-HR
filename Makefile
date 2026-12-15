@@ -1,4 +1,4 @@
-.PHONY: test lint format tf-fmt tf-validate tf-test tf-backend tf-init
+.PHONY: test test-integration lint format tf-fmt tf-validate tf-test tf-backend tf-init
 
 TF_ENVS := infra/envs/dev infra/envs/prod
 TF_ROOTS := infra/bootstrap $(TF_ENVS)
@@ -6,6 +6,13 @@ TF_TESTED_MODULES := $(patsubst %/tests,%,$(wildcard infra/bootstrap/tests infra
 
 test:
 	uv run pytest -q
+
+# Runs against the deployed dev stack. Creates and deletes synthetic users.
+test-integration:
+	@pool=$$(terraform -chdir=infra/envs/dev output -raw user_pool_id) && \
+	client=$$(terraform -chdir=infra/envs/dev output -raw user_pool_client_id) && \
+	AGENTIC_HR_USER_POOL_ID=$$pool AGENTIC_HR_CLIENT_ID=$$client \
+	uv run pytest -q -m integration
 
 lint:
 	uv run ruff check .

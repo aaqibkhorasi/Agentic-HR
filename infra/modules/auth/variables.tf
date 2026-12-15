@@ -20,10 +20,9 @@ variable "user_pool_tier" {
   }
 }
 
-variable "pre_token_generation_lambda_arn" {
-  description = "Optional Lambda that copies identity claims into the access token. The caller grants Cognito permission to invoke it."
+variable "lambda_source_dir" {
+  description = "Directory that holds pre_token.py, the pre token generation handler (the repo's auth/ package)."
   type        = string
-  default     = null
 }
 
 variable "access_token_validity_minutes" {

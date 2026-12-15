@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-PACKAGES = ["agent", "tools", "tools.shared", "rules", "ingest", "seed", "evals"]
+PACKAGES = ["agent", "auth", "tools", "tools.shared", "rules", "ingest", "seed", "evals"]
 
 
 def test_python_version() -> None:
