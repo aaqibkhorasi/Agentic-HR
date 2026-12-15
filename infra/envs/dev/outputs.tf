@@ -27,3 +27,13 @@ output "table_arn" {
   description = "ARN of the application table."
   value       = module.data.table_arn
 }
+
+output "vector_bucket_name" {
+  description = "Vector bucket for policy chunks."
+  value       = module.data.vector_bucket_name
+}
+
+output "policy_index_name" {
+  description = "Shared policy index."
+  value       = module.data.policy_index_name
+}

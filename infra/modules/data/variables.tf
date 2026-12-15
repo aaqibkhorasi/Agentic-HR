@@ -19,3 +19,9 @@ variable "kms_deletion_window_days" {
     error_message = "kms_deletion_window_days must be between 7 and 30."
   }
 }
+
+variable "vectors_force_destroy" {
+  description = "Let terraform destroy the vector bucket even when it holds vectors. Dev only."
+  type        = bool
+  default     = false
+}

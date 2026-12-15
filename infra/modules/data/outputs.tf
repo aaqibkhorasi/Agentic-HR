@@ -17,3 +17,23 @@ output "kms_key_arn" {
   description = "KMS key that encrypts application data."
   value       = aws_kms_key.data.arn
 }
+
+output "vector_bucket_name" {
+  description = "Vector bucket for policy chunks."
+  value       = aws_s3vectors_vector_bucket.policy.vector_bucket_name
+}
+
+output "vector_bucket_arn" {
+  description = "ARN of the policy vector bucket."
+  value       = aws_s3vectors_vector_bucket.policy.vector_bucket_arn
+}
+
+output "policy_index_name" {
+  description = "Shared policy index; every query filters on tenant_id."
+  value       = aws_s3vectors_index.policy.index_name
+}
+
+output "policy_index_arn" {
+  description = "ARN of the policy index."
+  value       = aws_s3vectors_index.policy.index_arn
+}

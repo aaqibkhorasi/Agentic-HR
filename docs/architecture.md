@@ -126,6 +126,13 @@ One DynamoDB table, `hr-agent`, with every partition key starting with `TENANT#<
 - Hours are stored as integers (hours x 100), never floats.
 - Audit items are written once and never updated. Point-in-time recovery is on, and the table is encrypted with a customer managed KMS key.
 
+**Policy index (S3 Vectors)**
+
+- One vector bucket, `<env>-policy-vectors`, with one shared index, `policy-chunks`, encrypted with the same KMS key.
+- Vectors: float32, 1024 dimensions (Titan Text Embeddings v2), cosine distance. A different model or size needs a new index and a re-ingest.
+- Vector key: `<doc_id>#<chunk_no>`, where `doc_id` includes the tenant id.
+- Filterable metadata: `tenant_id`, `doc_id`, `section`, `doc_version`. Non-filterable: `chunk_text`, the text returned to the model.
+
 ## Multi-tenancy and security
 
 The app uses the pool model (shared tables, every row tagged by tenant) with two layers of isolation: application code and IAM.
@@ -133,7 +140,7 @@ The app uses the pool model (shared tables, every row tagged by tenant) with two
 1. **Identity from the token.** Cognito puts `custom:tenant_id`, `employee_id` and `role` in the JWT. Users cannot edit these claims. A pre token generation trigger copies them into the access token as `tenant_id`, `employee_id` and `role`, and refuses sign-in if any is missing or invalid.
 2. **Context, not arguments.** API Gateway verifies the JWT. AgentCore passes the claims to every tool as request context. Tools ignore any tenant or employee id the model supplies.
 3. **IAM as a backstop.** Each tool call assumes a role with a session policy that uses `dynamodb:LeadingKeys` to allow only keys starting with `TENANT#<tenant_id>`. A code bug that asks for another tenant's data is denied by AWS.
-4. **Filtered search.** Every S3 Vectors query filters on `tenant_id` metadata. Option for stricter isolation: one vector index per tenant.
+4. **Filtered search.** Every S3 Vectors query filters on `tenant_id` metadata. IAM cannot limit S3 Vectors queries by metadata, so there is no IAM backstop here: the filter is added in one place in code, from request context, and tests prove a query without a tenant cannot be built. Option for stricter isolation: one vector index per tenant.
 5. **Encryption.** DynamoDB and S3 use a KMS key. Per-tenant keys are a later option for enterprise tenants.
 6. **Least data to the model.** Tools return only the fields the answer needs. Guardrails mask emails and phone numbers in model output.
 7. **Prompt injection.** Policy documents are treated as data. The system prompt says so, Guardrails filters prompt attacks, and since permissions live in code, a successful injection still cannot call a tool the user is not allowed to use.

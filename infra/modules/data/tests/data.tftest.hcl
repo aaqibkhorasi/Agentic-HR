@@ -11,6 +11,36 @@ mock_provider "aws" {
       arn = "arn:aws:dynamodb:us-east-1:111111111111:table/agentic-hr-test-hr-agent"
     }
   }
+
+  mock_resource "aws_s3vectors_vector_bucket" {
+    defaults = {
+      vector_bucket_arn = "arn:aws:s3vectors:us-east-1:111111111111:bucket/agentic-hr-test-policy-vectors"
+    }
+  }
+
+  mock_resource "aws_s3vectors_index" {
+    defaults = {
+      index_arn = "arn:aws:s3vectors:us-east-1:111111111111:bucket/agentic-hr-test-policy-vectors/index/policy-chunks"
+    }
+  }
+
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "111111111111"
+    }
+  }
+
+  mock_data "aws_region" {
+    defaults = {
+      region = "us-east-1"
+    }
+  }
+
+  mock_data "aws_partition" {
+    defaults = {
+      partition = "aws"
+    }
+  }
 }
 
 variables {
@@ -113,5 +143,103 @@ run "outputs" {
   assert {
     condition     = output.kms_key_arn == aws_kms_key.data.arn && output.gsi1_name == "GSI1"
     error_message = "Outputs must give the KMS key ARN and the GSI1 name."
+  }
+}
+
+run "vector_bucket_and_index" {
+  assert {
+    condition     = aws_s3vectors_vector_bucket.policy.vector_bucket_name == "agentic-hr-test-policy-vectors"
+    error_message = "Vector bucket name must be <name_prefix>-policy-vectors."
+  }
+
+  assert {
+    condition     = aws_s3vectors_index.policy.index_name == "policy-chunks" && aws_s3vectors_index.policy.vector_bucket_name == aws_s3vectors_vector_bucket.policy.vector_bucket_name
+    error_message = "Index policy-chunks must live in the policy vector bucket."
+  }
+
+  assert {
+    condition     = aws_s3vectors_index.policy.dimension == 1024 && aws_s3vectors_index.policy.distance_metric == "cosine" && aws_s3vectors_index.policy.data_type == "float32"
+    error_message = "Index must be float32, 1024 dimensions, cosine (Titan Text Embeddings v2)."
+  }
+
+  assert {
+    condition     = toset(aws_s3vectors_index.policy.metadata_configuration[0].non_filterable_metadata_keys) == toset(["chunk_text"])
+    error_message = "chunk_text must be the only non-filterable key, so tenant_id stays filterable."
+  }
+}
+
+run "vector_bucket_encrypted_with_module_kms_key" {
+  assert {
+    condition     = aws_s3vectors_vector_bucket.policy.encryption_configuration[0].sse_type == "aws:kms"
+    error_message = "The vector bucket must use SSE-KMS."
+  }
+
+  assert {
+    condition     = aws_s3vectors_vector_bucket.policy.encryption_configuration[0].kms_key_arn == aws_kms_key.data.arn
+    error_message = "The vector bucket must use the module's KMS key."
+  }
+}
+
+run "key_policy_allows_vector_indexing" {
+  assert {
+    condition = one([
+      for st in jsondecode(aws_kms_key.data.policy).Statement : st
+      if try(st.Principal.Service, "") == "indexing.s3vectors.amazonaws.com"
+    ]).Action == "kms:Decrypt"
+    error_message = "The S3 Vectors indexing service may only call kms:Decrypt."
+  }
+
+  assert {
+    condition = one([
+      for st in jsondecode(aws_kms_key.data.policy).Statement : st
+      if try(st.Principal.Service, "") == "indexing.s3vectors.amazonaws.com"
+      ]).Condition == {
+      StringEquals = { "aws:SourceAccount" = "111111111111" }
+      ArnLike      = { "aws:SourceArn" = "arn:aws:s3vectors:us-east-1:111111111111:bucket/*" }
+    }
+    error_message = "The indexing service statement must be limited to this account's vector buckets."
+  }
+
+  assert {
+    condition = one([
+      for st in jsondecode(aws_kms_key.data.policy).Statement : st
+      if try(st.Principal.AWS, "") == "arn:aws:iam::111111111111:root"
+    ]).Action == "kms:*"
+    error_message = "The account root statement must stay, so IAM policies keep deciding access."
+  }
+
+  assert {
+    condition     = length(jsondecode(aws_kms_key.data.policy).Statement) == 2
+    error_message = "The key policy has exactly two statements."
+  }
+}
+
+run "vectors_force_destroy_follows_variable" {
+  assert {
+    condition     = aws_s3vectors_vector_bucket.policy.force_destroy == false
+    error_message = "force_destroy must be off by default."
+  }
+}
+
+run "vectors_force_destroy_on" {
+  variables {
+    vectors_force_destroy = true
+  }
+
+  assert {
+    condition     = aws_s3vectors_vector_bucket.policy.force_destroy
+    error_message = "vectors_force_destroy = true must set force_destroy."
+  }
+}
+
+run "vector_outputs" {
+  assert {
+    condition     = output.vector_bucket_name == "agentic-hr-test-policy-vectors" && output.vector_bucket_arn == aws_s3vectors_vector_bucket.policy.vector_bucket_arn
+    error_message = "Outputs must give the vector bucket name and ARN."
+  }
+
+  assert {
+    condition     = output.policy_index_name == "policy-chunks" && output.policy_index_arn == aws_s3vectors_index.policy.index_arn
+    error_message = "Outputs must give the policy index name and ARN."
   }
 }
