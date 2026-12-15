@@ -11,3 +11,11 @@ module "auth" {
   deletion_protection = false
   lambda_source_dir   = "${path.root}/../../../auth"
 }
+
+module "data" {
+  source = "../../modules/data"
+
+  name_prefix              = local.name_prefix
+  deletion_protection      = false
+  kms_deletion_window_days = 7
+}

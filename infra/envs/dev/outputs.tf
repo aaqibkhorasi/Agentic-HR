@@ -17,3 +17,13 @@ output "jwks_url" {
   description = "JSON Web Key Set URL for verifying tokens."
   value       = module.auth.jwks_url
 }
+
+output "table_name" {
+  description = "Application DynamoDB table."
+  value       = module.data.table_name
+}
+
+output "table_arn" {
+  description = "ARN of the application table."
+  value       = module.data.table_arn
+}

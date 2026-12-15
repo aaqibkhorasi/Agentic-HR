@@ -107,21 +107,24 @@ One DynamoDB table, `hr-agent`, with every partition key starting with `TENANT#<
 | Tenant | `TENANT#acme` | `META` | name, plan, created\_at, policy\_index |
 | Employee | `TENANT#acme` | `EMP#123` | name, email, role, manager\_id, start\_date |
 | PTO balance | `TENANT#acme#EMP#123` | `BAL#VACATION` | hours\_available, hours\_pending, accrual\_rate, version |
-| PTO request | `TENANT#acme#EMP#123` | `REQ#2027-01-10#r_8f2` | start, end, type, hours, status, approver\_id, task\_token, idempotency\_key |
+| PTO request | `TENANT#acme#EMP#123` | `REQ#2027-01-10#r_8f2` | start, end, type, hours, status, approver\_id, task\_token, idempotency\_key, GSI1PK, GSI1SK |
 | Audit event | `TENANT#acme#AUDIT#2026-12-14` | `TS#<iso>#<event_id>` | actor\_id, tool, inputs, result, session\_id |
 | Usage | `TENANT#acme#USAGE#2026-12` | `DAY#14` | input\_tokens, output\_tokens, requests, est\_cost\_usd |
+| Idempotency record | `TENANT#acme#IDEM#<idempotency_key>` | `IDEM` | request\_id, result, expires\_at (TTL, 7 days) |
 
 **Indexes**
 
-- GSI1 `APPROVER#<tenant>#<manager_id>` / `STATUS#PENDING#<created_at>`: a manager's pending queue.
-- GSI2 `IDEM#<tenant>#<idempotency_key>`: duplicate detection for write tools.
+- GSI1 `TENANT#<tenant>#APPROVER#<manager_id>` / `STATUS#PENDING#<created_at>`: a manager's pending queue. The index key starts with `TENANT#` like every other key, so the `LeadingKeys` guard also limits index queries to one tenant.
+- No index for idempotency. Index reads are eventually consistent and could miss a retry that arrives at the same moment, so duplicate detection uses idempotency records instead (see Consistency).
 
 **Consistency**
 
 - Submitting a request moves hours from `hours_available` to `hours_pending` in one `TransactWriteItems` call, with a condition that enough hours remain. Two requests at once cannot overdraw the balance.
 - The `version` attribute gives optimistic locking on balance updates.
+- Every write tool puts an idempotency record with `attribute_not_exists(PK)` in the same `TransactWriteItems` call as its write. A retry with the same key fails that condition and returns the stored result, so a request is never created twice. Records expire through DynamoDB TTL on `expires_at`.
+- Tenant guard patterns allow `TENANT#<id>` exactly and `TENANT#<id>#*`, never `TENANT#<id>*`, which would also match another tenant whose id starts with the same letters. `tenant_id` can never contain `#`.
 - Hours are stored as integers (hours x 100), never floats.
-- Audit items are written once and never updated. Point-in-time recovery is on.
+- Audit items are written once and never updated. Point-in-time recovery is on, and the table is encrypted with a customer managed KMS key.
 
 ## Multi-tenancy and security
 

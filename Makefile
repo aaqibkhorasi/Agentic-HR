@@ -7,11 +7,12 @@ TF_TESTED_MODULES := $(patsubst %/tests,%,$(wildcard infra/bootstrap/tests infra
 test:
 	uv run pytest -q
 
-# Runs against the deployed dev stack. Creates and deletes synthetic users.
+# Runs against the deployed dev stack. Creates and deletes synthetic users and items.
 test-integration:
 	@pool=$$(terraform -chdir=infra/envs/dev output -raw user_pool_id) && \
 	client=$$(terraform -chdir=infra/envs/dev output -raw user_pool_client_id) && \
-	AGENTIC_HR_USER_POOL_ID=$$pool AGENTIC_HR_CLIENT_ID=$$client \
+	table=$$(terraform -chdir=infra/envs/dev output -raw table_name) && \
+	AGENTIC_HR_USER_POOL_ID=$$pool AGENTIC_HR_CLIENT_ID=$$client AGENTIC_HR_TABLE_NAME=$$table \
 	uv run pytest -q -m integration
 
 lint:
