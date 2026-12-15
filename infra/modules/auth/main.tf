@@ -1,0 +1,104 @@
+locals {
+  # Identity claims read by every tool. Users must never be able to write them.
+  identity_attributes = {
+    tenant_id   = { mutable = false, max_length = 64 }
+    employee_id = { mutable = false, max_length = 64 }
+    role        = { mutable = true, max_length = 32 }
+  }
+}
+
+resource "aws_cognito_user_pool" "this" {
+  name                = "${var.name_prefix}-users"
+  user_pool_tier      = var.user_pool_tier
+  deletion_protection = var.deletion_protection ? "ACTIVE" : "INACTIVE"
+
+  username_attributes      = ["email"]
+  auto_verified_attributes = ["email"]
+  mfa_configuration        = "OFF"
+
+  username_configuration {
+    case_sensitive = false
+  }
+
+  # Users are created by admins or the onboarding workflow, never by self sign-up,
+  # so nobody can choose their own tenant.
+  admin_create_user_config {
+    allow_admin_create_user_only = true
+  }
+
+  password_policy {
+    minimum_length                   = 12
+    require_lowercase                = true
+    require_uppercase                = true
+    require_numbers                  = true
+    require_symbols                  = true
+    temporary_password_validity_days = 7
+  }
+
+  account_recovery_setting {
+    recovery_mechanism {
+      name     = "verified_email"
+      priority = 1
+    }
+  }
+
+  dynamic "schema" {
+    for_each = local.identity_attributes
+    content {
+      name                     = schema.key
+      attribute_data_type      = "String"
+      mutable                  = schema.value.mutable
+      developer_only_attribute = false
+      required                 = false
+
+      string_attribute_constraints {
+        min_length = 1
+        max_length = schema.value.max_length
+      }
+    }
+  }
+
+  dynamic "lambda_config" {
+    for_each = var.pre_token_generation_lambda_arn == null ? [] : [var.pre_token_generation_lambda_arn]
+    content {
+      pre_token_generation_config {
+        lambda_arn     = lambda_config.value
+        lambda_version = "V2_0"
+      }
+    }
+  }
+}
+
+resource "aws_cognito_user_pool_client" "web" {
+  name         = "${var.name_prefix}-web"
+  user_pool_id = aws_cognito_user_pool.this.id
+
+  generate_secret = false
+  explicit_auth_flows = [
+    "ALLOW_USER_SRP_AUTH",
+    "ALLOW_REFRESH_TOKEN_AUTH",
+  ]
+  prevent_user_existence_errors = "ENABLED"
+  enable_token_revocation       = true
+
+  access_token_validity  = var.access_token_validity_minutes
+  id_token_validity      = var.access_token_validity_minutes
+  refresh_token_validity = var.refresh_token_validity_days
+
+  token_validity_units {
+    access_token  = "minutes"
+    id_token      = "minutes"
+    refresh_token = "days"
+  }
+
+  read_attributes = concat(
+    ["email", "email_verified", "name"],
+    [for k in keys(local.identity_attributes) : "custom:${k}"],
+  )
+
+  # Set explicitly: an empty list would fall back to Cognito's defaults.
+  # Identity attributes are left out so users cannot change their own claims.
+  write_attributes = ["name"]
+
+  callback_urls = var.callback_urls
+}

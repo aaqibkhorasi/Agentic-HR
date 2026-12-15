@@ -1,6 +1,7 @@
-.PHONY: test lint format tf-fmt tf-validate
+.PHONY: test lint format tf-fmt tf-validate tf-test
 
 TF_ENVS := infra/envs/dev infra/envs/prod
+TF_TESTED_MODULES := $(patsubst %/tests,%,$(wildcard infra/modules/*/tests))
 
 test:
 	uv run pytest -q
@@ -22,4 +23,11 @@ tf-validate:
 		echo "==> $$env"; \
 		terraform -chdir=$$env init -backend=false -input=false >/dev/null && \
 		terraform -chdir=$$env validate || exit 1; \
+	done
+
+tf-test:
+	@for mod in $(TF_TESTED_MODULES); do \
+		echo "==> $$mod"; \
+		terraform -chdir=$$mod init -backend=false -input=false >/dev/null && \
+		terraform -chdir=$$mod test || exit 1; \
 	done

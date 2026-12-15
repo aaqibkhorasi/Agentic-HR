@@ -26,6 +26,8 @@ crash.log
 *.auto.tfvars
 secrets.tfvars
 .terraform.lock.hcl.bak
+# Provider versions are pinned in envs/, not in reusable modules
+infra/modules/**/.terraform.lock.hcl
 
 # Lambda build artifacts
 *.zip
