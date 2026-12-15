@@ -1,6 +1,7 @@
 # Bucket that stores Terraform state for infra/envs/*.
 # This root keeps its own state locally: it is applied once and rarely changed.
-# See docs/adr/0001-terraform-remote-state.md.
+# If that local state is lost, import the bucket and its settings resources
+# into a fresh state; the bucket and the state files in it are not affected.
 
 data "aws_region" "current" {}
 

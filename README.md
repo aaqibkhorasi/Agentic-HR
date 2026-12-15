@@ -33,8 +33,6 @@ make tf-backend ENV=dev                  # write infra/envs/dev/backend.hcl
 make tf-init ENV=dev                     # connect dev to the bucket
 ```
 
-See [ADR 0001](docs/adr/0001-terraform-remote-state.md).
-
 ## Design
 
 - [Architecture and design decisions](docs/architecture.md)
