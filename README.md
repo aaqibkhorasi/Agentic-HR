@@ -12,7 +12,7 @@ Work in progress. See the build plan in [docs/architecture.md](docs/architecture
 
 ## Development setup
 
-Requirements: [uv](https://docs.astral.sh/uv/) and Terraform 1.9 or later. uv installs Python 3.12 if it is missing.
+Requirements: [uv](https://docs.astral.sh/uv/) and Terraform 1.11 or later. uv installs Python 3.12 if it is missing.
 
 ```sh
 uv sync            # create .venv and install dev dependencies
@@ -20,8 +20,20 @@ make test          # run the test suite
 make lint          # ruff check, ruff format --check, mypy
 make format        # apply ruff fixes and formatting
 make tf-fmt        # format Terraform files
-make tf-validate   # validate infra/envs/dev and infra/envs/prod (no backend, no AWS calls)
+make tf-validate   # validate infra/bootstrap and infra/envs/* (no backend, no AWS calls)
+make tf-test       # Terraform module tests on a mock provider
 ```
+
+Terraform state lives in S3. Set it up once per AWS account, then once per environment:
+
+```sh
+terraform -chdir=infra/bootstrap init
+terraform -chdir=infra/bootstrap apply   # create the state bucket (once)
+make tf-backend ENV=dev                  # write infra/envs/dev/backend.hcl
+make tf-init ENV=dev                     # connect dev to the bucket
+```
+
+See [ADR 0001](docs/adr/0001-terraform-remote-state.md).
 
 ## Design
 

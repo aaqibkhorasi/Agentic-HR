@@ -211,6 +211,7 @@ hr-agent/
   evals/              # eval cases + runner
   tests/              # unit + integration
   infra/
+    bootstrap/        # S3 bucket for Terraform state (local state, applied once)
     modules/
       auth/           # Cognito, groups, custom claims
       api/            # API Gateway, authorizer, usage plans

@@ -28,6 +28,8 @@ secrets.tfvars
 .terraform.lock.hcl.bak
 # Provider versions are pinned in envs/, not in reusable modules
 infra/modules/**/.terraform.lock.hcl
+# Generated per developer by make tf-backend
+infra/envs/*/backend.hcl
 
 # Lambda build artifacts
 *.zip

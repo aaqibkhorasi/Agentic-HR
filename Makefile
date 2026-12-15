@@ -1,7 +1,8 @@
-.PHONY: test lint format tf-fmt tf-validate tf-test
+.PHONY: test lint format tf-fmt tf-validate tf-test tf-backend tf-init
 
 TF_ENVS := infra/envs/dev infra/envs/prod
-TF_TESTED_MODULES := $(patsubst %/tests,%,$(wildcard infra/modules/*/tests))
+TF_ROOTS := infra/bootstrap $(TF_ENVS)
+TF_TESTED_MODULES := $(patsubst %/tests,%,$(wildcard infra/bootstrap/tests infra/modules/*/tests))
 
 test:
 	uv run pytest -q
@@ -19,10 +20,10 @@ tf-fmt:
 	terraform fmt -recursive infra
 
 tf-validate:
-	@for env in $(TF_ENVS); do \
-		echo "==> $$env"; \
-		terraform -chdir=$$env init -backend=false -input=false >/dev/null && \
-		terraform -chdir=$$env validate || exit 1; \
+	@for root in $(TF_ROOTS); do \
+		echo "==> $$root"; \
+		terraform -chdir=$$root init -backend=false -input=false >/dev/null && \
+		terraform -chdir=$$root validate || exit 1; \
 	done
 
 tf-test:
@@ -31,3 +32,16 @@ tf-test:
 		terraform -chdir=$$mod init -backend=false -input=false >/dev/null && \
 		terraform -chdir=$$mod test || exit 1; \
 	done
+
+# Write infra/envs/$(ENV)/backend.hcl from the bootstrap outputs (bootstrap must be applied).
+tf-backend:
+	@test -n "$(ENV)" || { echo "usage: make tf-backend ENV=dev"; exit 1; }
+	@bucket=$$(terraform -chdir=infra/bootstrap output -raw state_bucket_name) && \
+	region=$$(terraform -chdir=infra/bootstrap output -raw region) && \
+	printf 'bucket = "%s"\nregion = "%s"\n' "$$bucket" "$$region" > infra/envs/$(ENV)/backend.hcl && \
+	echo "wrote infra/envs/$(ENV)/backend.hcl"
+
+tf-init:
+	@test -n "$(ENV)" || { echo "usage: make tf-init ENV=dev"; exit 1; }
+	@test -f infra/envs/$(ENV)/backend.hcl || { echo "missing backend.hcl: run make tf-backend ENV=$(ENV)"; exit 1; }
+	terraform -chdir=infra/envs/$(ENV) init -backend-config=backend.hcl
