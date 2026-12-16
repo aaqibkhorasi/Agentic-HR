@@ -38,3 +38,6 @@ infra/envs/*/backend.hcl
 .DS_Store
 .idea/
 .vscode/
+
+# Eval run output (answers and scores); summaries go in the README
+evals/results/

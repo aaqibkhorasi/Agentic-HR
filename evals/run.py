@@ -1,0 +1,253 @@
+"""Run eval cases against the agent and score the answers.
+
+    python -m evals.run --runtime-arn ARN --user-pool-id ID --client-id ID --model MODEL
+    python -m evals.run --local --gateway-url URL --user-pool-id ID --client-id ID --model MODEL
+
+Each user signs in once (password from AGENTIC_HR_DEMO_PASSWORD) and each
+question runs in a fresh session. By default the questions go to the deployed
+runtime and --model only labels the report. With --local the agent runs on this
+machine with --model, still calling the real gateway with a real token, so
+models can be compared without a redeploy.
+
+Exit code: 0 when every question got an answer, whatever the score; 1 when a
+question got no answer; 2 on bad setup. Tokens and passwords are never printed
+or saved.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import re
+import sys
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Final
+
+from agent.chat import PASSWORD_ENV, ask, new_session_id, sign_in
+from evals.cases import POLICY_QA, Case, CaseError, Suite, load_suite
+from evals.score import CHECKS, score
+
+RESULTS_DIR: Final = Path(__file__).parent / "results"
+
+# (token, session_id, question) -> {"answer": ...} or {"error": ...}
+AskFn = Callable[[str, str, str], dict[str, Any]]
+
+
+@dataclass
+class Run:
+    case_id: str
+    attempt: int
+    passed: bool
+    failed: list[str]
+    latency_ms: int
+    answer: str | None
+    error: str | None
+    missing_facts: list[str]
+    unknown_citations: list[str]
+    forbidden: list[str]
+
+
+def select(cases: tuple[Case, ...], only: Sequence[str]) -> tuple[Case, ...]:
+    if not only:
+        return cases
+    for wanted in only:
+        if not any(_matches(case, wanted) for case in cases):
+            raise ValueError(f"no case matches {wanted}")
+    return tuple(case for case in cases if any(_matches(case, w) for w in only))
+
+
+def _matches(case: Case, wanted: str) -> bool:
+    return case.id == wanted or case.id.startswith(f"{wanted}-")
+
+
+def run_suite(
+    suite: Suite,
+    *,
+    sign_in: Callable[[str], str],
+    ask: AskFn,
+    repeat: int = 1,
+    clock: Callable[[], float] = time.monotonic,
+) -> list[Run]:
+    tokens: dict[str, str] = {}
+    runs: list[Run] = []
+    for case in suite.cases:
+        if case.user not in tokens:
+            tokens[case.user] = sign_in(case.user)
+        for attempt in range(1, repeat + 1):
+            started = clock()
+            result = ask(tokens[case.user], new_session_id(), case.question)
+            latency_ms = round((clock() - started) * 1000)
+            answer = result.get("answer")
+            answer = answer if isinstance(answer, str) else None
+            scored = score(case, answer, suite.valid_sections)
+            runs.append(
+                Run(
+                    case_id=case.id,
+                    attempt=attempt,
+                    passed=scored.passed,
+                    failed=list(scored.failed),
+                    latency_ms=latency_ms,
+                    answer=answer,
+                    error=None if answer is not None else str(result.get("error", "no answer")),
+                    missing_facts=list(scored.missing_facts),
+                    unknown_citations=list(scored.unknown_citations),
+                    forbidden=list(scored.forbidden),
+                )
+            )
+    return runs
+
+
+def percentile(values: Sequence[int], pct: int) -> int:
+    if not values:
+        return 0
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(pct / 100 * len(ordered)) - 1)]
+
+
+def summarize(runs: Sequence[Run]) -> dict[str, Any]:
+    case_ids = list(dict.fromkeys(run.case_id for run in runs))
+    total = len(runs) or 1
+    latencies = [run.latency_ms for run in runs]
+    return {
+        "runs": len(runs),
+        "runs_passed": sum(run.passed for run in runs),
+        "pass_rate": round(sum(run.passed for run in runs) / total, 3),
+        "cases": len(case_ids),
+        "cases_always_passing": sum(
+            all(run.passed for run in runs if run.case_id == case_id) for case_id in case_ids
+        ),
+        "checks": {
+            check: round(sum(check not in run.failed for run in runs) / total, 3)
+            for check in CHECKS
+        },
+        "latency_ms": {"p50": percentile(latencies, 50), "p95": percentile(latencies, 95)},
+    }
+
+
+def local_ask(gateway_url: str, model: str) -> AskFn:
+    """Run the agent in this process, as the runtime would, with the given model."""
+    os.environ["GATEWAY_URL"] = gateway_url
+    os.environ["MODEL_ID"] = model
+    from agent.app import answer
+
+    def ask_locally(token: str, session_id: str, question: str) -> dict[str, Any]:
+        try:
+            return answer(question, f"Bearer {token}", session_id)
+        except Exception as exc:  # report it like the runtime's error responses
+            return {"error": type(exc).__name__}
+
+    return ask_locally
+
+
+def report_line(run: Run) -> str:
+    status = "PASS" if run.passed else "FAIL"
+    line = f"{status} {run.case_id:<26} {run.latency_ms / 1000:5.1f}s"
+    details = []
+    if run.error:
+        details.append(f"no answer: {run.error}")
+    if run.missing_facts:
+        details.append(f"missing {', '.join(run.missing_facts)}")
+    if "sections" in run.failed:
+        details.append("expected section not cited")
+    if run.unknown_citations:
+        details.append(f"not real: {', '.join(run.unknown_citations)}")
+    if run.forbidden:
+        details.append(f"forbidden: {', '.join(run.forbidden)}")
+    return f"{line}  {'; '.join(details)}" if details else line
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    sign_in_fn: Callable[[str, str, str, str], str] = sign_in,
+    ask_fn: Callable[[str, str, str, str], dict[str, Any]] = ask,
+    local_ask_fn: Callable[[str, str], AskFn] = local_ask,
+    load: Callable[[Path], Suite] = load_suite,
+) -> int:
+    parser = argparse.ArgumentParser(prog="evals.run", description="Score the HR agent.")
+    parser.add_argument("--cases", type=Path, default=POLICY_QA)
+    parser.add_argument("--only", nargs="+", action="extend", default=[], metavar="ID")
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--model", required=True, help="model id (with --local: the one to run)")
+    parser.add_argument("--local", action="store_true", help="run the agent in this process")
+    parser.add_argument("--runtime-arn", default=os.environ.get("AGENTIC_HR_RUNTIME_ARN"))
+    parser.add_argument("--gateway-url", default=os.environ.get("AGENTIC_HR_GATEWAY_URL"))
+    parser.add_argument("--user-pool-id", default=os.environ.get("AGENTIC_HR_USER_POOL_ID"))
+    parser.add_argument("--client-id", default=os.environ.get("AGENTIC_HR_CLIENT_ID"))
+    parser.add_argument("--out", type=Path, default=RESULTS_DIR)
+    args = parser.parse_args(argv)
+
+    needed = ["user_pool_id", "client_id", "gateway_url" if args.local else "runtime_arn"]
+    missing = [f"--{name.replace('_', '-')}" for name in needed if not getattr(args, name)]
+    password = os.environ.get(PASSWORD_ENV, "")
+    problems = [f"missing {', '.join(missing)}"] if missing else []
+    if not password:
+        problems.append(f"set {PASSWORD_ENV}")
+    if args.repeat < 1:
+        problems.append("--repeat must be 1 or more")
+    if problems:
+        print(f"eval: {'; '.join(problems)}", file=sys.stderr)
+        return 2
+    try:
+        suite = load(args.cases)
+        suite = Suite(suite.tenant, select(suite.cases, args.only), suite.valid_sections)
+    except (CaseError, ValueError) as exc:
+        print(f"eval: {exc}", file=sys.stderr)
+        return 2
+
+    def signed_in(email: str) -> str:
+        return sign_in_fn(args.user_pool_id, args.client_id, email, password)
+
+    if args.local:
+        target, asker = "local", local_ask_fn(args.gateway_url, args.model)
+    else:
+        target = "runtime"
+
+        def asker(token: str, session_id: str, question: str) -> dict[str, Any]:
+            return ask_fn(args.runtime_arn, token, session_id, question)
+
+    started_at = datetime.now(UTC)
+    print(f"eval: {len(suite.cases)} cases x {args.repeat}, model {args.model} ({target})")
+    runs = run_suite(suite, sign_in=signed_in, ask=asker, repeat=args.repeat)
+    for run in runs:
+        print(report_line(run))
+
+    summary = summarize(runs)
+    stamp = started_at.strftime("%Y%m%dT%H%M%SZ")
+    path = args.out / f"{stamp}-{re.sub(r'[^A-Za-z0-9.-]+', '_', args.model)}.json"
+    args.out.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "model": args.model,
+                "target": target,
+                "started_at": started_at.isoformat(),
+                "cases_file": args.cases.name,
+                "summary": summary,
+                "runs": [asdict(run) for run in runs],
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+
+    checks = ", ".join(f"{name} {rate:.0%}" for name, rate in summary["checks"].items())
+    print(
+        f"\n{summary['runs_passed']}/{summary['runs']} runs passed ({summary['pass_rate']:.0%}); "
+        f"{summary['cases_always_passing']}/{summary['cases']} cases passed every run\n"
+        f"checks: {checks}\n"
+        f"latency: p50 {summary['latency_ms']['p50'] / 1000:.1f}s, "
+        f"p95 {summary['latency_ms']['p95'] / 1000:.1f}s\n"
+        f"results: {path}"
+    )
+    return 0 if all(run.error is None for run in runs) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

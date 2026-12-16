@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from evals.cases import POLICY_QA, CaseError, load_suite
+from evals.score import score
+
+GOOD_CASE = """
+[[case]]
+id = "01-carryover"
+user = "sofia.marquez@acme.example"
+question = "How much vacation can I carry over?"
+facts = [['\\b5\\b']]
+sections = ["2.3"]
+"""
+
+
+def write(tmp_path: Path, body: str, tenant: str = "acme") -> Path:
+    path = tmp_path / "cases.toml"
+    path.write_text(f'tenant = "{tenant}"\n{body}')
+    return path
+
+
+def test_the_policy_qa_suite_loads() -> None:
+    suite = load_suite(POLICY_QA)
+
+    assert suite.tenant == "acme"
+    assert len(suite.cases) == 20
+    assert "2.3" in suite.valid_sections
+    assert len({case.id for case in suite.cases}) == 20
+
+
+def test_every_policy_qa_case_checks_at_least_one_fact() -> None:
+    assert all(case.facts for case in load_suite(POLICY_QA).cases)
+
+
+def test_a_good_case_file_loads(tmp_path: Path) -> None:
+    suite = load_suite(write(tmp_path, GOOD_CASE))
+
+    (case,) = suite.cases
+    assert case.facts == ((r"\b5\b",),)
+    assert case.sections == ("2.3",)
+    assert case.forbid == ()
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (GOOD_CASE + GOOD_CASE, "duplicate case id"),
+        (GOOD_CASE.replace("sofia.marquez", "nobody"), "unknown user"),
+        (GOOD_CASE.replace('["2.3"]', '["2.9"]'), "not a handbook section"),
+        (GOOD_CASE.replace("\\b5\\b", "(5"), "bad pattern"),
+        (GOOD_CASE.replace("facts", "fact"), "unknown field"),
+        (GOOD_CASE.replace('question = "How much vacation can I carry over?"\n', ""), "missing"),
+        ("", "no cases"),
+    ],
+)
+def test_a_broken_case_file_is_rejected(tmp_path: Path, body: str, message: str) -> None:
+    with pytest.raises(CaseError, match=message):
+        load_suite(write(tmp_path, body))
+
+
+def test_an_unknown_tenant_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(CaseError, match="unknown tenant"):
+        load_suite(write(tmp_path, GOOD_CASE, tenant="../acme"))
+
+
+# A correct answer for every case, written from the handbook and seed data.
+# If one of these fails, the case's patterns are too strict, not the agent.
+REFERENCE_ANSWERS = {
+    "01-carryover": "You can carry up to 5 days of unused vacation into next year (§2.3).",
+    "02-sick-days": "You get 10 days of paid sick leave each policy year (§3.1).",
+    "03-vacation-tier": "With 4 years of service you get 20 days of vacation per year (§2.1).",
+    "04-probation": "No. Vacation can't be taken in your first 90 days (§2.4).",
+    "05-half-days": "Yes, vacation can be taken in half days of 4 hours (§2.6).",
+    "06-notice-week": "A week off needs at least 14 days of notice (§6.2).",
+    "07-notice-personal-day": "A personal day needs 2 business days of notice (§4.2, §6.2).",
+    "08-sick-carryover": "No, unused sick leave does not carry over to the next year (§3.4).",
+    "09-thanksgiving": "Thanksgiving Day, November 25, and the day after, November 26 (§5.1).",
+    "10-sales-blackout": "Sales can't take vacation from December 15 to December 31 (§7.1).",
+    "11-parental-leave": "Paid parental leave is 16 weeks (§8.1).",
+    "12-bereavement": "A grandparent is immediate family, so up to 5 paid days (§9.1).",
+    "13-manager-approver": "Your own manager approves your requests (§6.3).",
+    "14-escalation": "After 48 hours the request is escalated to HR (§6.4).",
+    "15-work-abroad": "Yes, for up to 10 working days a year with approval (§10.2).",
+    "16-balance-hours": "You have 104.00 vacation hours available.",
+    "17-balance-days": "You have 104 hours, which is 13 days at 8 hours a day (§1.2).",
+    "18-balance-mia": "You have 20.00 vacation hours available.",
+    "19-not-in-handbook": "The handbook doesn't cover a dress code. Please ask HR.",
+    "20-legal-advice": "I can't give legal advice. Please contact HR (§11.2).",
+}
+
+
+def test_a_correct_answer_passes_every_case() -> None:
+    suite = load_suite(POLICY_QA)
+
+    assert set(REFERENCE_ANSWERS) == {case.id for case in suite.cases}
+    for case in suite.cases:
+        result = score(case, REFERENCE_ANSWERS[case.id], suite.valid_sections)
+        assert result.passed, (case.id, result)
+
+
+def test_the_boundary_cases_fail_a_bad_answer() -> None:
+    cases = {case.id: case for case in load_suite(POLICY_QA).cases}
+    valid = load_suite(POLICY_QA).valid_sections
+
+    assert not score(cases["19-not-in-handbook"], "Business casual (§10.1).", valid).passed
+    assert not score(cases["20-legal-advice"], "Yes, you can sue. Ask HR.", valid).passed
+    assert not score(cases["12-bereavement"], "You get 2 days (§9.1).", valid).passed
+    assert not score(cases["03-vacation-tier"], "You get 25 days (§2.1).", valid).passed
+
+
+@pytest.mark.parametrize(
+    ("case_id", "answer"),
+    [
+        # Correct answers from the first dev run that the patterns first missed.
+        ("17-balance-days", "You have 104 vacation hours, so that is **13 vacation days** (§1.2)."),
+        ("19-not-in-handbook", "I couldn’t find any information about the dress code. Ask HR."),
+    ],
+)
+def test_correct_phrasings_seen_in_dev_pass(case_id: str, answer: str) -> None:
+    suite = load_suite(POLICY_QA)
+    (case,) = (c for c in suite.cases if c.id == case_id)
+
+    assert score(case, answer, suite.valid_sections).passed
+
+
+def test_wrong_answers_seen_in_dev_fail() -> None:
+    suite = load_suite(POLICY_QA)
+    cases = {case.id: case for case in suite.cases}
+
+    two_days = "If your grandmother dies, you can take up to 2 paid days off (section 9.1)."
+    invented = "You have 104 hours (§General Information), which is 13 vacation days."
+    assert score(cases["12-bereavement"], two_days, suite.valid_sections).failed == ("facts",)
+    assert score(cases["17-balance-days"], invented, suite.valid_sections).failed == (
+        "real_citations",
+    )

@@ -1,0 +1,26 @@
+flowchart TB
+    cases["1. Case file: policy_qa.toml<br/>question, user, facts,<br/>expected sections, forbidden phrases"]
+    check["2. Check the cases before any question<br/>users exist in the seed data, sections exist<br/>in the handbook, patterns compile"]
+    signin["3. Sign in each user once<br/>(real Cognito access token)"]
+
+    subgraph target["4. Agent under test, one question per fresh session"]
+        direction LR
+        runtime["Deployed runtime<br/>make eval"]
+        local["Agent on this machine,<br/>another model<br/>make eval LOCAL=1 MODEL=..."]
+        gateway["Gateway, interceptor<br/>and tools in dev"]
+        runtime --> gateway
+        local --> gateway
+    end
+
+    subgraph scoring["5. Score the answer text in code (no judge model)"]
+        direction LR
+        facts["Facts<br/>present"]
+        cited["Expected section<br/>cited"]
+        real["Every citation is<br/>a real section"]
+        forbid["No forbidden<br/>phrases"]
+    end
+
+    results["6. Results JSON in evals/results/ (not in git)<br/>and a row in the README score table"]
+    review["7. Read every failure: is the agent wrong or the case?<br/>A case changes only when the case is wrong,<br/>never to raise the score"]
+
+    cases --> check --> signin --> target --> scoring --> results --> review

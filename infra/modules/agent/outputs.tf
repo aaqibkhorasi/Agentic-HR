@@ -22,3 +22,8 @@ output "function_names" {
   description = "Tool and interceptor Lambda names."
   value       = { for k, f in aws_lambda_function.function : k => f.function_name }
 }
+
+output "model_id" {
+  description = "Inference profile the agent runs on."
+  value       = var.model_id
+}

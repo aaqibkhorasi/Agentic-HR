@@ -1,4 +1,4 @@
-.PHONY: test test-integration seed ingest build chat diagrams lint format tf-fmt tf-validate tf-test tf-backend tf-init
+.PHONY: test test-integration seed ingest build chat eval diagrams lint format tf-fmt tf-validate tf-test tf-backend tf-init
 
 TF_ENVS := infra/envs/dev infra/envs/prod
 TF_ROOTS := infra/bootstrap $(TF_ENVS)
@@ -25,6 +25,21 @@ test-integration:
 	AGENTIC_HR_VECTOR_BUCKET=$$vbucket AGENTIC_HR_POLICY_INDEX=$$vindex \
 	AGENTIC_HR_RUNTIME_ARN=$$runtime AGENTIC_HR_GATEWAY_URL=$$gateway \
 	uv run pytest -q -m integration
+
+# Scores the deployed dev agent on the eval cases (results in evals/results/), for example:
+#   make eval                     all cases once
+#   make eval ONLY="01 17" REPEAT=3
+#   make eval LOCAL=1 MODEL=us.amazon.nova-pro-v1:0   run the agent here with another model
+eval:
+	@$(LOAD_DEMO_ENV); \
+	pool=$$(terraform -chdir=infra/envs/dev output -raw user_pool_id) && \
+	client=$$(terraform -chdir=infra/envs/dev output -raw user_pool_client_id) && \
+	runtime=$$(terraform -chdir=infra/envs/dev output -raw runtime_arn) && \
+	gateway=$$(terraform -chdir=infra/envs/dev output -raw gateway_url) && \
+	model=$${MODEL:-$$(terraform -chdir=infra/envs/dev output -raw model_id)} && \
+	uv run python -m evals.run --model $$model --user-pool-id $$pool --client-id $$client \
+		--runtime-arn $$runtime --gateway-url $$gateway $(if $(LOCAL),--local) \
+		$(if $(ONLY),--only $(ONLY)) $(if $(REPEAT),--repeat $(REPEAT))
 
 # Builds dist/agent.zip and dist/tools.zip. Run before terraform plan or apply.
 build:

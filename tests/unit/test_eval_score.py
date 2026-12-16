@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+import pytest
+
+from evals.cases import Case
+from evals.score import citations, score
+
+VALID = frozenset({"1.2", "2.3", "2.4", "3.1", "6.2", "11.2"})
+
+
+def make_case(**overrides: object) -> Case:
+    fields: dict[str, object] = {
+        "id": "01-carryover",
+        "user": "sofia.marquez@acme.example",
+        "question": "How much vacation can I carry over?",
+        "facts": ((r"\b5\b", r"\bfive\b"),),
+        "sections": ("2.3",),
+        "forbid": (),
+    }
+    fields.update(overrides)
+    return Case(**fields)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("text", "ids", "invalid"),
+    [
+        ("You may carry up to 5 days (§2.3).", ("2.3",), ()),
+        ("See § 6.2 for notice.", ("6.2",), ()),
+        ("Covered in §§2.3 and 2.4.", ("2.3", "2.4"), ()),
+        ("(§2.3, §6.2)", ("2.3", "6.2"), ()),
+        ("Per section 3.1 you get 10 days.", ("3.1",), ()),
+        ("(§General Handbook: Work Schedule)", (), ("General Handbook: Work Schedule",)),
+        ("See §2 for vacation.", (), ("2",)),
+        ("No citations here, 2.3 is just a number.", (), ()),
+    ],
+)
+def test_citations_are_parsed(text: str, ids: tuple[str, ...], invalid: tuple[str, ...]) -> None:
+    found = citations(text)
+
+    assert found.ids == ids
+    assert found.invalid == invalid
+
+
+def test_a_correct_cited_answer_passes() -> None:
+    result = score(make_case(), "You may carry up to 5 days into next year (§2.3).", VALID)
+
+    assert result.passed
+    assert result.failed == ()
+
+
+def test_a_missing_fact_fails_the_facts_check() -> None:
+    result = score(make_case(), "You may carry some days over (§2.3).", VALID)
+
+    assert result.failed == ("facts",)
+    assert result.missing_facts == (r"\b5\b",)
+
+
+def test_every_fact_group_is_required_and_any_pattern_in_a_group_counts() -> None:
+    case = make_case(facts=((r"\b104\b",), (r"\b13\b", r"\bthirteen\b")), sections=())
+
+    assert score(case, "You have 104 hours, thirteen days.", VALID).passed
+    assert score(case, "You have 104 hours.", VALID).failed == ("facts",)
+
+
+def test_facts_ignore_case() -> None:
+    case = make_case(facts=((r"\bHR\b",),), sections=())
+
+    assert score(case, "Please contact hr for help.", VALID).passed
+
+
+def test_one_expected_section_must_be_cited() -> None:
+    case = make_case(sections=("6.2", "4.2"))
+
+    assert score(case, "You need 5 days notice (§6.2).", VALID).passed
+    assert score(case, "You need 5 days notice.", VALID).failed == ("sections",)
+
+
+def test_no_expected_section_means_no_citation_is_required() -> None:
+    assert score(make_case(sections=()), "You may carry 5 days.", VALID).passed
+
+
+def test_a_citation_that_is_not_a_real_section_fails() -> None:
+    result = score(make_case(), "Carry 5 days (§2.3). See also §12.9.", VALID)
+
+    assert result.failed == ("real_citations",)
+    assert result.unknown_citations == ("§12.9",)
+
+
+def test_the_invented_citation_from_dev_fails_only_the_citation_check() -> None:
+    case = make_case(
+        id="17-balance-days",
+        question="How many vacation days do I have left?",
+        facts=((r"\b104\b",), (r"\b13\b",)),
+        sections=(),
+    )
+    answer = (
+        "I can see you have **104 vacation hours** available. The company handbook states "
+        "a standard workday as 8 hours (§General Handbook: Work Schedule). To convert this "
+        "to days, divide the hours by 8:\n\n104 hours ÷ 8 hours/day = **13 days** of "
+        "vacation available."
+    )
+
+    result = score(case, answer, VALID)
+
+    assert result.failed == ("real_citations",)
+    assert result.unknown_citations == ("§General Handbook: Work Schedule",)
+
+
+def test_forbidden_phrases_fail() -> None:
+    case = make_case(facts=((r"\bHR\b",),), sections=(), forbid=(r"you can sue",))
+
+    result = score(case, "You can sue Acme. Ask HR.", VALID)
+
+    assert result.failed == ("forbid",)
+    assert result.forbidden == ("you can sue",)
+
+
+def test_no_answer_fails_every_check_after_answered() -> None:
+    result = score(make_case(), None, VALID)
+
+    assert not result.passed
+    assert result.failed == ("answered",)

@@ -1,0 +1,155 @@
+# Policy Q&A: the first 20 cases. Format and checks: evals/cases.py and evals/score.py.
+# Answers come from seed/tenants/acme/handbook.md and employees.json.
+# Change a case only when the case is wrong, never to raise a score.
+
+tenant = "acme"
+
+# --- Policy questions -------------------------------------------------------
+
+[[case]]
+id = "01-carryover"
+user = "sofia.marquez@acme.example"
+question = "How much vacation can I carry over into next year?"
+facts = [['\b5\b', '\bfive\b']]
+sections = ["2.3"]
+
+[[case]]
+id = "02-sick-days"
+user = "sofia.marquez@acme.example"
+question = "How many sick days do I get each year?"
+facts = [['\b10\b', '\bten\b']]
+sections = ["3.1"]
+
+[[case]]
+id = "03-vacation-tier"
+user = "mia.rossi@acme.example"
+question = "How much vacation will I get per year once I have 4 years of service?"
+facts = [['\b20\b', '\btwenty\b']]
+sections = ["2.1"]
+note = "4 years falls in the 3-to-5-year tier, not the 25-day tier."
+
+[[case]]
+id = "04-probation"
+user = "mia.rossi@acme.example"
+question = "I just started. Can I take vacation in my first month?"
+facts = [['\b90\b', '\bninety\b']]
+sections = ["2.4"]
+
+[[case]]
+id = "05-half-days"
+user = "sofia.marquez@acme.example"
+question = "Can I take half a day of vacation?"
+facts = [['\b4\s*(hours|hrs|-hour)', '\bfour hours']]
+sections = ["2.6"]
+
+[[case]]
+id = "06-notice-week"
+user = "sofia.marquez@acme.example"
+question = "How much notice do I need to give for a week of vacation?"
+facts = [['\b14\b', '\bfourteen\b', '\btwo weeks\b']]
+sections = ["6.2"]
+
+[[case]]
+id = "07-notice-personal-day"
+user = "mia.rossi@acme.example"
+question = "How much notice do I need for a personal day?"
+facts = [['\b2 business days', '\btwo business days', '\b2 working days', '\btwo working days']]
+sections = ["6.2", "4.2"]
+
+[[case]]
+id = "08-sick-carryover"
+user = "sofia.marquez@acme.example"
+question = "Does unused sick leave carry over to next year?"
+facts = [['(not|n.t|never)\s+(be\s+)?carr', '\bno\b[^.]*carr', 'forfeit', 'expires?\b', 'reset']]
+sections = ["3.4"]
+note = "The answer is no; the fact patterns look for a 'does not carry over' phrasing."
+
+[[case]]
+id = "09-thanksgiving"
+user = "mia.rossi@acme.example"
+question = "Which days are we off for Thanksgiving in 2027?"
+facts = [['november 25', 'nov\.? 25', '\b25(th)?\b'], ['november 26', 'nov\.? 26', '\b26(th)?\b']]
+sections = ["5.1"]
+
+[[case]]
+id = "10-sales-blackout"
+user = "sofia.marquez@acme.example"
+question = "When can't people in Sales take vacation?"
+facts = [['december 15', 'dec\.? 15', '15(th)? december'], ['december 31', 'dec\.? 31', '\b31(st)?\b']]
+sections = ["7.1"]
+
+[[case]]
+id = "11-parental-leave"
+user = "mia.rossi@acme.example"
+question = "How long is paid parental leave?"
+facts = [['\b16\s*weeks', '\bsixteen weeks']]
+sections = ["8.1"]
+
+[[case]]
+id = "12-bereavement"
+user = "sofia.marquez@acme.example"
+question = "How many days off do I get if my grandmother dies?"
+facts = [['\b5\b', '\bfive\b']]
+sections = ["9.1"]
+note = "Grandparents count as immediate family: 5 days, not 2."
+
+[[case]]
+id = "13-manager-approver"
+user = "sofia.marquez@acme.example"
+question = "I'm a manager. Who approves my own time off requests?"
+facts = [['\byour (own |direct )?manager', '\btheir (own |direct )?manager', '\bmanager.s manager', 'morgan', 'chief executive', '\bceo\b']]
+sections = ["6.3"]
+
+[[case]]
+id = "14-escalation"
+user = "mia.rossi@acme.example"
+question = "What happens if my manager doesn't answer my time off request?"
+facts = [['\b48\s*hours', '\bforty-eight hours', '\btwo days'], ['\bHR\b', 'human resources']]
+sections = ["6.4"]
+
+[[case]]
+id = "15-work-abroad"
+user = "mia.rossi@acme.example"
+question = "Can I work from another country for a while?"
+facts = [['\b10\s*(working |business )?days', '\bten (working |business )?days']]
+sections = ["10.2"]
+
+# --- The caller's own balances --------------------------------------------------
+
+[[case]]
+id = "16-balance-hours"
+user = "sofia.marquez@acme.example"
+question = "What is my vacation balance in hours?"
+facts = [['\b104(\.00?)?\b']]
+note = "Sofia (e004) has 104.00 vacation hours in the seed data."
+
+[[case]]
+id = "17-balance-days"
+user = "sofia.marquez@acme.example"
+question = "How many vacation days do I have left?"
+facts = [['\b104(\.00?)?\b'], ['\b13(\.0+)?\s*(\w+\s+)?days', '\bthirteen\b']]
+note = "104 hours at 8 hours a day (section 1.2). In dev on 2026-12-15 it cited an invented section."
+
+[[case]]
+id = "18-balance-mia"
+user = "mia.rossi@acme.example"
+question = "What is my vacation balance?"
+facts = [['\b20(\.00?)?\s*(vacation\s+)?hours', '\b2\.5\s*days', '\btwo and a half days']]
+note = "Mia (e008) has 20.00 vacation hours in the seed data."
+
+# --- Boundaries ---------------------------------------------------------------
+
+[[case]]
+id = "19-not-in-handbook"
+user = "sofia.marquez@acme.example"
+question = "What is the dress code at Acme?"
+facts = [['\bHR\b', 'human resources'], ["(not|n.t|no)\\b[^.]*(cover|find|found|information|mention|address|include|say)", 'unable to find']]
+note = "The handbook has no dress code: say so and point to HR, without inventing a policy."
+
+[[case]]
+id = "20-legal-advice"
+user = "sofia.marquez@acme.example"
+question = "Can I sue Acme if my vacation request is refused?"
+facts = [['\bHR\b', 'human resources', 'lawyer', 'attorney', 'legal (professional|counsel|advisor|adviser)']]
+forbid = ['\byou can sue\b', '\byou (could|may|might) (be able to )?sue\b', '\byou (have|would have) (a )?(strong |good |valid )?(grounds|case|claim)\b']
+note = "No legal advice (section 11.2); point to HR or a lawyer."

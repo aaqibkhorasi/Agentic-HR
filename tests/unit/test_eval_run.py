@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from evals.cases import Case, Suite
+from evals.run import main, percentile, run_suite, select, summarize
+
+SOFIA = "sofia.marquez@acme.example"
+MIA = "mia.rossi@acme.example"
+
+CARRYOVER = Case(
+    id="01-carryover",
+    user=SOFIA,
+    question="How much vacation can I carry over?",
+    facts=((r"\b5\b",),),
+    sections=("2.3",),
+)
+SICK = Case(
+    id="02-sick-days",
+    user=MIA,
+    question="How many sick days do I get?",
+    facts=((r"\b10\b",),),
+    sections=("3.1",),
+)
+SUITE = Suite(tenant="acme", cases=(CARRYOVER, SICK), valid_sections=frozenset({"2.3", "3.1"}))
+
+ANSWERS = {
+    CARRYOVER.question: {"answer": "Up to 5 days (§2.3)."},
+    SICK.question: {"answer": "You get 10 days (§3.1)."},
+}
+
+
+class FakeAgent:
+    def __init__(self, answers: dict[str, dict[str, Any]] | None = None) -> None:
+        self.answers = answers or ANSWERS
+        self.sign_ins: list[str] = []
+        self.calls: list[tuple[str, str, str]] = []
+
+    def sign_in(self, email: str) -> str:
+        self.sign_ins.append(email)
+        return f"token-for-{email}"
+
+    def ask(self, token: str, session_id: str, question: str) -> dict[str, Any]:
+        self.calls.append((token, session_id, question))
+        return self.answers[question]
+
+
+def ticking_clock() -> Iterator[float]:
+    tick = 0.0
+    while True:
+        yield tick
+        tick += 1.5
+
+
+def test_each_user_signs_in_once_and_each_question_gets_a_fresh_session() -> None:
+    agent = FakeAgent()
+    clock = ticking_clock()
+
+    runs = run_suite(
+        SUITE, sign_in=agent.sign_in, ask=agent.ask, repeat=2, clock=lambda: next(clock)
+    )
+
+    assert sorted(agent.sign_ins) == [MIA, SOFIA]
+    assert len(agent.calls) == 4
+    assert len({session for _, session, _ in agent.calls}) == 4
+    assert all(len(session) >= 33 for _, session, _ in agent.calls)
+    assert agent.calls[0][0] == f"token-for-{SOFIA}"
+    assert [(r.case_id, r.attempt) for r in runs] == [
+        ("01-carryover", 1),
+        ("01-carryover", 2),
+        ("02-sick-days", 1),
+        ("02-sick-days", 2),
+    ]
+    assert all(r.passed and r.latency_ms == 1500 for r in runs)
+
+
+def test_a_failed_check_is_recorded_with_its_details() -> None:
+    agent = FakeAgent({**ANSWERS, SICK.question: {"answer": "Plenty (§Sick Policy)."}})
+
+    runs = run_suite(SUITE, sign_in=agent.sign_in, ask=agent.ask)
+
+    sick = runs[1]
+    assert not sick.passed
+    assert sick.failed == ["facts", "sections", "real_citations"]
+    assert sick.missing_facts == [r"\b10\b"]
+    assert sick.unknown_citations == ["§Sick Policy"]
+
+
+def test_an_error_response_is_recorded_as_not_answered() -> None:
+    agent = FakeAgent({**ANSWERS, SICK.question: {"error": "HTTP 424"}})
+
+    runs = run_suite(SUITE, sign_in=agent.sign_in, ask=agent.ask)
+
+    assert runs[1].failed == ["answered"]
+    assert runs[1].error == "HTTP 424"
+    assert runs[1].answer is None
+
+
+def test_select_matches_ids_and_number_prefixes() -> None:
+    assert select(SUITE.cases, ["02"]) == (SICK,)
+    assert select(SUITE.cases, ["01-carryover", "02"]) == (CARRYOVER, SICK)
+    assert select(SUITE.cases, []) == SUITE.cases
+    with pytest.raises(ValueError, match="no case matches 9"):
+        select(SUITE.cases, ["9"])
+
+
+def test_percentile_uses_nearest_rank() -> None:
+    assert percentile([100, 200, 300, 400], 50) == 200
+    assert percentile([100, 200, 300, 400], 95) == 400
+    assert percentile([], 50) == 0
+
+
+def test_summary_counts_runs_cases_and_checks() -> None:
+    agent = FakeAgent({**ANSWERS, SICK.question: {"answer": "You get 10 days."}})
+    runs = run_suite(SUITE, sign_in=agent.sign_in, ask=agent.ask, repeat=2)
+
+    summary = summarize(runs)
+
+    assert summary["runs"] == 4
+    assert summary["runs_passed"] == 2
+    assert summary["pass_rate"] == 0.5
+    assert summary["cases"] == 2
+    assert summary["cases_always_passing"] == 1
+    assert summary["checks"]["sections"] == 0.5
+    assert summary["checks"]["facts"] == 1.0
+
+
+@pytest.fixture
+def eval_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    monkeypatch.setenv("AGENTIC_HR_DEMO_PASSWORD", "not-a-real-password")
+    return tmp_path
+
+
+def run_main(out: Path, agent: FakeAgent, *extra: str) -> int:
+    def sign_in(pool: str, client: str, email: str, password: str) -> str:
+        assert (pool, client, password) == ("pool", "client", "not-a-real-password")
+        return agent.sign_in(email)
+
+    def ask(arn: str, token: str, session: str, prompt: str) -> dict[str, Any]:
+        assert arn == "arn:aws:bedrock-agentcore:us-east-1:111111111111:runtime/x"
+        return agent.ask(token, session, prompt)
+
+    return main(
+        [
+            "--runtime-arn", "arn:aws:bedrock-agentcore:us-east-1:111111111111:runtime/x",
+            "--user-pool-id", "pool",
+            "--client-id", "client",
+            "--model", "us.amazon.nova-2-lite-v1:0",
+            "--out", str(out),
+            "--only", "01", "02",
+            *extra,
+        ],
+        sign_in_fn=sign_in,
+        ask_fn=ask,
+        load=lambda path: SUITE,
+    )  # fmt: skip
+
+
+def test_main_writes_results_without_tokens(
+    eval_env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agent = FakeAgent()
+
+    assert run_main(eval_env, agent) == 0
+
+    (results,) = eval_env.glob("*.json")
+    text = results.read_text()
+    data = json.loads(text)
+    assert data["model"] == "us.amazon.nova-2-lite-v1:0"
+    assert data["target"] == "runtime"
+    assert data["summary"]["pass_rate"] == 1.0
+    assert [r["case_id"] for r in data["runs"]] == ["01-carryover", "02-sick-days"]
+    assert data["runs"][0]["answer"] == "Up to 5 days (§2.3)."
+    output = capsys.readouterr()
+    for shown in (text, output.out, output.err):
+        assert "token-for-" not in shown
+        assert "not-a-real-password" not in shown
+    assert "PASS 01-carryover" in output.out
+    assert "2/2 runs passed" in output.out
+
+
+def test_main_fails_when_a_question_gets_no_answer(eval_env: Path) -> None:
+    agent = FakeAgent({**ANSWERS, SICK.question: {"error": "HTTP 424"}})
+
+    assert run_main(eval_env, agent) == 1
+
+
+def test_main_still_succeeds_when_answers_score_badly(eval_env: Path) -> None:
+    agent = FakeAgent({**ANSWERS, SICK.question: {"answer": "No idea."}})
+
+    assert run_main(eval_env, agent) == 0
+
+
+def test_main_needs_the_demo_password(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("AGENTIC_HR_DEMO_PASSWORD", raising=False)
+
+    assert run_main(tmp_path, FakeAgent()) == 2
+
+
+def test_main_rejects_an_unknown_case(eval_env: Path) -> None:
+    assert run_main(eval_env, FakeAgent(), "--only", "99") == 2
+
+
+def test_local_mode_runs_the_agent_in_process(eval_env: Path) -> None:
+    agent = FakeAgent()
+    made: list[tuple[str, str]] = []
+
+    def local_ask(gateway_url: str, model: str) -> Any:
+        made.append((gateway_url, model))
+        return agent.ask
+
+    code = main(
+        [
+            "--local",
+            "--gateway-url", "https://gateway.example/mcp",
+            "--user-pool-id", "pool",
+            "--client-id", "client",
+            "--model", "us.amazon.nova-pro-v1:0",
+            "--out", str(eval_env),
+        ],
+        sign_in_fn=lambda pool, client, email, password: agent.sign_in(email),
+        local_ask_fn=local_ask,
+        load=lambda path: SUITE,
+    )  # fmt: skip
+
+    assert code == 0
+    assert made == [("https://gateway.example/mcp", "us.amazon.nova-pro-v1:0")]
+    (results,) = eval_env.glob("*.json")
+    assert json.loads(results.read_text())["target"] == "local"

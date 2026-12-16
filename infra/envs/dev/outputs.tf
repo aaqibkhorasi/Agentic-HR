@@ -47,3 +47,8 @@ output "gateway_url" {
   description = "MCP endpoint of the tools gateway."
   value       = module.agent.gateway_url
 }
+
+output "model_id" {
+  description = "Inference profile the agent runs on (labels eval results)."
+  value       = module.agent.model_id
+}

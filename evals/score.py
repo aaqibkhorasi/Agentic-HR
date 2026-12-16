@@ -1,0 +1,97 @@
+"""Score one answer against its case, in code: no judge model.
+
+Checks, in order:
+
+- answered: the agent returned an answer at all
+- facts: every fact group matches
+- sections: at least one expected section is cited (if the case lists any)
+- real_citations: every citation is a section that exists in the handbook
+- forbid: no forbidden pattern appears
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Final
+
+from evals.cases import Case
+
+CHECKS: Final = ("answered", "facts", "sections", "real_citations", "forbid")
+
+# "§2.3", "§ 6.2", "§§2.3 and 2.4", "(§2.3, §6.2)"; the text runs to the next delimiter.
+_SIGN: Final = re.compile(r"§+\s*([^,;)\]\n]*)")
+_SECTION_WORD: Final = re.compile(r"\bsection\s+(\d+\.\d+)\b", re.IGNORECASE)
+_SECTION_ID: Final = re.compile(r"\b\d+\.\d+\b")
+# Only the ids right after the §: "2.3", "2.3 and 2.4", "2.3, 2.4"; not later numbers.
+_LEADING_IDS: Final = re.compile(r"\d+\.\d+(?:\s*(?:,|and|&|or|to|-|–)\s*\d+\.\d+)*")
+_MAX_INVALID_CHARS: Final = 40
+
+
+@dataclass(frozen=True)
+class Citations:
+    ids: tuple[str, ...]
+    invalid: tuple[str, ...]  # text after a § that is not a section number
+
+
+@dataclass(frozen=True)
+class Score:
+    failed: tuple[str, ...]
+    missing_facts: tuple[str, ...] = ()
+    unknown_citations: tuple[str, ...] = ()
+    forbidden: tuple[str, ...] = ()
+
+    @property
+    def passed(self) -> bool:
+        return not self.failed
+
+
+def citations(answer: str) -> Citations:
+    ids: list[str] = []
+    invalid: list[str] = []
+    for match in _SIGN.finditer(answer):
+        text = match.group(1).strip()
+        leading = _LEADING_IDS.match(text)
+        if leading:
+            ids.extend(_SECTION_ID.findall(leading.group(0)))
+        elif text[:1].isdigit():
+            invalid.append(text.split()[0].rstrip("."))  # "§2": a group, not a section
+        elif text:
+            invalid.append(text.rstrip(".")[:_MAX_INVALID_CHARS])
+    ids.extend(_SECTION_WORD.findall(answer))
+    return Citations(ids=tuple(dict.fromkeys(ids)), invalid=tuple(invalid))
+
+
+def score(case: Case, answer: str | None, valid_sections: frozenset[str]) -> Score:
+    if answer is None:
+        return Score(failed=("answered",))
+
+    failed: list[str] = []
+    missing = tuple(
+        group[0]
+        for group in case.facts
+        if not any(re.search(p, answer, re.IGNORECASE) for p in group)
+    )
+    if missing:
+        failed.append("facts")
+
+    cited = citations(answer)
+    if case.sections and not set(case.sections) & set(cited.ids):
+        failed.append("sections")
+
+    unknown = tuple(f"§{text}" for text in cited.invalid) + tuple(
+        f"§{i}" for i in cited.ids if i not in valid_sections
+    )
+    if unknown:
+        failed.append("real_citations")
+
+    forbidden = tuple(p for p in case.forbid if re.search(p, answer, re.IGNORECASE))
+    if forbidden:
+        failed.append("forbid")
+
+    return Score(
+        failed=tuple(failed),
+        missing_facts=missing,
+        unknown_citations=unknown,
+        forbidden=forbidden,
+    )

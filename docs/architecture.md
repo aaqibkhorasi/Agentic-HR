@@ -199,7 +199,7 @@ Smaller real-world details: approval delegation when a manager is away, holidays
 
 ## Evals and tests
 
-Evals run in CI on every pull request, and the scores go in the README. Verdict can be the eval runner.
+Evals run in CI on every pull request, and the scores go in the README. Cases with exact answers (policy Q&A, balances) are scored in code: required facts, the expected section cited, every citation a real handbook section, and no forbidden phrases ([eval flow](diagrams/eval-flow.drawio.png)). A judge model such as Verdict is added only for open-ended suites like refusals.
 
 | Suite | Example cases | Pass condition |
 | --- | --- | --- |
@@ -257,7 +257,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 - [ ] Seed one tenant (Acme) with 20 employees and a written policy handbook
 - [x] Ingest pipeline: chunk, embed, store with `tenant_id`
 - [x] Agent on AgentCore with `search_policy` and `get_pto_balance`
-- [ ] First 20 Q&A eval cases
+- [x] First 20 Q&A eval cases
 
 **Week 2: PTO requests and approvals**
 

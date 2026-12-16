@@ -1,0 +1,113 @@
+"""Eval cases: questions with known answers, loaded from a TOML file.
+
+    tenant = "acme"
+
+    [[case]]
+    id = "01-carryover"                       # unique; the number is for --only
+    user = "sofia.marquez@acme.example"       # a seeded employee of the tenant
+    question = "How much vacation can I carry over into next year?"
+    facts = [['\\b5\\b', '\\bfive\\b']]       # every group must match; any pattern in a group
+    sections = ["2.3"]                        # at least one must be cited (empty: none required)
+    forbid = []                               # patterns the answer must not contain
+    note = "why this case exists"
+
+Patterns are regular expressions, matched without case. A broken case file
+fails here, before any question is asked.
+"""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+from ingest.markdown import parse_sections
+from seed.model import SeedError, load_handbook, load_seed
+
+POLICY_QA: Final = Path(__file__).parent / "cases" / "policy_qa.toml"
+
+_REQUIRED: Final = ("id", "user", "question", "facts")
+_OPTIONAL: Final = ("sections", "forbid", "note")
+
+
+class CaseError(ValueError):
+    """The case file is malformed or does not match the seed data."""
+
+
+@dataclass(frozen=True)
+class Case:
+    id: str
+    user: str
+    question: str
+    facts: tuple[tuple[str, ...], ...]
+    sections: tuple[str, ...] = ()
+    forbid: tuple[str, ...] = ()
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class Suite:
+    tenant: str
+    cases: tuple[Case, ...]
+    valid_sections: frozenset[str]
+
+
+def load_suite(path: Path) -> Suite:
+    raw = tomllib.loads(path.read_text())
+    tenant = raw.get("tenant")
+    if not isinstance(tenant, str):
+        raise CaseError("the case file needs a tenant")
+    try:
+        users = {employee.email for employee in load_seed(tenant).employees}
+        sections = frozenset(s.section_id for s in parse_sections(load_handbook(tenant)))
+    except SeedError as exc:
+        raise CaseError(f"unknown tenant {tenant!r}") from exc
+
+    raw_cases = raw.get("case", [])
+    if not raw_cases:
+        raise CaseError("the case file has no cases")
+    cases = tuple(_case(item, users, sections) for item in raw_cases)
+    ids = [case.id for case in cases]
+    duplicates = sorted({i for i in ids if ids.count(i) > 1})
+    if duplicates:
+        raise CaseError(f"duplicate case id: {', '.join(duplicates)}")
+    return Suite(tenant=tenant, cases=cases, valid_sections=sections)
+
+
+def _case(raw: dict[str, Any], users: set[str], sections: frozenset[str]) -> Case:
+    name = raw.get("id", "?")
+    unknown = sorted(set(raw) - set(_REQUIRED) - set(_OPTIONAL))
+    if unknown:
+        raise CaseError(f"case {name}: unknown field {', '.join(unknown)}")
+    missing = [field for field in _REQUIRED if field not in raw]
+    if missing:
+        raise CaseError(f"case {name}: missing {', '.join(missing)}")
+    if raw["user"] not in users:
+        raise CaseError(f"case {name}: unknown user {raw['user']}")
+
+    facts = tuple(tuple(_pattern(name, p) for p in group) for group in raw["facts"])
+    if not facts or not all(facts):
+        raise CaseError(f"case {name}: facts needs at least one non-empty group")
+    expected = tuple(str(s) for s in raw.get("sections", []))
+    for section in expected:
+        if section not in sections:
+            raise CaseError(f"case {name}: {section} is not a handbook section")
+    return Case(
+        id=str(name),
+        user=str(raw["user"]),
+        question=str(raw["question"]),
+        facts=facts,
+        sections=expected,
+        forbid=tuple(_pattern(name, p) for p in raw.get("forbid", [])),
+        note=str(raw.get("note", "")),
+    )
+
+
+def _pattern(case_id: str, pattern: Any) -> str:
+    try:
+        re.compile(str(pattern))
+    except re.error as exc:
+        raise CaseError(f"case {case_id}: bad pattern {pattern!r} ({exc})") from exc
+    return str(pattern)
