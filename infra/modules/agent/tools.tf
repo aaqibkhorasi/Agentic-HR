@@ -1,0 +1,135 @@
+# Tool Lambdas and the gateway request interceptor, all from dist/tools.zip.
+# Each function has its own role with only what that function needs. They read
+# the caller's identity from headers the interceptor sets, never from the event.
+
+locals {
+  functions = {
+    interceptor = {
+      handler = "tools.interceptor.handler.handler"
+      memory  = 256
+      timeout = 5
+      env     = { CLIENT_ID = var.client_id }
+    }
+    search_policy = {
+      handler = "tools.search_policy.handler.handler"
+      memory  = 512
+      timeout = 15
+      env = {
+        VECTOR_BUCKET = var.vector_bucket_name
+        POLICY_INDEX  = var.policy_index_name
+      }
+    }
+    get_pto_balance = {
+      handler = "tools.get_pto_balance.handler.handler"
+      memory  = 256
+      timeout = 10
+      env     = { TABLE_NAME = var.table_name }
+    }
+  }
+
+  # What each function may do besides writing its own logs.
+  function_permissions = {
+    interceptor = []
+    search_policy = [
+      {
+        Sid      = "QueryPolicyIndex"
+        Effect   = "Allow"
+        Action   = ["s3vectors:QueryVectors", "s3vectors:GetVectors"]
+        Resource = var.policy_index_arn
+      },
+      {
+        Sid      = "EmbedQuery"
+        Effect   = "Allow"
+        Action   = "bedrock:InvokeModel"
+        Resource = "arn:${local.partition}:bedrock:${local.region}::foundation-model/${var.embedding_model_id}"
+      },
+      {
+        Sid      = "DecryptData"
+        Effect   = "Allow"
+        Action   = "kms:Decrypt"
+        Resource = var.kms_key_arn
+      },
+    ]
+    get_pto_balance = [
+      {
+        Sid      = "ReadBalances"
+        Effect   = "Allow"
+        Action   = "dynamodb:Query"
+        Resource = var.table_arn
+      },
+      {
+        Sid      = "DecryptData"
+        Effect   = "Allow"
+        Action   = "kms:Decrypt"
+        Resource = var.kms_key_arn
+      },
+    ]
+  }
+}
+
+resource "aws_cloudwatch_log_group" "function" {
+  for_each          = local.functions
+  name              = "/aws/lambda/${var.name_prefix}-${replace(each.key, "_", "-")}"
+  retention_in_days = var.log_retention_days
+}
+
+resource "aws_iam_role" "function" {
+  for_each = local.functions
+  name     = "${var.name_prefix}-${replace(each.key, "_", "-")}"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect    = "Allow"
+        Principal = { Service = "lambda.amazonaws.com" }
+        Action    = "sts:AssumeRole"
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "function" {
+  for_each = local.functions
+  name     = "least-privilege"
+  role     = aws_iam_role.function[each.key].id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat(
+      [
+        {
+          Sid      = "WriteOwnLogs"
+          Effect   = "Allow"
+          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+          Resource = "${aws_cloudwatch_log_group.function[each.key].arn}:*"
+        },
+      ],
+      local.function_permissions[each.key],
+    )
+  })
+}
+
+resource "aws_lambda_function" "function" {
+  for_each         = local.functions
+  function_name    = "${var.name_prefix}-${replace(each.key, "_", "-")}"
+  role             = aws_iam_role.function[each.key].arn
+  runtime          = "python3.12"
+  architectures    = ["arm64"]
+  handler          = each.value.handler
+  filename         = var.tools_zip_path
+  source_code_hash = filebase64sha256(var.tools_zip_path)
+  memory_size      = each.value.memory
+  timeout          = each.value.timeout
+
+  environment {
+    variables = each.value.env
+  }
+
+  logging_config {
+    log_format = "Text"
+    log_group  = aws_cloudwatch_log_group.function[each.key].name
+  }
+
+  depends_on = [aws_iam_role_policy.function]
+}

@@ -1,0 +1,56 @@
+"""Build script: zip contents, modes and reproducibility (no uv calls)."""
+
+from __future__ import annotations
+
+import zipfile
+from pathlib import Path
+
+from scripts.build import AGENT_SOURCES, ROOT, TOOLS_SOURCES, dependency_files, write_zip
+
+
+def test_source_lists_exist_and_hold_no_local_only_files() -> None:
+    for path in (*AGENT_SOURCES, *TOOLS_SOURCES):
+        assert (ROOT / path).is_file(), path
+        assert not path.startswith(("tests/", "seed/")), path
+        assert "chat.py" not in path and ".env" not in path
+
+
+def test_handlers_and_their_imports_are_packaged() -> None:
+    assert "agent/app.py" in AGENT_SOURCES
+    for handler in ("interceptor", "search_policy", "get_pto_balance"):
+        assert f"tools/{handler}/handler.py" in TOOLS_SOURCES
+    for shared in ("auth/pre_token.py", "tools/shared/identity.py", "tools/shared/logs.py"):
+        assert shared in AGENT_SOURCES and shared in TOOLS_SOURCES
+    assert "ingest/embed.py" in TOOLS_SOURCES
+
+
+def test_zip_is_reproducible_with_fixed_modes(tmp_path: Path) -> None:
+    deps = tmp_path / "deps"
+    (deps / "pkg" / "__pycache__").mkdir(parents=True)
+    (deps / "pkg" / "__init__.py").write_text("x = 1\n")
+    (deps / "pkg" / "__pycache__" / "m.cpython-312.pyc").write_bytes(b"compiled")
+    (deps / "pkg" / "tests").mkdir()
+    (deps / "pkg" / "tests" / "t.py").write_text("")
+    (deps / "bin").mkdir()
+    (deps / "bin" / "tool").write_text("#!/bin/sh\n")
+    files = [*dependency_files(deps), ("main.py", b"print(1)\n")]
+
+    first, second = tmp_path / "a.zip", tmp_path / "b.zip"
+    write_zip(first, files)
+    write_zip(second, list(reversed(files)))
+
+    assert first.read_bytes() == second.read_bytes()
+    with zipfile.ZipFile(first) as archive:
+        names = archive.namelist()
+        assert names == ["pkg/", "main.py", "pkg/__init__.py"]
+        modes = {i.filename: (i.external_attr >> 16) & 0o777 for i in archive.infolist()}
+        assert modes == {"pkg/": 0o755, "main.py": 0o644, "pkg/__init__.py": 0o644}
+        assert all(i.date_time == (1980, 1, 1, 0, 0, 0) for i in archive.infolist())
+
+
+def test_our_code_wins_over_a_dependency_with_the_same_name(tmp_path: Path) -> None:
+    dest = tmp_path / "x.zip"
+    write_zip(dest, [("main.py", b"dependency"), ("main.py", b"ours")])
+
+    with zipfile.ZipFile(dest) as archive:
+        assert archive.read("main.py") == b"ours"

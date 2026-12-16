@@ -1,0 +1,77 @@
+variable "name_prefix" {
+  description = "Prefix for resource names, for example agentic-hr-dev."
+  type        = string
+}
+
+variable "issuer_url" {
+  description = "Cognito token issuer URL; the JWT authorizers read its OpenID discovery document."
+  type        = string
+}
+
+variable "client_id" {
+  description = "Cognito app client id. Only its access tokens may call the runtime and the gateway."
+  type        = string
+}
+
+variable "model_id" {
+  description = "Bedrock inference profile id for the agent model, for example us.amazon.nova-2-lite-v1:0."
+  type        = string
+}
+
+variable "table_name" {
+  description = "Application DynamoDB table."
+  type        = string
+}
+
+variable "table_arn" {
+  description = "ARN of the application table."
+  type        = string
+}
+
+variable "kms_key_arn" {
+  description = "Data KMS key: encrypts the table, the vectors and the deployment artifacts."
+  type        = string
+}
+
+variable "vector_bucket_name" {
+  description = "Vector bucket holding the policy index."
+  type        = string
+}
+
+variable "policy_index_name" {
+  description = "Shared policy index."
+  type        = string
+}
+
+variable "policy_index_arn" {
+  description = "ARN of the shared policy index."
+  type        = string
+}
+
+variable "embedding_model_id" {
+  description = "Bedrock model that embeds search queries; must match the model used at ingest."
+  type        = string
+  default     = "amazon.titan-embed-text-v2:0"
+}
+
+variable "agent_zip_path" {
+  description = "Path to dist/agent.zip (make build)."
+  type        = string
+}
+
+variable "tools_zip_path" {
+  description = "Path to dist/tools.zip (make build)."
+  type        = string
+}
+
+variable "artifacts_force_destroy" {
+  description = "Allow destroying the artifact bucket while it still holds versions. True only in dev."
+  type        = bool
+  default     = false
+}
+
+variable "log_retention_days" {
+  description = "Retention for the tool and interceptor Lambda log groups."
+  type        = number
+  default     = 14
+}

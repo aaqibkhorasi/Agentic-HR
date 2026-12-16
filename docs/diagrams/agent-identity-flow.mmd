@@ -1,0 +1,42 @@
+sequenceDiagram
+    autonumber
+    actor U as Sofia (Acme, e004)
+    participant C as Cognito
+    participant R as AgentCore Runtime (agent)
+    participant M as Bedrock model
+    participant G as AgentCore Gateway
+    participant I as Interceptor Lambda
+    participant T as get_pto_balance Lambda
+    participant D as DynamoDB
+
+    U->>C: Sign in (email + password)
+    C-->>U: Access token (tenant_id=acme, employee_id=e004, role=manager), signed
+    U->>R: "What is my vacation balance?" + Bearer token
+    Note over R: Runtime JWT check: signature, issuer, client id. Bad token = 401
+    R->>M: Question + tool list (no ids anywhere)
+    M-->>R: Call get_pto_balance with no arguments
+    Note over M: The model never sees or sets identity
+    R->>G: tools/call get_pto_balance + same Bearer token (transport header)
+    Note over G: Gateway JWT check again. Bad token = 401
+    G->>I: Request + Authorization header
+    Note over I: Read claims, check with parse_identity. ALWAYS overwrite x-tenant-id, x-employee-id, x-role
+    I-->>G: Headers: x-tenant-id=acme, x-employee-id=e004, x-role=manager
+    G->>T: Tool arguments + propagated identity headers
+    Note over T: Identity only from headers, never from arguments. Missing headers = refuse
+    T->>D: Query TENANT#acme#EMP#e004 BAL#
+    D-->>T: Sofia's balances (hours x 100)
+    T-->>G: VACATION available_hours "104.00", SICK "72.00", PERSONAL "8.00"
+    G-->>R: Tool result
+    R->>M: Tool result
+    M-->>R: "You have 104 hours (13 days) of vacation."
+    R-->>U: Answer
+
+    rect rgb(255, 235, 235)
+    Note over U,D: Attack blocked: Sofia calls the Gateway directly with her real token and forged headers x-tenant-id=globex, x-employee-id=e005
+    U->>G: tools/call get_pto_balance + her token + forged headers
+    G->>I: Request with forged headers
+    Note over I: Overwrites them from the verified token: acme / e004
+    I-->>G: x-tenant-id=acme, x-employee-id=e004
+    G->>T: Identity acme / e004
+    T-->>U: Only Sofia's own Acme balance. Forgery has no effect
+    end

@@ -4,7 +4,7 @@ A multi-tenant HR agent on AWS that answers policy questions with citations and 
 
 Permissions, rules and approvals are enforced in code and IAM, not in the prompt.
 
-![Architecture](docs/images/architecture.png)
+![Architecture](docs/diagrams/architecture.png)
 
 ## Status
 
@@ -20,6 +20,9 @@ make test          # run the unit tests
 make test-integration  # run against the deployed dev stack (creates and deletes test users)
 make seed TENANT=acme  # load synthetic Acme data into dev (needs AGENTIC_HR_DEMO_PASSWORD)
 make ingest TENANT=acme  # embed the Acme handbook into the dev policy index
+make build         # build dist/agent.zip and dist/tools.zip (before terraform plan)
+make chat EMAIL=sofia.marquez@acme.example Q="How much vacation can I carry over?"
+make diagrams      # rebuild docs/diagrams from their Mermaid sources (draw.io desktop)
 make lint          # ruff check, ruff format --check, mypy
 make format        # apply ruff fixes and formatting
 make tf-fmt        # format Terraform files

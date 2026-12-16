@@ -20,7 +20,7 @@ A multi-tenant HR agent on AWS that answers policy questions with citations and 
 
 ## Architecture
 
-![Architecture](images/architecture.png)
+![Architecture](diagrams/architecture.png)
 
 Identity flows from Cognito through API Gateway into every tool call. Submitting PTO starts the Step Functions approval, which notifies the manager; the manager's decision comes back through the same tools and resumes the workflow.
 
@@ -33,9 +33,10 @@ Every component is serverless and defined in Terraform, so an idle demo costs cl
 | Front end | S3 + CloudFront | Simple chat UI and manager inbox |
 | Auth | Cognito user pools | Login; JWT carries `tenant_id`, `employee_id`, `role` |
 | API | API Gateway (HTTP API) + JWT authorizer | Checks the token, passes identity to the backend |
-| Agent | Bedrock AgentCore Runtime + Strands Agents | Runs the agent loop, picks tools, keeps session memory |
-| Tools | AgentCore Gateway + Lambda (Python) | One Lambda per tool; reads identity from context |
-| Model | Bedrock (Claude) | Reasoning and answer writing |
+| Agent | Bedrock AgentCore Runtime + Strands Agents | Runs the agent loop, picks tools, keeps session memory; deployed as a Python zip from S3 |
+| Tools | AgentCore Gateway + Lambda (Python) | One Lambda per tool; reads identity from headers the interceptor sets |
+| Identity to tools | Gateway REQUEST interceptor (Lambda) | Reads the verified token on every tool call and sets the identity headers, overriding anything the caller sent |
+| Model | Bedrock, through a `us.` inference profile set per environment (target: Claude Sonnet 5.5; dev runs Amazon Nova 2 Lite until the account has Anthropic model quota) | Reasoning and answer writing |
 | Policy search | S3 Vectors + Bedrock embeddings | Policy chunks with `tenant_id` metadata |
 | Approvals | Step Functions (Standard) | Rules check, wait for manager, timeout escalation |
 | Notifications | SNS + Slack webhook (later: Slack app) | Tells managers a request is waiting |
@@ -47,7 +48,7 @@ Every component is serverless and defined in Terraform, so an idle demo costs cl
 
 ## Agent tools and permissions
 
-Each tool takes `tenant_id`, `employee_id` and `role` from the verified token context, never from model arguments. A tool the role cannot use is not even offered to the agent for that session.
+Each tool takes `tenant_id`, `employee_id` and `role` from the verified token context, never from model arguments: tool schemas have no id arguments at all. A tool the role cannot use is not even offered to the agent for that session.
 
 | Tool | Who can use it | What it does | Side effects |
 | --- | --- | --- | --- |
@@ -69,7 +70,7 @@ Each tool takes `tenant_id`, `employee_id` and `role` from the verified token co
 
 ## PTO request flow
 
-![PTO request flow](images/pto-request-flow.png)
+![PTO request flow](diagrams/pto-request-flow.png)
 
 The rules engine (balance, minimum notice, blackout dates) runs before any human is involved, and the employee is told the result in chat at every end state.
 
@@ -146,7 +147,11 @@ The tenant's `policy` facts (vacation tiers, carryover cap, probation, notice, b
 The app uses the pool model (shared tables, every row tagged by tenant) with two layers of isolation: application code and IAM.
 
 1. **Identity from the token.** Cognito puts `custom:tenant_id`, `employee_id` and `role` in the JWT. Users cannot edit these claims. A pre token generation trigger copies them into the access token as `tenant_id`, `employee_id` and `role`, and refuses sign-in if any is missing or invalid.
-2. **Context, not arguments.** API Gateway verifies the JWT. AgentCore passes the claims to every tool as request context. Tools ignore any tenant or employee id the model supplies.
+2. **Context, not arguments.** The flow is drawn in [docs/diagrams/agent-identity-flow.drawio.png](diagrams/agent-identity-flow.drawio.png).
+   - **Agent Runtime:** its JWT authorizer verifies the access token, accepting only our app client. The agent forwards the same token to AgentCore Gateway as a transport header, which the model never sees.
+   - **Gateway:** it verifies the token again. Its REQUEST interceptor reads the claims, checks them with the same rules as sign-in, and sets `x-tenant-id`, `x-employee-id` and `x-role` on every call. Headers from the interceptor override headers the caller sent, so forged identity headers never reach a tool.
+   - **Tool targets:** each allowlists exactly those three headers. Each tool Lambda reads identity only from them; a call without them is refused.
+   - **Why an interceptor:** Lambda targets never receive the caller's token or claims, so this is how identity reaches them.
 3. **IAM as a backstop.** Each tool call assumes a role with a session policy that uses `dynamodb:LeadingKeys` to allow only keys starting with `TENANT#<tenant_id>`. A code bug that asks for another tenant's data is denied by AWS.
 4. **Filtered search.** Every S3 Vectors query filters on `tenant_id` metadata. IAM cannot limit S3 Vectors queries by metadata, so there is no IAM backstop here: the filter is added in one place in code, from request context, and tests prove a query without a tenant cannot be built. Option for stricter isolation: one vector index per tenant.
 5. **Encryption.** DynamoDB and S3 use a KMS key. Per-tenant keys are a later option for enterprise tenants.
@@ -251,7 +256,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 - [ ] Terraform: Cognito, API Gateway, DynamoDB, S3 Vectors
 - [ ] Seed one tenant (Acme) with 20 employees and a written policy handbook
 - [x] Ingest pipeline: chunk, embed, store with `tenant_id`
-- [ ] Agent on AgentCore with `search_policy` and `get_pto_balance`
+- [x] Agent on AgentCore with `search_policy` and `get_pto_balance`
 - [ ] First 20 Q&A eval cases
 
 **Week 2: PTO requests and approvals**

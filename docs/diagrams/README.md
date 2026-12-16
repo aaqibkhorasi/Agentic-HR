@@ -1,0 +1,9 @@
+# Diagrams
+
+Each diagram explains one part of the design. Diagrams with a Mermaid source (`.mmd`) are rebuilt with `make diagrams`, which needs the draw.io desktop app. The exported `.drawio.png` files embed the diagram, so they also open for editing in draw.io.
+
+| Diagram | Source | What it explains |
+| --- | --- | --- |
+| [Architecture](architecture.png) | none (drawn by hand) | The AWS services and how a chat turn and a PTO request move through them |
+| [PTO request flow](pto-request-flow.png) | none (drawn by hand) | Rules check, manager approval, escalation and the employee's end states |
+| [Agent identity flow](agent-identity-flow.drawio.png) | [agent-identity-flow.mmd](agent-identity-flow.mmd) | How the verified Cognito identity reaches every tool without passing through the model, and why forged headers have no effect (Gateway request interceptor) |

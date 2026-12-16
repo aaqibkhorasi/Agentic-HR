@@ -7,9 +7,21 @@ requires-python = ">=3.12,<3.13"
 dependencies = []
 
 [dependency-groups]
+# Packaged into the AgentCore Runtime zip (make build).
+agent = [
+    "strands-agents>=1.70,<2",
+    "bedrock-agentcore>=1.30,<2",
+    "mcp>=2.3,<3",
+]
+# Packaged into the tool Lambdas zip, so the s3vectors client is the tested version.
+tools = [
+    "boto3>=1.45",
+]
 dev = [
+    { include-group = "agent" },
+    { include-group = "tools" },
     "pytest>=8",
-    "moto[dynamodb,cognitoidp]>=5",
+    "moto[dynamodb,cognitoidp,s3vectors]>=5",
     "ruff>=0.8",
     "mypy>=1.13",
     "pycognito>=2024.5.1",
@@ -28,6 +40,8 @@ markers = [
 filterwarnings = [
     # Third-party: pycognito still calls datetime.utcnow().
     "ignore:datetime.datetime.utcnow:DeprecationWarning:pycognito.*",
+    # Third-party: bedrock-agentcore still uses a class-based pydantic config.
+    "ignore:Support for class-based:DeprecationWarning:bedrock_agentcore.*",
 ]
 
 [tool.ruff]
@@ -40,10 +54,10 @@ select = ["E", "F", "I", "B", "UP", "SIM"]
 
 [tool.mypy]
 python_version = "3.12"
-files = ["auth", "tools", "rules", "agent", "seed", "ingest"]
+files = ["auth", "tools", "rules", "agent", "seed", "ingest", "scripts"]
 strict = true
 
-# boto3 ships without type information; its clients are typed as Any in our code.
+# boto3 and pycognito ship without type information; we type their objects as Any.
 [[tool.mypy.overrides]]
-module = ["boto3", "boto3.*", "botocore", "botocore.*"]
+module = ["boto3", "boto3.*", "botocore", "botocore.*", "pycognito"]
 ignore_missing_imports = true

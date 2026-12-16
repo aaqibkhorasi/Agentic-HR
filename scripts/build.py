@@ -1,0 +1,174 @@
+"""Build the deployment zips in dist/.
+
+    python -m scripts.build
+
+- dist/agent.zip: the agent for AgentCore Runtime (direct code deployment,
+  Python 3.12 on arm64). Dependencies from the `agent` group are installed as
+  arm64 wheels at the zip root, next to main.py, the entry point.
+- dist/tools.zip: the tool and interceptor Lambdas (Python 3.12 on arm64),
+  with the `tools` group (a pinned boto3, so the s3vectors client is the
+  version we tested with).
+
+Versions come from uv.lock. Zips are reproducible: entries are sorted, with a
+fixed timestamp, mode 644 for files and 755 for directories.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import tempfile
+import zipfile
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+from typing import Final
+
+ROOT: Final = Path(__file__).resolve().parent.parent
+DIST: Final = ROOT / "dist"
+PLATFORM: Final = "aarch64-manylinux2014"
+PYTHON: Final = "3.12"
+FIXED_TIME: Final = (1980, 1, 1, 0, 0, 0)
+
+AGENT_SOURCES: Final = (
+    "agent/__init__.py",
+    "agent/app.py",
+    "agent/prompt.py",
+    "agent/tools_by_role.py",
+    "auth/__init__.py",
+    "auth/pre_token.py",
+    "tools/__init__.py",
+    "tools/shared/__init__.py",
+    "tools/shared/identity.py",
+    "tools/shared/logs.py",
+)
+TOOLS_SOURCES: Final = (
+    "auth/__init__.py",
+    "auth/pre_token.py",
+    "ingest/__init__.py",
+    "ingest/embed.py",
+    "ingest/errors.py",
+    "tools/__init__.py",
+    "tools/shared/__init__.py",
+    "tools/shared/identity.py",
+    "tools/shared/logs.py",
+    "tools/interceptor/__init__.py",
+    "tools/interceptor/handler.py",
+    "tools/search_policy/__init__.py",
+    "tools/search_policy/handler.py",
+    "tools/get_pto_balance/__init__.py",
+    "tools/get_pto_balance/handler.py",
+)
+AGENT_MAIN: Final = b'from agent.app import app\n\nif __name__ == "__main__":\n    app.run()\n'
+
+_SKIP_PARTS: Final = frozenset({"__pycache__", "tests"})
+_SKIP_SUFFIXES: Final = (".pyc", ".pyo")
+
+
+def dependency_files(target: Path) -> list[tuple[str, Path]]:
+    """Installed dependency files, without caches and compiled files."""
+    entries = []
+    for path in sorted(target.rglob("*")):
+        relative = path.relative_to(target)
+        if path.is_dir() or _SKIP_PARTS & set(relative.parts):
+            continue
+        if path.suffix in _SKIP_SUFFIXES or relative.parts[0] == "bin":
+            continue
+        entries.append((relative.as_posix(), path))
+    return entries
+
+
+def write_zip(dest: Path, files: Iterable[tuple[str, Path | bytes]]) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    seen: dict[str, Path | bytes] = {}
+    for name, source in files:
+        seen[name] = source  # later entries (our code) win over dependencies
+    directories = sorted({p for name in seen for p in _parents(name)})
+    with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for directory in directories:
+            info = zipfile.ZipInfo(directory + "/", FIXED_TIME)
+            info.external_attr = (0o40755 << 16) | 0x10
+            archive.writestr(info, b"")
+        for name in sorted(seen):
+            source = seen[name]
+            data = source if isinstance(source, bytes) else source.read_bytes()
+            info = zipfile.ZipInfo(name, FIXED_TIME)
+            info.external_attr = 0o100644 << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, data)
+
+
+def install_group(group: str, target: Path) -> None:
+    requirements = subprocess.run(
+        [
+            "uv",
+            "export",
+            "--only-group",
+            group,
+            "--no-emit-project",
+            "--no-hashes",
+            "--format",
+            "requirements.txt",
+            "--quiet",
+        ],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    req_file = target.parent / f"{group}-requirements.txt"
+    req_file.write_text(requirements)
+    subprocess.run(
+        [
+            "uv",
+            "pip",
+            "install",
+            "--quiet",
+            "--no-deps",
+            "--target",
+            str(target),
+            "--python-version",
+            PYTHON,
+            "--python-platform",
+            PLATFORM,
+            "--only-binary",
+            ":all:",
+            "-r",
+            str(req_file),
+        ],
+        cwd=ROOT,
+        check=True,
+    )
+
+
+def sources(paths: Sequence[str]) -> list[tuple[str, Path]]:
+    return [(path, ROOT / path) for path in paths]
+
+
+def build(work: Path) -> list[Path]:
+    agent_deps, tools_deps = work / "agent", work / "tools"
+    install_group("agent", agent_deps)
+    install_group("tools", tools_deps)
+
+    agent_zip, tools_zip = DIST / "agent.zip", DIST / "tools.zip"
+    write_zip(
+        agent_zip,
+        [*dependency_files(agent_deps), *sources(AGENT_SOURCES), ("main.py", AGENT_MAIN)],
+    )
+    write_zip(tools_zip, [*dependency_files(tools_deps), *sources(TOOLS_SOURCES)])
+    return [agent_zip, tools_zip]
+
+
+def _parents(name: str) -> list[str]:
+    parts = name.split("/")[:-1]
+    return ["/".join(parts[: i + 1]) for i in range(len(parts))]
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory() as tmp:
+        for path in build(Path(tmp)):
+            print(f"{path.relative_to(ROOT)}: {path.stat().st_size / 1_000_000:.1f} MB")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

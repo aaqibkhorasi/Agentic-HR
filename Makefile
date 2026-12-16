@@ -1,4 +1,4 @@
-.PHONY: test test-integration seed ingest lint format tf-fmt tf-validate tf-test tf-backend tf-init
+.PHONY: test test-integration seed ingest build chat diagrams lint format tf-fmt tf-validate tf-test tf-backend tf-init
 
 TF_ENVS := infra/envs/dev infra/envs/prod
 TF_ROOTS := infra/bootstrap $(TF_ENVS)
@@ -7,16 +7,39 @@ TF_TESTED_MODULES := $(patsubst %/tests,%,$(wildcard infra/bootstrap/tests infra
 test:
 	uv run pytest -q
 
+# Loads the demo password from .env.demo (gitignored) when it exists.
+LOAD_DEMO_ENV := set -a; if [ -f .env.demo ]; then . ./.env.demo; fi; set +a
+
 # Runs against the deployed dev stack. Creates and deletes synthetic users, items and vectors.
+# Agent tests skip until the agent module is applied.
 test-integration:
-	@pool=$$(terraform -chdir=infra/envs/dev output -raw user_pool_id) && \
+	@$(LOAD_DEMO_ENV); \
+	pool=$$(terraform -chdir=infra/envs/dev output -raw user_pool_id) && \
 	client=$$(terraform -chdir=infra/envs/dev output -raw user_pool_client_id) && \
 	table=$$(terraform -chdir=infra/envs/dev output -raw table_name) && \
 	vbucket=$$(terraform -chdir=infra/envs/dev output -raw vector_bucket_name) && \
 	vindex=$$(terraform -chdir=infra/envs/dev output -raw policy_index_name) && \
+	runtime=$$(terraform -chdir=infra/envs/dev output -raw runtime_arn 2>/dev/null || true) && \
+	gateway=$$(terraform -chdir=infra/envs/dev output -raw gateway_url 2>/dev/null || true) && \
 	AGENTIC_HR_USER_POOL_ID=$$pool AGENTIC_HR_CLIENT_ID=$$client AGENTIC_HR_TABLE_NAME=$$table \
 	AGENTIC_HR_VECTOR_BUCKET=$$vbucket AGENTIC_HR_POLICY_INDEX=$$vindex \
+	AGENTIC_HR_RUNTIME_ARN=$$runtime AGENTIC_HR_GATEWAY_URL=$$gateway \
 	uv run pytest -q -m integration
+
+# Builds dist/agent.zip and dist/tools.zip. Run before terraform plan or apply.
+build:
+	uv run python -m scripts.build
+
+# Asks the deployed agent a question as a seeded user, for example:
+#   make chat EMAIL=sofia.marquez@acme.example Q="How much vacation can I carry over?"
+chat:
+	@test -n "$(EMAIL)" -a -n "$(Q)" || (echo 'usage: make chat EMAIL=<email> Q="<question>" [SESSION=<id>]' && exit 2)
+	@$(LOAD_DEMO_ENV); \
+	pool=$$(terraform -chdir=infra/envs/dev output -raw user_pool_id) && \
+	client=$$(terraform -chdir=infra/envs/dev output -raw user_pool_client_id) && \
+	runtime=$$(terraform -chdir=infra/envs/dev output -raw runtime_arn) && \
+	uv run python -m agent.chat "$(EMAIL)" "$(Q)" --runtime-arn $$runtime \
+		--user-pool-id $$pool --client-id $$client $(if $(SESSION),--session $(SESSION))
 
 # Loads synthetic tenant data into dev. Needs AGENTIC_HR_DEMO_PASSWORD for the
 # demo logins. Add RESET=1 to delete the tenant's items first.
@@ -34,6 +57,18 @@ ingest:
 	vbucket=$$(terraform -chdir=infra/envs/dev output -raw vector_bucket_name) && \
 	vindex=$$(terraform -chdir=infra/envs/dev output -raw policy_index_name) && \
 	uv run python -m ingest.run $(TENANT) --table $$table --bucket $$vbucket --index $$vindex $(if $(FORCE),--force)
+
+# Rebuilds docs/diagrams/*.drawio.png from their Mermaid sources with the
+# draw.io desktop app. Set DRAWIO if it is not installed in the default place.
+DRAWIO ?= /Applications/draw.io.app/Contents/MacOS/draw.io
+diagrams:
+	@test -x "$(DRAWIO)" || { echo "draw.io desktop not found; set DRAWIO=/path/to/draw.io"; exit 2; }
+	@tmp=$$(mktemp -d) && for src in docs/diagrams/*.mmd; do \
+		name=$$(basename $$src .mmd); \
+		"$(DRAWIO)" -x -f xml -o $$tmp/$$name.drawio $$src >/dev/null 2>&1 && \
+		"$(DRAWIO)" -x -f png -e -b 10 -s 1.5 -o docs/diagrams/$$name.drawio.png $$tmp/$$name.drawio >/dev/null 2>&1 && \
+		echo "docs/diagrams/$$name.drawio.png" || exit 1; \
+	done
 
 lint:
 	uv run ruff check .

@@ -37,3 +37,13 @@ output "policy_index_name" {
   description = "Shared policy index."
   value       = module.data.policy_index_name
 }
+
+output "runtime_arn" {
+  description = "Agent runtime; call it with a Cognito access token (make chat)."
+  value       = module.agent.runtime_arn
+}
+
+output "gateway_url" {
+  description = "MCP endpoint of the tools gateway."
+  value       = module.agent.gateway_url
+}

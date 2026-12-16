@@ -1,0 +1,244 @@
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111111111111" }
+  }
+
+  mock_data "aws_region" {
+    defaults = { region = "us-east-1" }
+  }
+
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+
+  mock_data "aws_bedrock_inference_profile" {
+    defaults = {
+      inference_profile_arn = "arn:aws:bedrock:us-east-1:111111111111:inference-profile/us.anthropic.claude-sonnet-5-5"
+      models = [
+        { model_arn = "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-5-5" },
+        { model_arn = "arn:aws:bedrock:us-west-2::foundation-model/anthropic.claude-sonnet-5-5" },
+      ]
+    }
+  }
+
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::111111111111:role/agentic-hr-test-role" }
+  }
+
+  mock_resource "aws_cloudwatch_log_group" {
+    defaults = { arn = "arn:aws:logs:us-east-1:111111111111:log-group:/aws/lambda/agentic-hr-test" }
+  }
+
+  mock_resource "aws_lambda_function" {
+    defaults = { arn = "arn:aws:lambda:us-east-1:111111111111:function:agentic-hr-test" }
+  }
+
+  mock_resource "aws_s3_bucket" {
+    defaults = {
+      id  = "agentic-hr-test-agent-artifacts-123"
+      arn = "arn:aws:s3:::agentic-hr-test-agent-artifacts-123"
+    }
+  }
+
+  mock_resource "aws_s3_object" {
+    defaults = { version_id = "v-123" }
+  }
+
+  mock_resource "aws_bedrockagentcore_gateway" {
+    defaults = {
+      gateway_id  = "agentic-hr-test-tools-abc"
+      gateway_arn = "arn:aws:bedrock-agentcore:us-east-1:111111111111:gateway/agentic-hr-test-tools-abc"
+      gateway_url = "https://agentic-hr-test-tools-abc.gateway.bedrock-agentcore.us-east-1.amazonaws.com/mcp"
+    }
+  }
+
+  mock_resource "aws_bedrockagentcore_agent_runtime" {
+    defaults = {
+      agent_runtime_arn = "arn:aws:bedrock-agentcore:us-east-1:111111111111:runtime/agentic_hr_test_agent-abc"
+      agent_runtime_id  = "agentic_hr_test_agent-abc"
+    }
+  }
+}
+
+variables {
+  name_prefix        = "agentic-hr-test"
+  issuer_url         = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_TestPool"
+  client_id          = "web-client"
+  model_id           = "us.anthropic.claude-sonnet-5-5"
+  table_name         = "agentic-hr-test-hr-agent"
+  table_arn          = "arn:aws:dynamodb:us-east-1:111111111111:table/agentic-hr-test-hr-agent"
+  kms_key_arn        = "arn:aws:kms:us-east-1:111111111111:key/test"
+  vector_bucket_name = "agentic-hr-test-policy-vectors"
+  policy_index_name  = "policy-chunks"
+  policy_index_arn   = "arn:aws:s3vectors:us-east-1:111111111111:bucket/agentic-hr-test-policy-vectors/index/policy-chunks"
+  # Any existing file works: the tests only need a hash.
+  agent_zip_path = "versions.tf"
+  tools_zip_path = "versions.tf"
+}
+
+run "runtime_accepts_only_our_access_tokens" {
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.authorizer_configuration[0].custom_jwt_authorizer[0].allowed_clients == toset(["web-client"])
+    error_message = "The runtime must accept tokens from our app client only."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.authorizer_configuration[0].custom_jwt_authorizer[0].allowed_audience == null
+    error_message = "Cognito access tokens have no aud claim; setting allowed_audience would reject them."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.authorizer_configuration[0].custom_jwt_authorizer[0].discovery_url == "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_TestPool/.well-known/openid-configuration"
+    error_message = "The runtime must use the user pool's discovery document."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.request_header_configuration[0].request_header_allowlist == toset(["Authorization"])
+    error_message = "Only Authorization is passed to the agent, so it can forward the token to the gateway."
+  }
+}
+
+run "runtime_runs_the_uploaded_zip" {
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_name == "agentic_hr_test_agent"
+    error_message = "Runtime names allow letters, digits and underscores only."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_artifact[0].code_configuration[0].code[0].s3[0].version_id == "v-123"
+    error_message = "The runtime must point at the exact uploaded zip version."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_artifact[0].code_configuration[0].runtime == "PYTHON_3_12"
+    error_message = "The agent runs on Python 3.12."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.environment_variables["GATEWAY_URL"] == aws_bedrockagentcore_gateway.tools.gateway_url
+    error_message = "The agent must reach the tools gateway."
+  }
+}
+
+run "gateway_sets_identity_with_the_interceptor" {
+  assert {
+    condition     = aws_bedrockagentcore_gateway.tools.authorizer_type == "CUSTOM_JWT"
+    error_message = "The gateway must check the caller's JWT."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_gateway.tools.authorizer_configuration[0].custom_jwt_authorizer[0].allowed_clients == toset(["web-client"])
+    error_message = "The gateway must accept tokens from our app client only."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_gateway.tools.interceptor_configuration[0].interception_points == toset(["REQUEST"])
+    error_message = "The interceptor must run before every tool call."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_gateway.tools.interceptor_configuration[0].input_configuration[0].pass_request_headers
+    error_message = "The interceptor needs the Authorization header to read the caller's identity."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_gateway.tools.interceptor_configuration[0].interceptor[0].lambda[0].arn == aws_lambda_function.function["interceptor"].arn
+    error_message = "The interceptor must be our interceptor Lambda."
+  }
+}
+
+run "targets_receive_exactly_the_identity_headers" {
+  assert {
+    condition = alltrue([
+      for t in [aws_bedrockagentcore_gateway_target.search_policy, aws_bedrockagentcore_gateway_target.get_pto_balance] :
+      t.metadata_configuration[0].allowed_request_headers == toset(["x-tenant-id", "x-employee-id", "x-role"])
+    ])
+    error_message = "Each tool target must allowlist exactly x-tenant-id, x-employee-id and x-role."
+  }
+
+  assert {
+    condition     = length(aws_bedrockagentcore_gateway_target.get_pto_balance.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload[0].input_schema[0].property) == 0
+    error_message = "get_pto_balance takes no arguments, so the model cannot name an employee."
+  }
+
+  assert {
+    condition = [
+      for p in aws_bedrockagentcore_gateway_target.search_policy.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload[0].input_schema[0].property : p.name
+    ] == ["query"]
+    error_message = "search_policy takes only a query: no tenant or employee arguments."
+  }
+}
+
+run "roles_are_least_privilege" {
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.gateway.policy).Statement[0].Action == "lambda:InvokeFunction" && length(jsondecode(aws_iam_role_policy.gateway.policy).Statement) == 1
+    error_message = "The gateway role may only invoke our functions."
+  }
+
+  assert {
+    condition     = length(jsondecode(aws_iam_role_policy.function["interceptor"].policy).Statement) == 1
+    error_message = "The interceptor may only write its own logs."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.function["get_pto_balance"].policy).Statement : s.Resource if s.Sid == "ReadBalances"
+    ] == [var.table_arn]
+    error_message = "get_pto_balance may only query the application table."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.function["search_policy"].policy).Statement : s.Resource if s.Sid == "QueryPolicyIndex"
+    ] == [var.policy_index_arn]
+    error_message = "search_policy may only query the policy index."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for p in aws_iam_role_policy.function : [for s in jsondecode(p.policy).Statement : s.Resource != "*"]
+    ]))
+    error_message = "Tool and interceptor roles must not use wildcard resources."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.runtime.policy).Statement : length(s.Resource) if s.Sid == "InvokeAgentModel"
+    ] == [3]
+    error_message = "The runtime may only invoke the configured inference profile and its models."
+  }
+}
+
+run "functions_are_configured" {
+  assert {
+    condition     = aws_lambda_function.function["interceptor"].environment[0].variables["CLIENT_ID"] == "web-client"
+    error_message = "The interceptor needs the app client id to check tokens."
+  }
+
+  assert {
+    condition     = alltrue([for f in aws_lambda_function.function : f.runtime == "python3.12" && f.architectures == tolist(["arm64"])])
+    error_message = "All functions run Python 3.12 on arm64, matching the build."
+  }
+}
+
+run "artifacts_bucket_is_private_and_encrypted" {
+  assert {
+    condition = alltrue([
+      aws_s3_bucket_public_access_block.artifacts.block_public_acls,
+      aws_s3_bucket_public_access_block.artifacts.block_public_policy,
+      aws_s3_bucket_public_access_block.artifacts.ignore_public_acls,
+      aws_s3_bucket_public_access_block.artifacts.restrict_public_buckets,
+    ])
+    error_message = "The artifact bucket must block all public access."
+  }
+
+  assert {
+    condition     = one(aws_s3_bucket_server_side_encryption_configuration.artifacts.rule).apply_server_side_encryption_by_default[0].kms_master_key_id == var.kms_key_arn
+    error_message = "Artifacts must be encrypted with the data key."
+  }
+
+  assert {
+    condition     = aws_s3_bucket_versioning.artifacts.versioning_configuration[0].status == "Enabled"
+    error_message = "Versioning gives each zip its own version id for the runtime."
+  }
+}

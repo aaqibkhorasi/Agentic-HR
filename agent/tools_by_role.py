@@ -1,0 +1,28 @@
+"""Which tools each role may use. Enforced in code, not in the prompt.
+
+The gateway names tools `<target>___<tool>`; permissions use the tool part.
+A tool that is not listed here is never offered to the model. Each tool also
+reads the caller's identity itself, so this filter is not the only check.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Final
+
+from auth.pre_token import ROLES
+
+EVERYONE: Final = frozenset(ROLES)
+
+TOOL_ROLES: Final[Mapping[str, frozenset[str]]] = {
+    "search_policy": EVERYONE,
+    "get_pto_balance": EVERYONE,
+}
+
+
+def base_name(name: str) -> str:
+    return name.split("___", 1)[-1]
+
+
+def is_allowed(name: str, role: str) -> bool:
+    return role in TOOL_ROLES.get(base_name(name), frozenset())

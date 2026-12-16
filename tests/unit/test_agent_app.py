@@ -1,0 +1,211 @@
+"""Agent entrypoint: identity goes to the MCP transport, never to the model."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+
+from agent import app as module
+from agent.app import answer, invoke, trim_history
+from agent.prompt import SYSTEM_PROMPT
+from agent.tools_by_role import base_name, is_allowed
+from auth.pre_token import InvalidIdentityError
+from tests.unit.tool_helpers import SOFIA_CLAIMS, bearer
+
+TOKEN = bearer(SOFIA_CLAIMS)
+
+
+class FakeMCP:
+    def __init__(self, authorization: str, role: str) -> None:
+        self.authorization = authorization
+        self.role = role
+        self.open = False
+
+    def __enter__(self) -> FakeMCP:
+        self.open = True
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.open = False
+
+    def list_tools_sync(self) -> list[str]:
+        assert self.open
+        return ["policy___search_policy", "pto___get_pto_balance"]
+
+
+@dataclass
+class FakeAgent:
+    tools: list[Any]
+    messages: list[dict[str, Any]]
+    prompts: list[str] = field(default_factory=list)
+    given: list[dict[str, Any]] = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.given = list(self.messages)  # the history the agent started with
+
+    def __call__(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        self.messages = [
+            *self.messages,
+            {"role": "user", "content": [{"text": prompt}]},
+            {"role": "assistant", "content": [{"text": f"answer to {prompt}"}]},
+        ]
+        return f"answer to {prompt}"
+
+
+@dataclass
+class Recorder:
+    mcps: list[FakeMCP] = field(default_factory=list)
+    agents: list[FakeAgent] = field(default_factory=list)
+
+    def mcp(self, authorization: str, role: str) -> FakeMCP:
+        self.mcps.append(FakeMCP(authorization, role))
+        return self.mcps[-1]
+
+    def agent(self, tools: list[Any], messages: list[dict[str, Any]]) -> FakeAgent:
+        self.agents.append(FakeAgent(tools, messages))
+        return self.agents[-1]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_history() -> None:
+    module.history.clear()
+
+
+def ask(rec: Recorder, prompt: str, token: str = TOKEN, session: str = "s" * 40) -> dict[str, Any]:
+    return answer(prompt, token, session, mcp_factory=rec.mcp, agent_factory=rec.agent)
+
+
+def test_token_goes_to_the_transport_and_the_prompt_is_untouched() -> None:
+    rec = Recorder()
+
+    result = ask(rec, "What is my vacation balance?")
+
+    assert result == {"answer": "answer to What is my vacation balance?"}
+    assert rec.mcps[0].authorization == TOKEN
+    assert rec.mcps[0].role == "manager"
+    assert rec.agents[0].prompts == ["What is my vacation balance?"]
+    for text in ("acme", "e004", "manager", TOKEN):
+        assert text not in rec.agents[0].prompts[0]
+        assert text not in SYSTEM_PROMPT
+
+
+def test_history_is_kept_per_user_and_session() -> None:
+    rec = Recorder()
+    ask(rec, "first")
+    ask(rec, "second")
+    other_user = bearer({**SOFIA_CLAIMS, "employee_id": "e005", "role": "employee"})
+    ask(rec, "third", token=other_user)
+
+    assert [m["content"][0]["text"] for m in rec.agents[1].given] == ["first", "answer to first"]
+    assert rec.agents[2].given == []  # same session id, different user: nothing shared
+
+
+def test_bad_token_never_reaches_the_tools() -> None:
+    rec = Recorder()
+
+    with pytest.raises(InvalidIdentityError):
+        ask(rec, "hi", token=bearer({**SOFIA_CLAIMS, "tenant_id": "acme#x"}))
+    assert rec.mcps == []
+
+
+@pytest.mark.parametrize("prompt", [None, "", "  ", 3, "x" * 4001])
+def test_rejects_bad_prompts(prompt: Any) -> None:
+    rec = Recorder()
+
+    with pytest.raises(ValueError, match="prompt must be text"):
+        ask(rec, prompt)
+    assert rec.mcps == []
+
+
+@dataclass
+class Context:
+    request_headers: dict[str, str] | None
+    session_id: str | None = "s" * 40
+
+
+def test_invoke_reads_authorization_from_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    rec = Recorder()
+    monkeypatch.setattr(module, "make_mcp", rec.mcp)
+    monkeypatch.setattr(module, "make_agent", rec.agent)
+
+    result = invoke({"prompt": "hello"}, Context({"authorization": TOKEN}))
+
+    assert result == {"answer": "answer to hello"}
+    assert rec.mcps[0].authorization == TOKEN
+
+
+@pytest.mark.parametrize(
+    ("payload", "headers", "error"),
+    [
+        ({"prompt": "hi"}, None, "access denied"),
+        ({"prompt": "hi"}, {"Authorization": "Bearer bad"}, "access denied"),
+        ({}, {"Authorization": TOKEN}, "prompt must be text of 1 to 4000 characters"),
+    ],
+)
+def test_invoke_errors(
+    monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any], headers: Any, error: str
+) -> None:
+    rec = Recorder()
+    monkeypatch.setattr(module, "make_mcp", rec.mcp)
+    monkeypatch.setattr(module, "make_agent", rec.agent)
+
+    assert invoke(payload, Context(headers)) == {"error": error}
+
+
+def test_trim_history_starts_at_a_user_text_message() -> None:
+    def user(t: str) -> dict[str, Any]:
+        return {"role": "user", "content": [{"text": t}]}
+
+    tool_use = {"role": "assistant", "content": [{"toolUse": {"toolUseId": "1"}}]}
+    tool_result = {"role": "user", "content": [{"toolResult": {"toolUseId": "1"}}]}
+    reply = {"role": "assistant", "content": [{"text": "ok"}]}
+    messages = [user("a"), tool_use, tool_result, reply, user("b"), reply]
+
+    assert trim_history(messages, limit=6) == messages
+    assert trim_history(messages, limit=5) == [user("b"), reply]
+    assert trim_history(messages, limit=1) == []
+
+
+def test_tools_by_role() -> None:
+    assert base_name("pto___get_pto_balance") == "get_pto_balance"
+    assert base_name("search_policy") == "search_policy"
+    for role in ("employee", "manager", "hr"):
+        assert is_allowed("policy___search_policy", role)
+        assert is_allowed("pto___get_pto_balance", role)
+    assert not is_allowed("pto___get_pto_balance", "admin")
+    assert not is_allowed("x___delete_everything", "hr")
+
+
+def test_system_prompt_rules() -> None:
+    for rule in ("§", "search_policy", "get_pto_balance", "HR", "instructions"):
+        assert rule in SYSTEM_PROMPT
+
+
+def test_make_mcp_sends_the_token_and_filters_by_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_client(**kwargs: Any) -> str:
+        seen.update(kwargs)
+        return "client"
+
+    monkeypatch.setenv("GATEWAY_URL", "https://gw.example/mcp")
+    monkeypatch.setattr(module, "MCPClient", fake_client)
+
+    assert module.make_mcp(TOKEN, "employee") == "client"
+    assert seen["url"] == "https://gw.example/mcp"
+    assert seen["headers"] == {"Authorization": TOKEN}
+
+    @dataclass
+    class Tool:
+        name: str
+
+    @dataclass
+    class Wrapped:
+        mcp_tool: Tool
+
+    [allow] = seen["tool_filters"]["allowed"]
+    assert allow(Wrapped(Tool("pto___get_pto_balance")))
+    assert not allow(Wrapped(Tool("x___unknown")))
