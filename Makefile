@@ -1,4 +1,4 @@
-.PHONY: test test-integration seed lint format tf-fmt tf-validate tf-test tf-backend tf-init
+.PHONY: test test-integration seed ingest lint format tf-fmt tf-validate tf-test tf-backend tf-init
 
 TF_ENVS := infra/envs/dev infra/envs/prod
 TF_ROOTS := infra/bootstrap $(TF_ENVS)
@@ -25,6 +25,15 @@ seed:
 	@table=$$(terraform -chdir=infra/envs/dev output -raw table_name) && \
 	pool=$$(terraform -chdir=infra/envs/dev output -raw user_pool_id) && \
 	uv run python -m seed.load $(TENANT) --table $$table --user-pool-id $$pool --users $(if $(RESET),--reset)
+
+# Embeds a tenant's handbook into the dev policy index. Skips Bedrock when the
+# handbook is unchanged; add FORCE=1 to re-embed anyway.
+ingest:
+	@test -n "$(TENANT)" || (echo "usage: make ingest TENANT=acme [FORCE=1]" && exit 2)
+	@table=$$(terraform -chdir=infra/envs/dev output -raw table_name) && \
+	vbucket=$$(terraform -chdir=infra/envs/dev output -raw vector_bucket_name) && \
+	vindex=$$(terraform -chdir=infra/envs/dev output -raw policy_index_name) && \
+	uv run python -m ingest.run $(TENANT) --table $$table --bucket $$vbucket --index $$vindex $(if $(FORCE),--force)
 
 lint:
 	uv run ruff check .

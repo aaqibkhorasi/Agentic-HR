@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from seed.handbook import HandbookError, Section, parse_sections
+from ingest.markdown import HandbookError, Section, parse_sections
 from seed.model import SeedData, load_handbook, load_seed
 
 MONTHS = [

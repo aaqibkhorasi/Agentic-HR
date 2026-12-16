@@ -7,7 +7,8 @@
 - --reset first deletes the tenant's tenant and employee partitions (including
   requests the tools created). It queries those partitions by exact key and
   never scans, so other tenants are never read or touched. Audit and usage
-  partitions are kept.
+  partitions are kept, and so are ingest's DOC# records, which track the
+  vectors in the policy index.
 - --users creates or updates one Cognito user per employee. The demo password
   comes from AGENTIC_HR_DEMO_PASSWORD and is never printed.
 """
@@ -69,6 +70,8 @@ def _reset(table: Any, seed: SeedData) -> int:
             while True:
                 page = table.query(**kwargs)
                 for item in page["Items"]:
+                    if item["SK"].startswith("DOC#"):
+                        continue
                     batch.delete_item(Key={"PK": item["PK"], "SK": item["SK"]})
                     deleted += 1
                 if "LastEvaluatedKey" not in page:

@@ -106,6 +106,7 @@ One DynamoDB table, `hr-agent`, with every partition key starting with `TENANT#<
 | --- | --- | --- | --- |
 | Tenant | `TENANT#acme` | `META` | name, plan, created\_at, policy\_index, policy (facts such as notice days and blackout dates) |
 | Employee | `TENANT#acme` | `EMP#123` | name, email, role, manager\_id, start\_date, department, title |
+| Policy document | `TENANT#acme` | `DOC#handbook` | doc\_id, doc\_version, chunk\_count, embedding\_model, ingested\_at |
 | PTO balance | `TENANT#acme#EMP#123` | `BAL#VACATION`, `BAL#SICK`, `BAL#PERSONAL` | leave\_type, hours\_available, hours\_pending, accrual\_rate (hours x 100 per year), version |
 | PTO request | `TENANT#acme#EMP#123` | `REQ#2027-01-10#r_8f2` | start, end, type, hours, status, approver\_id, task\_token, idempotency\_key, GSI1PK, GSI1SK |
 | Audit event | `TENANT#acme#AUDIT#2026-12-14` | `TS#<iso>#<event_id>` | actor\_id, tool, inputs, result, session\_id |
@@ -134,9 +135,11 @@ The tenant's `policy` facts (vacation tiers, carryover cap, probation, notice, b
 
 - One vector bucket, `<env>-policy-vectors`, with one shared index, `policy-chunks`, encrypted with the same KMS key.
 - Vectors: float32, 1024 dimensions (Titan Text Embeddings v2), cosine distance. A different model or size needs a new index and a re-ingest.
-- Vector key: `<doc_id>#<chunk_no>`, where `doc_id` includes the tenant id.
+- Vector key: `<doc_id>#<chunk_no>` with a four-digit chunk number, where `doc_id` is `<tenant_id>/<doc_name>`, for example `acme/handbook#0007`. Tenant ids cannot contain `/`, so keys of two tenants never collide.
 - Filterable metadata: `tenant_id`, `doc_id`, `section`, `doc_version`. Non-filterable: `chunk_text`, the text returned to the model.
-- Handbooks are Markdown with numbered headings: `## 2 Vacation` groups sections, and `### 2.3 Carryover` is a citable section with id `2.3`. One section is one chunk unless it is too long.
+- Handbooks are Markdown with numbered headings: `## 2 Vacation` groups sections, and `### 2.3 Carryover` is a citable section with id `2.3`. One section is one chunk unless it is over 2,000 characters; then it is split on paragraph breaks.
+- Each chunk starts with a heading line such as `Acme Corp handbook, section 2.3 Carryover (Vacation)`. It is embedded with the text and tells the model what to cite.
+- Ingest (`ingest/`) builds every vector record in one function that sets `tenant_id` from the document. The policy document item records the version and chunk count last written: a rerun with the same text skips Bedrock, and a shorter version deletes its leftover chunks, since S3 Vectors cannot list keys by prefix. `doc_version` is a hash of the text and the embedding model.
 
 ## Multi-tenancy and security
 
@@ -247,7 +250,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 
 - [ ] Terraform: Cognito, API Gateway, DynamoDB, S3 Vectors
 - [ ] Seed one tenant (Acme) with 20 employees and a written policy handbook
-- [ ] Ingest pipeline: chunk, embed, store with `tenant_id`
+- [x] Ingest pipeline: chunk, embed, store with `tenant_id`
 - [ ] Agent on AgentCore with `search_policy` and `get_pto_balance`
 - [ ] First 20 Q&A eval cases
 

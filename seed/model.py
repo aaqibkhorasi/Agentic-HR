@@ -4,7 +4,7 @@ Each tenant lives in seed/tenants/<tenant_id>/:
 
 - tenant.json     tenant record and policy facts (also used by the rules engine)
 - employees.json  people and their balances (hours x 100)
-- handbook.md     policy handbook, split into sections by seed.handbook
+- handbook.md     policy handbook, split into sections by ingest.markdown
 
 Pure functions only; seed.load does the AWS calls.
 """

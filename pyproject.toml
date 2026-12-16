@@ -40,7 +40,7 @@ select = ["E", "F", "I", "B", "UP", "SIM"]
 
 [tool.mypy]
 python_version = "3.12"
-files = ["auth", "tools", "rules", "agent", "seed"]
+files = ["auth", "tools", "rules", "agent", "seed", "ingest"]
 strict = true
 
 # boto3 ships without type information; its clients are typed as Any in our code.

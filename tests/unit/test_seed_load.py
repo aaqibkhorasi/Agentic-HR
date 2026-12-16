@@ -134,6 +134,18 @@ def test_reset_clears_only_this_tenant(table: Any, acme: SeedData) -> None:
     assert len(table.query(KeyConditionExpression=Key("PK").eq("TENANT#acme"))["Items"]) == 21
 
 
+def test_reset_keeps_ingested_document_records(table: Any, acme: SeedData) -> None:
+    # The DOC# record belongs to ingest: it tracks which vectors exist.
+    doc_record = {"PK": "TENANT#acme", "SK": "DOC#handbook", "chunk_count": 36}
+    table.put_item(Item=doc_record)
+    seed_table(table, acme)
+
+    result = seed_table(table, acme, reset=True)
+
+    assert result.deleted == len(build_items(acme))
+    assert table.get_item(Key={"PK": "TENANT#acme", "SK": "DOC#handbook"})["Item"] == doc_record
+
+
 # --- Cognito users ---------------------------------------------------------
 
 

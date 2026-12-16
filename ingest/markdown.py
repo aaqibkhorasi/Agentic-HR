@@ -7,7 +7,7 @@ Format:
     ### <n>.<m> <Section title>  citable section; its text runs to the next heading
 
 The agent cites sections by id ("2.3"), so ids must be unique and stable.
-Ingest uses the same parser, so a handbook that parses here indexes the same way.
+Ingest chunks the sections this returns; the seed tests use it to check handbook facts.
 """
 
 from __future__ import annotations
