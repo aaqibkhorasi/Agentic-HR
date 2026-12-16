@@ -1,0 +1,168 @@
+"""Load a synthetic tenant into DynamoDB and, optionally, Cognito.
+
+    python -m seed.load acme [--reset] [--users]
+
+- Items are written only when they differ from what is stored, so a rerun
+  reports 0 written and leaves the table as it was.
+- --reset first deletes the tenant's tenant and employee partitions (including
+  requests the tools created). It queries those partitions by exact key and
+  never scans, so other tenants are never read or touched. Audit and usage
+  partitions are kept.
+- --users creates or updates one Cognito user per employee. The demo password
+  comes from AGENTIC_HR_DEMO_PASSWORD and is never printed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any, Final
+
+import boto3
+from boto3.dynamodb.conditions import Key
+
+from seed.model import SeedData, SeedError, build_items, load_seed
+
+PASSWORD_ENV: Final = "AGENTIC_HR_DEMO_PASSWORD"
+MIN_PASSWORD_LENGTH: Final = 12
+
+
+@dataclass(frozen=True)
+class TableResult:
+    written: int
+    unchanged: int
+    deleted: int
+
+
+@dataclass(frozen=True)
+class UserResult:
+    created: int
+    existing: int
+
+
+def seed_table(table: Any, seed: SeedData, reset: bool = False) -> TableResult:
+    deleted = _reset(table, seed) if reset else 0
+    written = unchanged = 0
+    for item in build_items(seed):
+        stored = table.get_item(Key={"PK": item["PK"], "SK": item["SK"]}, ConsistentRead=True)
+        if stored.get("Item") == item:
+            unchanged += 1
+            continue
+        table.put_item(Item=item)
+        written += 1
+    return TableResult(written=written, unchanged=unchanged, deleted=deleted)
+
+
+def _reset(table: Any, seed: SeedData) -> int:
+    tenant_pk = f"TENANT#{seed.tenant.tenant_id}"
+    partitions = [tenant_pk] + [f"{tenant_pk}#EMP#{e.employee_id}" for e in seed.employees]
+    deleted = 0
+    with table.batch_writer() as batch:
+        for pk in partitions:
+            kwargs: dict[str, Any] = {
+                "KeyConditionExpression": Key("PK").eq(pk),
+                "ProjectionExpression": "PK, SK",
+            }
+            while True:
+                page = table.query(**kwargs)
+                for item in page["Items"]:
+                    batch.delete_item(Key={"PK": item["PK"], "SK": item["SK"]})
+                    deleted += 1
+                if "LastEvaluatedKey" not in page:
+                    break
+                kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+    return deleted
+
+
+def seed_users(cognito: Any, pool_id: str, seed: SeedData, password: str) -> UserResult:
+    tenant_id = seed.tenant.tenant_id
+    created = existing = 0
+    for e in seed.employees:
+        try:
+            user = cognito.admin_get_user(UserPoolId=pool_id, Username=e.email)
+        except cognito.exceptions.UserNotFoundException:
+            user = None
+
+        if user is None:
+            cognito.admin_create_user(
+                UserPoolId=pool_id,
+                Username=e.email,
+                MessageAction="SUPPRESS",
+                UserAttributes=[
+                    {"Name": "email", "Value": e.email},
+                    {"Name": "email_verified", "Value": "true"},
+                    {"Name": "name", "Value": e.name},
+                    {"Name": "custom:tenant_id", "Value": tenant_id},
+                    {"Name": "custom:employee_id", "Value": e.employee_id},
+                    {"Name": "custom:role", "Value": e.role},
+                ],
+            )
+            created += 1
+        else:
+            # tenant_id and employee_id are immutable in the pool; never reuse
+            # a login that belongs to someone else.
+            attrs = {a["Name"]: a["Value"] for a in user["UserAttributes"]}
+            for name, expected in (("tenant_id", tenant_id), ("employee_id", e.employee_id)):
+                if attrs.get(f"custom:{name}") != expected:
+                    raise SeedError(f"{e.email} already exists with a different {name}")
+            cognito.admin_update_user_attributes(
+                UserPoolId=pool_id,
+                Username=e.email,
+                UserAttributes=[
+                    {"Name": "email_verified", "Value": "true"},
+                    {"Name": "name", "Value": e.name},
+                    {"Name": "custom:role", "Value": e.role},
+                ],
+            )
+            existing += 1
+
+        cognito.admin_set_user_password(
+            UserPoolId=pool_id, Username=e.email, Password=password, Permanent=True
+        )
+    return UserResult(created=created, existing=existing)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m seed.load", description="Load a tenant.")
+    parser.add_argument("tenant", help="folder name under seed/tenants, for example acme")
+    parser.add_argument("--table", default=os.environ.get("AGENTIC_HR_TABLE_NAME"))
+    parser.add_argument("--user-pool-id", default=os.environ.get("AGENTIC_HR_USER_POOL_ID"))
+    parser.add_argument("--reset", action="store_true", help="delete the tenant's items first")
+    parser.add_argument("--users", action="store_true", help="create or update Cognito users")
+    args = parser.parse_args(argv)
+
+    try:
+        seed = load_seed(args.tenant)
+        if not args.table:
+            raise SeedError("set --table or AGENTIC_HR_TABLE_NAME")
+        password = ""
+        if args.users:
+            if not args.user_pool_id:
+                raise SeedError("set --user-pool-id or AGENTIC_HR_USER_POOL_ID to create users")
+            password = os.environ.get(PASSWORD_ENV, "")
+            if not password:
+                raise SeedError(f"set {PASSWORD_ENV} to create users")
+            if len(password) < MIN_PASSWORD_LENGTH:
+                raise SeedError(f"{PASSWORD_ENV} must be at least {MIN_PASSWORD_LENGTH} characters")
+
+        table = boto3.resource("dynamodb").Table(args.table)
+        result = seed_table(table, seed, reset=args.reset)
+        line = f"{args.tenant}: {result.written} items written, {result.unchanged} unchanged"
+        if args.reset:
+            line += f", {result.deleted} deleted first"
+        print(line)
+
+        if args.users:
+            users = seed_users(boto3.client("cognito-idp"), args.user_pool_id, seed, password)
+            print(f"{args.tenant}: {users.created} users created, {users.existing} already existed")
+    except SeedError as exc:
+        print(f"seed: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

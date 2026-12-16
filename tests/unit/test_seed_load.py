@@ -1,0 +1,246 @@
+"""Seed loader against moto: writes, reruns, reset scope and Cognito users."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+import boto3
+import pytest
+from boto3.dynamodb.conditions import Key
+from moto import mock_aws
+
+from seed.load import main, seed_table, seed_users
+from seed.model import SeedData, SeedError, build_items, load_seed
+
+PASSWORD = "Demo-password-1234"
+SOFIA = "sofia.marquez@acme.example"
+REGION = "us-east-1"
+
+
+@pytest.fixture(scope="module")
+def acme() -> SeedData:
+    return load_seed("acme")
+
+
+@pytest.fixture
+def aws(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("AWS_DEFAULT_REGION", REGION)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    monkeypatch.delenv("AWS_PROFILE", raising=False)
+    with mock_aws():
+        yield
+
+
+@pytest.fixture
+def table(aws: None) -> Any:
+    ddb = boto3.resource("dynamodb")
+    return ddb.create_table(
+        TableName="hr-agent",
+        KeySchema=[
+            {"AttributeName": "PK", "KeyType": "HASH"},
+            {"AttributeName": "SK", "KeyType": "RANGE"},
+        ],
+        AttributeDefinitions=[
+            {"AttributeName": "PK", "AttributeType": "S"},
+            {"AttributeName": "SK", "AttributeType": "S"},
+        ],
+        BillingMode="PAY_PER_REQUEST",
+    )
+
+
+@pytest.fixture
+def cognito(aws: None) -> Any:
+    return boto3.client("cognito-idp")
+
+
+@pytest.fixture
+def pool_id(cognito: Any) -> str:
+    pool = cognito.create_user_pool(
+        PoolName="test",
+        UsernameAttributes=["email"],
+        Schema=[
+            {"Name": "tenant_id", "AttributeDataType": "String", "Mutable": False},
+            {"Name": "employee_id", "AttributeDataType": "String", "Mutable": False},
+            {"Name": "role", "AttributeDataType": "String", "Mutable": True},
+        ],
+    )
+    return str(pool["UserPool"]["Id"])
+
+
+def all_items(table: Any) -> list[dict[str, Any]]:
+    return list(table.scan()["Items"])
+
+
+def user_attributes(cognito: Any, pool_id: str, email: str) -> dict[str, str]:
+    user = cognito.admin_get_user(UserPoolId=pool_id, Username=email)
+    return {a["Name"]: a["Value"] for a in user["UserAttributes"]}
+
+
+# --- table -----------------------------------------------------------------
+
+
+def test_seed_writes_every_item(table: Any, acme: SeedData) -> None:
+    result = seed_table(table, acme)
+
+    expected = build_items(acme)
+    assert result.written == len(expected)
+    assert result.unchanged == 0
+    assert {(i["PK"], i["SK"]) for i in all_items(table)} == {(i["PK"], i["SK"]) for i in expected}
+
+
+def test_rerun_changes_nothing(table: Any, acme: SeedData) -> None:
+    seed_table(table, acme)
+    before = all_items(table)
+
+    result = seed_table(table, acme)
+
+    assert result.written == 0
+    assert result.unchanged == len(before)
+    assert all_items(table) == before
+
+
+def test_rerun_restores_a_changed_balance(table: Any, acme: SeedData) -> None:
+    seed_table(table, acme)
+    key = {"PK": "TENANT#acme#EMP#e005", "SK": "BAL#VACATION"}
+    table.update_item(
+        Key=key,
+        UpdateExpression="SET hours_available = :h",
+        ExpressionAttributeValues={":h": 1},
+    )
+
+    result = seed_table(table, acme)
+
+    assert result.written == 1
+    assert table.get_item(Key=key)["Item"]["hours_available"] != 1
+
+
+def test_reset_clears_only_this_tenant(table: Any, acme: SeedData) -> None:
+    seed_table(table, acme)
+    extra = {"PK": "TENANT#acme#EMP#e005", "SK": "REQ#2027-01-10#r_1"}
+    other_tenant = {"PK": "TENANT#globex", "SK": "META"}
+    similar_tenant = {"PK": "TENANT#acme2", "SK": "META"}
+    similar_employee = {"PK": "TENANT#acme2#EMP#e005", "SK": "BAL#VACATION"}
+    for item in (extra, other_tenant, similar_tenant, similar_employee):
+        table.put_item(Item=item)
+
+    result = seed_table(table, acme, reset=True)
+
+    assert result.deleted == len(build_items(acme)) + 1
+    assert "Item" not in table.get_item(Key=extra)
+    for item in (other_tenant, similar_tenant, similar_employee):
+        assert "Item" in table.get_item(Key=item)
+    assert len(table.query(KeyConditionExpression=Key("PK").eq("TENANT#acme"))["Items"]) == 21
+
+
+# --- Cognito users ---------------------------------------------------------
+
+
+def test_seed_users_creates_everyone(cognito: Any, pool_id: str, acme: SeedData) -> None:
+    result = seed_users(cognito, pool_id, acme, PASSWORD)
+
+    assert (result.created, result.existing) == (20, 0)
+    attrs = user_attributes(cognito, pool_id, SOFIA)
+    assert attrs["custom:tenant_id"] == "acme"
+    assert attrs["custom:employee_id"] == "e004"
+    assert attrs["custom:role"] == "manager"
+    assert attrs["email_verified"] == "true"
+    assert attrs["name"] == "Sofia Marquez"
+
+
+def test_seed_users_rerun_updates_role(cognito: Any, pool_id: str, acme: SeedData) -> None:
+    seed_users(cognito, pool_id, acme, PASSWORD)
+    cognito.admin_update_user_attributes(
+        UserPoolId=pool_id,
+        Username="sofia.marquez@acme.example",
+        UserAttributes=[{"Name": "custom:role", "Value": "employee"}],
+    )
+
+    result = seed_users(cognito, pool_id, acme, PASSWORD)
+
+    assert (result.created, result.existing) == (0, 20)
+    assert user_attributes(cognito, pool_id, SOFIA)["custom:role"] == "manager"
+
+
+def test_seed_users_refuses_identity_mismatch(cognito: Any, pool_id: str, acme: SeedData) -> None:
+    cognito.admin_create_user(
+        UserPoolId=pool_id,
+        Username="sofia.marquez@acme.example",
+        UserAttributes=[
+            {"Name": "email", "Value": "sofia.marquez@acme.example"},
+            {"Name": "custom:tenant_id", "Value": "globex"},
+            {"Name": "custom:employee_id", "Value": "e004"},
+            {"Name": "custom:role", "Value": "manager"},
+        ],
+        MessageAction="SUPPRESS",
+    )
+
+    with pytest.raises(SeedError, match=f"{SOFIA} already exists with a different tenant_id"):
+        seed_users(cognito, pool_id, acme, PASSWORD)
+
+
+# --- command line ----------------------------------------------------------
+
+
+def run(*args: str) -> int:
+    return main(["acme", "--table", "hr-agent", *args])
+
+
+def test_main_seeds_table_and_users(
+    table: Any,
+    cognito: Any,
+    pool_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("AGENTIC_HR_DEMO_PASSWORD", PASSWORD)
+
+    assert run("--users", "--user-pool-id", pool_id) == 0
+
+    out = capsys.readouterr().out
+    assert "acme: 81 items written, 0 unchanged" in out
+    assert "20 users created, 0 already existed" in out
+    assert PASSWORD not in out
+    assert len(all_items(table)) == 81
+
+
+def test_main_without_password_writes_nothing(
+    table: Any, pool_id: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("AGENTIC_HR_DEMO_PASSWORD", raising=False)
+
+    assert run("--users", "--user-pool-id", pool_id) == 2
+
+    assert "AGENTIC_HR_DEMO_PASSWORD" in capsys.readouterr().err
+    assert all_items(table) == []
+
+
+def test_main_rejects_short_password(
+    table: Any, pool_id: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("AGENTIC_HR_DEMO_PASSWORD", "short")
+
+    assert run("--users", "--user-pool-id", pool_id) == 2
+
+    err = capsys.readouterr().err
+    assert "at least 12 characters" in err
+    assert "short" not in err.replace("at least", "")
+    assert all_items(table) == []
+
+
+def test_main_users_needs_pool_id(table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENTIC_HR_DEMO_PASSWORD", PASSWORD)
+    monkeypatch.delenv("AGENTIC_HR_USER_POOL_ID", raising=False)
+
+    assert run("--users") == 2
+    assert all_items(table) == []
+
+
+def test_main_needs_table(aws: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AGENTIC_HR_TABLE_NAME", raising=False)
+    assert main(["acme"]) == 2
+
+
+def test_main_rejects_unknown_tenant(table: Any) -> None:
+    assert main(["../acme", "--table", "hr-agent"]) == 2

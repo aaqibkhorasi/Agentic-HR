@@ -104,13 +104,17 @@ One DynamoDB table, `hr-agent`, with every partition key starting with `TENANT#<
 
 | Entity | PK | SK | Key attributes |
 | --- | --- | --- | --- |
-| Tenant | `TENANT#acme` | `META` | name, plan, created\_at, policy\_index |
-| Employee | `TENANT#acme` | `EMP#123` | name, email, role, manager\_id, start\_date |
-| PTO balance | `TENANT#acme#EMP#123` | `BAL#VACATION` | hours\_available, hours\_pending, accrual\_rate, version |
+| Tenant | `TENANT#acme` | `META` | name, plan, created\_at, policy\_index, policy (facts such as notice days and blackout dates) |
+| Employee | `TENANT#acme` | `EMP#123` | name, email, role, manager\_id, start\_date, department, title |
+| PTO balance | `TENANT#acme#EMP#123` | `BAL#VACATION`, `BAL#SICK`, `BAL#PERSONAL` | leave\_type, hours\_available, hours\_pending, accrual\_rate (hours x 100 per year), version |
 | PTO request | `TENANT#acme#EMP#123` | `REQ#2027-01-10#r_8f2` | start, end, type, hours, status, approver\_id, task\_token, idempotency\_key, GSI1PK, GSI1SK |
 | Audit event | `TENANT#acme#AUDIT#2026-12-14` | `TS#<iso>#<event_id>` | actor\_id, tool, inputs, result, session\_id |
 | Usage | `TENANT#acme#USAGE#2026-12` | `DAY#14` | input\_tokens, output\_tokens, requests, est\_cost\_usd |
 | Idempotency record | `TENANT#acme#IDEM#<idempotency_key>` | `IDEM` | request\_id, result, expires\_at (TTL, 7 days) |
+
+Parental, bereavement and jury duty leave are handled by HR and have no balance.
+
+The tenant's `policy` facts (vacation tiers, carryover cap, probation, notice, blackout windows) are data. The rules engine reads them, and a test checks that the same numbers appear in the tenant's handbook. The rules themselves are Python code.
 
 **Indexes**
 
@@ -132,6 +136,7 @@ One DynamoDB table, `hr-agent`, with every partition key starting with `TENANT#<
 - Vectors: float32, 1024 dimensions (Titan Text Embeddings v2), cosine distance. A different model or size needs a new index and a re-ingest.
 - Vector key: `<doc_id>#<chunk_no>`, where `doc_id` includes the tenant id.
 - Filterable metadata: `tenant_id`, `doc_id`, `section`, `doc_version`. Non-filterable: `chunk_text`, the text returned to the model.
+- Handbooks are Markdown with numbered headings: `## 2 Vacation` groups sections, and `### 2.3 Carryover` is a citable section with id `2.3`. One section is one chunk unless it is too long.
 
 ## Multi-tenancy and security
 

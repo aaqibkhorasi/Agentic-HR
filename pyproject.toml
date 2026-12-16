@@ -9,7 +9,7 @@ dependencies = []
 [dependency-groups]
 dev = [
     "pytest>=8",
-    "moto[dynamodb]>=5",
+    "moto[dynamodb,cognitoidp]>=5",
     "ruff>=0.8",
     "mypy>=1.13",
     "pycognito>=2024.5.1",
@@ -40,5 +40,10 @@ select = ["E", "F", "I", "B", "UP", "SIM"]
 
 [tool.mypy]
 python_version = "3.12"
-files = ["auth", "tools", "rules", "agent"]
+files = ["auth", "tools", "rules", "agent", "seed"]
 strict = true
+
+# boto3 ships without type information; its clients are typed as Any in our code.
+[[tool.mypy.overrides]]
+module = ["boto3", "boto3.*", "botocore", "botocore.*"]
+ignore_missing_imports = true

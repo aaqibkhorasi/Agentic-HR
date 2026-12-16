@@ -1,4 +1,4 @@
-.PHONY: test test-integration lint format tf-fmt tf-validate tf-test tf-backend tf-init
+.PHONY: test test-integration seed lint format tf-fmt tf-validate tf-test tf-backend tf-init
 
 TF_ENVS := infra/envs/dev infra/envs/prod
 TF_ROOTS := infra/bootstrap $(TF_ENVS)
@@ -17,6 +17,14 @@ test-integration:
 	AGENTIC_HR_USER_POOL_ID=$$pool AGENTIC_HR_CLIENT_ID=$$client AGENTIC_HR_TABLE_NAME=$$table \
 	AGENTIC_HR_VECTOR_BUCKET=$$vbucket AGENTIC_HR_POLICY_INDEX=$$vindex \
 	uv run pytest -q -m integration
+
+# Loads synthetic tenant data into dev. Needs AGENTIC_HR_DEMO_PASSWORD for the
+# demo logins. Add RESET=1 to delete the tenant's items first.
+seed:
+	@test -n "$(TENANT)" || (echo "usage: make seed TENANT=acme [RESET=1]" && exit 2)
+	@table=$$(terraform -chdir=infra/envs/dev output -raw table_name) && \
+	pool=$$(terraform -chdir=infra/envs/dev output -raw user_pool_id) && \
+	uv run python -m seed.load $(TENANT) --table $$table --user-pool-id $$pool --users $(if $(RESET),--reset)
 
 lint:
 	uv run ruff check .

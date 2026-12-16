@@ -1,0 +1,35 @@
+{
+  "tenant_id": "acme",
+  "name": "Acme Corp",
+  "plan": "standard",
+  "created_at": "2026-12-01T00:00:00Z",
+  "policy_index": "policy-chunks",
+  "email_domain": "acme.example",
+  "as_of": "2026-12-15",
+  "policy": {
+    "hours_per_day": 8,
+    "vacation_tiers": [
+      { "min_years": 0, "days": 15 },
+      { "min_years": 3, "days": 20 },
+      { "min_years": 5, "days": 25 }
+    ],
+    "carryover_cap_days": 5,
+    "probation_days": 90,
+    "sick_days": 10,
+    "personal_days": 2,
+    "notice": {
+      "long_leave_min_days": 3,
+      "long_leave_days": 14,
+      "short_leave_business_days": 2
+    },
+    "blackout_windows": [
+      {
+        "department": "Sales",
+        "start": "12-15",
+        "end": "12-31",
+        "leave_types": ["VACATION", "PERSONAL"],
+        "reason": "year-end close"
+      }
+    ]
+  }
+}

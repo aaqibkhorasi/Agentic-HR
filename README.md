@@ -18,6 +18,7 @@ Requirements: [uv](https://docs.astral.sh/uv/) and Terraform 1.11 or later. uv i
 uv sync            # create .venv and install dev dependencies
 make test          # run the unit tests
 make test-integration  # run against the deployed dev stack (creates and deletes test users)
+make seed TENANT=acme  # load synthetic Acme data into dev (needs AGENTIC_HR_DEMO_PASSWORD)
 make lint          # ruff check, ruff format --check, mypy
 make format        # apply ruff fixes and formatting
 make tf-fmt        # format Terraform files
