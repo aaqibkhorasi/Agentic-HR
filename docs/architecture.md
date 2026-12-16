@@ -293,7 +293,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 
 ## Design decisions
 
-Each row becomes a short ADR in `docs/adr/`. These are the tradeoffs interviewers are most likely to ask about.
+Each row becomes a short ADR in `docs/adr/`. These are the main tradeoffs in the design.
 
 | Decision | Chosen | Alternative | Why |
 | --- | --- | --- | --- |
@@ -301,7 +301,7 @@ Each row becomes a short ADR in `docs/adr/`. These are the tradeoffs interviewer
 | Approval wait | Step Functions with task token | SQS + polling, or a status flag in DynamoDB | Waits days at no compute cost; built-in timeouts, retries and visual history |
 | Where rules live | Python rules engine | Let the LLM decide validity | Deterministic, unit-testable, same answer every time |
 | Where permissions live | Tool code + IAM | Instructions in the system prompt | A prompt can be talked around; code cannot |
-| Agent runtime | AgentCore Runtime + Gateway | Plain Lambda running Strands | Managed sessions, identity and tracing; matches your work experience |
+| Agent runtime | AgentCore Runtime + Gateway | Plain Lambda running Strands | Managed sessions, identity and tracing; tools sit behind a gateway, each with its own permissions |
 | Vector store | S3 Vectors | OpenSearch Serverless | Much lower idle cost for a demo; enough for policy-size data |
 | Database | DynamoDB single table | Aurora Serverless | Serverless, predictable latency, tenant key prefix fits the access patterns |
 | Balance updates | Transactions + conditional writes | Read then write | Prevents overdrawn balances under concurrent requests |
