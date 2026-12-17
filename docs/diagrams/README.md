@@ -6,5 +6,5 @@ Each diagram explains one part of the design. Diagrams with a Mermaid source (`.
 | --- | --- | --- |
 | [Architecture](architecture.png) | none (drawn by hand) | The AWS services and how a chat turn and a PTO request move through them |
 | [PTO request flow](pto-request-flow.png) | none (drawn by hand) | Rules check, manager approval, escalation and the employee's end states |
-| [Agent identity flow](agent-identity-flow.drawio.png) | [agent-identity-flow.mmd](agent-identity-flow.mmd) | How the verified Cognito identity reaches every tool without passing through the model, and why forged headers have no effect (Gateway request interceptor) |
+| [Agent identity flow](agent-identity-flow.drawio.png) | [agent-identity-flow.mmd](agent-identity-flow.mmd) | How the verified Cognito identity goes from API Gateway through the runtime to every tool without passing through the model, and why forged headers have no effect (Gateway request interceptor) |
 | [Eval flow](eval-flow.drawio.png) | [eval-flow.mmd](eval-flow.mmd) | How `make eval` scores the agent: checked case file, real sign-in, the deployed runtime or a local model, code-only scoring, and how failures are triaged |

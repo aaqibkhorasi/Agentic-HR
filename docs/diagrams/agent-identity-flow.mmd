@@ -2,6 +2,7 @@ sequenceDiagram
     autonumber
     actor U as Sofia (Acme, e004)
     participant C as Cognito
+    participant A as API Gateway (POST /chat)
     participant R as AgentCore Runtime (agent)
     participant M as Bedrock model
     participant G as AgentCore Gateway
@@ -11,7 +12,9 @@ sequenceDiagram
 
     U->>C: Sign in (email + password)
     C-->>U: Access token (tenant_id=acme, employee_id=e004, role=manager), signed
-    U->>R: "What is my vacation balance?" + Bearer token
+    U->>A: "What is my vacation balance?" + Bearer token + session header
+    Note over A: API JWT check: signature, issuer, client id. Bad token = 401. Stage throttling
+    A->>R: Same request, forwarded unchanged
     Note over R: Runtime JWT check: signature, issuer, client id. Bad token = 401
     R->>M: Question + tool list (no ids anywhere)
     M-->>R: Call get_pto_balance with no arguments
@@ -29,7 +32,8 @@ sequenceDiagram
     G-->>R: Tool result
     R->>M: Tool result
     M-->>R: "You have 104 hours (13 days) of vacation."
-    R-->>U: Answer
+    R-->>A: Answer
+    A-->>U: Answer
 
     rect rgb(255, 235, 235)
     Note over U,D: Attack blocked: Sofia calls the Gateway directly with her real token and forged headers x-tenant-id=globex, x-employee-id=e005

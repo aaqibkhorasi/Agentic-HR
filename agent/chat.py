@@ -2,9 +2,12 @@
 
     python -m agent.chat sofia.marquez@acme.example "How much vacation can I carry over?"
 
-Signs in with Cognito (password from AGENTIC_HR_DEMO_PASSWORD) and calls the
-AgentCore Runtime endpoint with the access token. Pass --session to continue
-a conversation. Never prints the token or the password.
+Signs in with Cognito (password from AGENTIC_HR_DEMO_PASSWORD) and posts the
+question with the access token to the chat API (--api-url), or straight to the
+AgentCore Runtime (--runtime-arn) when no API URL is given. Both take the same
+request: the runtime's session header passes through API Gateway unchanged.
+Pass --session to continue a conversation. Never prints the token or the
+password.
 """
 
 from __future__ import annotations
@@ -33,6 +36,15 @@ def runtime_url(runtime_arn: str) -> str:
     )
 
 
+def endpoint(api_url: str | None, runtime_arn: str | None) -> str:
+    """The chat API when there is one, else the runtime directly."""
+    if api_url:
+        return api_url
+    if runtime_arn:
+        return runtime_url(runtime_arn)
+    raise ValueError("need an api url or runtime arn")
+
+
 def new_session_id() -> str:
     return f"chat-{uuid.uuid4().hex}"  # the runtime needs at least 33 characters
 
@@ -47,9 +59,9 @@ def sign_in(pool_id: str, client_id: str, email: str, password: str) -> str:
     return token
 
 
-def ask(runtime_arn: str, token: str, session_id: str, prompt: str) -> dict[str, Any]:
+def ask(url: str, token: str, session_id: str, prompt: str) -> dict[str, Any]:
     request = urllib.request.Request(
-        runtime_url(runtime_arn),
+        url,
         data=json.dumps({"prompt": prompt}).encode(),
         headers={
             "Authorization": f"Bearer {token}",
@@ -76,13 +88,16 @@ def main(
     parser.add_argument("email")
     parser.add_argument("prompt")
     parser.add_argument("--session", help="continue a conversation (session id)")
+    parser.add_argument("--api-url", default=os.environ.get("AGENTIC_HR_API_URL"))
     parser.add_argument("--runtime-arn", default=os.environ.get("AGENTIC_HR_RUNTIME_ARN"))
     parser.add_argument("--user-pool-id", default=os.environ.get("AGENTIC_HR_USER_POOL_ID"))
     parser.add_argument("--client-id", default=os.environ.get("AGENTIC_HR_CLIENT_ID"))
     args = parser.parse_args(argv)
-    for name in ("runtime_arn", "user_pool_id", "client_id"):
+    for name in ("user_pool_id", "client_id"):
         if not getattr(args, name):
             parser.error(f"--{name.replace('_', '-')} is required")
+    if not (args.api_url or args.runtime_arn):
+        parser.error("--api-url or --runtime-arn is required")
     password = os.environ.get(PASSWORD_ENV)
     if not password:
         print(f"chat: set {PASSWORD_ENV}", file=sys.stderr)
@@ -90,7 +105,7 @@ def main(
 
     token = sign_in_fn(args.user_pool_id, args.client_id, args.email, password)
     session_id = args.session or new_session_id()
-    result = ask_fn(args.runtime_arn, token, session_id, args.prompt)
+    result = ask_fn(endpoint(args.api_url, args.runtime_arn), token, session_id, args.prompt)
     print(result.get("answer") or f"error: {result.get('error', 'no answer')}")
     print(f"(session {session_id})", file=sys.stderr)
     return 0 if "answer" in result else 1

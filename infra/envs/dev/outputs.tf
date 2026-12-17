@@ -52,3 +52,13 @@ output "model_id" {
   description = "Inference profile the agent runs on (labels eval results)."
   value       = module.agent.model_id
 }
+
+output "api_url" {
+  description = "Chat endpoint (POST /chat with a Cognito access token)."
+  value       = module.api.api_url
+}
+
+output "api_access_log_group" {
+  description = "CloudWatch log group with the API access logs."
+  value       = module.api.access_log_group
+}

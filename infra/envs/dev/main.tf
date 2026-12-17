@@ -41,3 +41,14 @@ module "agent" {
   tools_zip_path          = "${path.root}/../../../dist/tools.zip"
   artifacts_force_destroy = true
 }
+
+module "api" {
+  source = "../../modules/api"
+
+  name_prefix    = local.name_prefix
+  issuer_url     = module.auth.issuer_url
+  client_id      = module.auth.client_id
+  runtime_arn    = module.agent.runtime_arn
+  throttle_rate  = 5
+  throttle_burst = 10
+}

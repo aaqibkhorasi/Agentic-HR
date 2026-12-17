@@ -148,6 +148,7 @@ The app uses the pool model (shared tables, every row tagged by tenant) with two
 
 1. **Identity from the token.** Cognito puts `custom:tenant_id`, `employee_id` and `role` in the JWT. Users cannot edit these claims. A pre token generation trigger copies them into the access token as `tenant_id`, `employee_id` and `role`, and refuses sign-in if any is missing or invalid.
 2. **Context, not arguments.** The flow is drawn in [docs/diagrams/agent-identity-flow.drawio.png](diagrams/agent-identity-flow.drawio.png).
+   - **API Gateway:** `POST /chat` on an HTTP API. Its JWT authorizer checks the access token (our user pool, our app client) and forwards the request unchanged to the runtime, including the runtime's session header. It is the front door, not the security boundary: the runtime endpoint is a public AWS URL that a valid token can call directly, so every check that matters (identity, and later the per-tenant token budget) also runs behind it. Making the runtime IAM-only behind a proxy would close that door, but changes how the agent trusts identity; it is a later option.
    - **Agent Runtime:** its JWT authorizer verifies the access token, accepting only our app client. The agent forwards the same token to AgentCore Gateway as a transport header, which the model never sees.
    - **Gateway:** it verifies the token again. Its REQUEST interceptor reads the claims, checks them with the same rules as sign-in, and sets `x-tenant-id`, `x-employee-id` and `x-role` on every call. Headers from the interceptor override headers the caller sent, so forged identity headers never reach a tool.
    - **Tool targets:** each allowlists exactly those three headers. Each tool Lambda reads identity only from them; a call without them is refused.
@@ -157,7 +158,7 @@ The app uses the pool model (shared tables, every row tagged by tenant) with two
 5. **Encryption.** DynamoDB and S3 use a KMS key. Per-tenant keys are a later option for enterprise tenants.
 6. **Least data to the model.** Tools return only the fields the answer needs. Guardrails mask emails and phone numbers in model output.
 7. **Prompt injection.** Policy documents are treated as data. The system prompt says so, Guardrails filters prompt attacks, and since permissions live in code, a successful injection still cannot call a tool the user is not allowed to use.
-8. **Noisy neighbor.** API Gateway usage plans and a per-tenant token budget checked before each agent call.
+8. **Noisy neighbor.** Stage-wide throttling on the API, and a per-tenant token budget checked in the agent before each model call, so a direct call to the runtime cannot skip it. HTTP APIs have no usage plans, and usage plans limit API keys, not tenants, so they would not help a browser app.
 
 **Tenant onboarding** is one Step Functions workflow: create the tenant record, the Cognito group and seed users, upload and index the policy handbook, set budgets.
 
@@ -238,7 +239,7 @@ hr-agent/
     bootstrap/        # S3 bucket for Terraform state (local state, applied once)
     modules/
       auth/           # Cognito, groups, custom claims
-      api/            # API Gateway, authorizer, usage plans
+      api/            # API Gateway, JWT authorizer, throttling, access logs
       agent/          # AgentCore runtime + gateway
       data/           # DynamoDB, KMS, S3 Vectors
       workflows/      # Step Functions, SNS
@@ -253,7 +254,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 
 **Week 1: Q&A that cites policy**
 
-- [ ] Terraform: Cognito, API Gateway, DynamoDB, S3 Vectors
+- [x] Terraform: Cognito, API Gateway, DynamoDB, S3 Vectors
 - [ ] Seed one tenant (Acme) with 20 employees and a written policy handbook
 - [x] Ingest pipeline: chunk, embed, store with `tenant_id`
 - [x] Agent on AgentCore with `search_policy` and `get_pto_balance`

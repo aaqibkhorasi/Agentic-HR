@@ -55,7 +55,7 @@ def token() -> Callable[[str], str]:
 
 def chat(token: str, prompt: str) -> str:
     __tracebackhide__ = True  # keep the access token out of failure output
-    result = ask(RUNTIME_ARN, token, new_session_id(), prompt)
+    result = ask(runtime_url(RUNTIME_ARN), token, new_session_id(), prompt)
     assert "answer" in result, result
     return str(result["answer"])
 

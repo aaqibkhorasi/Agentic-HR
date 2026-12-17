@@ -21,14 +21,19 @@ test-integration:
 	vindex=$$(terraform -chdir=infra/envs/dev output -raw policy_index_name) && \
 	runtime=$$(terraform -chdir=infra/envs/dev output -raw runtime_arn 2>/dev/null || true) && \
 	gateway=$$(terraform -chdir=infra/envs/dev output -raw gateway_url 2>/dev/null || true) && \
+	api=$$(terraform -chdir=infra/envs/dev output -raw api_url 2>/dev/null || true) && \
+	apilogs=$$(terraform -chdir=infra/envs/dev output -raw api_access_log_group 2>/dev/null || true) && \
 	AGENTIC_HR_USER_POOL_ID=$$pool AGENTIC_HR_CLIENT_ID=$$client AGENTIC_HR_TABLE_NAME=$$table \
 	AGENTIC_HR_VECTOR_BUCKET=$$vbucket AGENTIC_HR_POLICY_INDEX=$$vindex \
 	AGENTIC_HR_RUNTIME_ARN=$$runtime AGENTIC_HR_GATEWAY_URL=$$gateway \
+	AGENTIC_HR_API_URL=$$api AGENTIC_HR_API_LOG_GROUP=$$apilogs \
 	uv run pytest -q -m integration
 
-# Scores the deployed dev agent on the eval cases (results in evals/results/), for example:
+# Scores the deployed dev agent on the eval cases through the chat API (results in
+# evals/results/), for example:
 #   make eval                     all cases once
 #   make eval ONLY="01 17" REPEAT=3
+#   make eval DIRECT=1            call the runtime directly, skipping API Gateway
 #   make eval LOCAL=1 MODEL=us.amazon.nova-pro-v1:0   run the agent here with another model
 eval:
 	@$(LOAD_DEMO_ENV); \
@@ -36,25 +41,29 @@ eval:
 	client=$$(terraform -chdir=infra/envs/dev output -raw user_pool_client_id) && \
 	runtime=$$(terraform -chdir=infra/envs/dev output -raw runtime_arn) && \
 	gateway=$$(terraform -chdir=infra/envs/dev output -raw gateway_url) && \
+	api=$$(terraform -chdir=infra/envs/dev output -raw api_url) && \
 	model=$${MODEL:-$$(terraform -chdir=infra/envs/dev output -raw model_id)} && \
 	uv run python -m evals.run --model $$model --user-pool-id $$pool --client-id $$client \
-		--runtime-arn $$runtime --gateway-url $$gateway $(if $(LOCAL),--local) \
-		$(if $(ONLY),--only $(ONLY)) $(if $(REPEAT),--repeat $(REPEAT))
+		--runtime-arn $$runtime --gateway-url $$gateway $(if $(DIRECT),,--api-url $$api) \
+		$(if $(LOCAL),--local) $(if $(ONLY),--only $(ONLY)) $(if $(REPEAT),--repeat $(REPEAT))
 
 # Builds dist/agent.zip and dist/tools.zip. Run before terraform plan or apply.
 build:
 	uv run python -m scripts.build
 
-# Asks the deployed agent a question as a seeded user, for example:
+# Asks the deployed agent a question as a seeded user, through the chat API, for example:
 #   make chat EMAIL=sofia.marquez@acme.example Q="How much vacation can I carry over?"
+# Add DIRECT=1 to call the runtime directly, skipping API Gateway.
 chat:
-	@test -n "$(EMAIL)" -a -n "$(Q)" || (echo 'usage: make chat EMAIL=<email> Q="<question>" [SESSION=<id>]' && exit 2)
+	@test -n "$(EMAIL)" -a -n "$(Q)" || (echo 'usage: make chat EMAIL=<email> Q="<question>" [SESSION=<id>] [DIRECT=1]' && exit 2)
 	@$(LOAD_DEMO_ENV); \
 	pool=$$(terraform -chdir=infra/envs/dev output -raw user_pool_id) && \
 	client=$$(terraform -chdir=infra/envs/dev output -raw user_pool_client_id) && \
 	runtime=$$(terraform -chdir=infra/envs/dev output -raw runtime_arn) && \
+	api=$$(terraform -chdir=infra/envs/dev output -raw api_url) && \
 	uv run python -m agent.chat "$(EMAIL)" "$(Q)" --runtime-arn $$runtime \
-		--user-pool-id $$pool --client-id $$client $(if $(SESSION),--session $(SESSION))
+		$(if $(DIRECT),,--api-url $$api) --user-pool-id $$pool --client-id $$client \
+		$(if $(SESSION),--session $(SESSION))
 
 # Loads synthetic tenant data into dev. Needs AGENTIC_HR_DEMO_PASSWORD for the
 # demo logins. Add RESET=1 to delete the tenant's items first.

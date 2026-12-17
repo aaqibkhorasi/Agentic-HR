@@ -1,11 +1,13 @@
 """Run eval cases against the agent and score the answers.
 
+    python -m evals.run --api-url URL --user-pool-id ID --client-id ID --model MODEL
     python -m evals.run --runtime-arn ARN --user-pool-id ID --client-id ID --model MODEL
     python -m evals.run --local --gateway-url URL --user-pool-id ID --client-id ID --model MODEL
 
 Each user signs in once (password from AGENTIC_HR_DEMO_PASSWORD) and each
-question runs in a fresh session. By default the questions go to the deployed
-runtime and --model only labels the report. With --local the agent runs on this
+question runs in a fresh session. By default the questions go to the chat API
+(--api-url), or straight to the deployed runtime (--runtime-arn) without one,
+and --model only labels the report. With --local the agent runs on this
 machine with --model, still calling the real gateway with a real token, so
 models can be compared without a redeploy.
 
@@ -29,7 +31,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
-from agent.chat import PASSWORD_ENV, ask, new_session_id, sign_in
+from agent.chat import PASSWORD_ENV, ask, endpoint, new_session_id, sign_in
 from evals.cases import POLICY_QA, Case, CaseError, Suite, load_suite
 from evals.score import CHECKS, score
 
@@ -179,6 +181,7 @@ def main(
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--model", required=True, help="model id (with --local: the one to run)")
     parser.add_argument("--local", action="store_true", help="run the agent in this process")
+    parser.add_argument("--api-url", default=os.environ.get("AGENTIC_HR_API_URL"))
     parser.add_argument("--runtime-arn", default=os.environ.get("AGENTIC_HR_RUNTIME_ARN"))
     parser.add_argument("--gateway-url", default=os.environ.get("AGENTIC_HR_GATEWAY_URL"))
     parser.add_argument("--user-pool-id", default=os.environ.get("AGENTIC_HR_USER_POOL_ID"))
@@ -186,8 +189,10 @@ def main(
     parser.add_argument("--out", type=Path, default=RESULTS_DIR)
     args = parser.parse_args(argv)
 
-    needed = ["user_pool_id", "client_id", "gateway_url" if args.local else "runtime_arn"]
+    needed = ["user_pool_id", "client_id"] + (["gateway_url"] if args.local else [])
     missing = [f"--{name.replace('_', '-')}" for name in needed if not getattr(args, name)]
+    if not args.local and not (args.api_url or args.runtime_arn):
+        missing.append("--api-url or --runtime-arn")
     password = os.environ.get(PASSWORD_ENV, "")
     problems = [f"missing {', '.join(missing)}"] if missing else []
     if not password:
@@ -210,10 +215,11 @@ def main(
     if args.local:
         target, asker = "local", local_ask_fn(args.gateway_url, args.model)
     else:
-        target = "runtime"
+        target = "api" if args.api_url else "runtime"
+        url = endpoint(args.api_url, args.runtime_arn)
 
         def asker(token: str, session_id: str, question: str) -> dict[str, Any]:
-            return ask_fn(args.runtime_arn, token, session_id, question)
+            return ask_fn(url, token, session_id, question)
 
     started_at = datetime.now(UTC)
     print(f"eval: {len(suite.cases)} cases x {args.repeat}, model {args.model} ({target})")

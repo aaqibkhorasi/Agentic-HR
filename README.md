@@ -21,8 +21,8 @@ make test-integration  # run against the deployed dev stack (creates and deletes
 make seed TENANT=acme  # load synthetic Acme data into dev (needs AGENTIC_HR_DEMO_PASSWORD)
 make ingest TENANT=acme  # embed the Acme handbook into the dev policy index
 make build         # build dist/agent.zip and dist/tools.zip (before terraform plan)
-make chat EMAIL=sofia.marquez@acme.example Q="How much vacation can I carry over?"
-make eval          # score the dev agent on the eval cases (ONLY="01 17", REPEAT=3, LOCAL=1 MODEL=...)
+make chat EMAIL=sofia.marquez@acme.example Q="How much vacation can I carry over?"  # through the chat API (DIRECT=1: runtime)
+make eval          # score the dev agent through the chat API (ONLY="01 17", REPEAT=3, DIRECT=1, LOCAL=1 MODEL=...)
 make diagrams      # rebuild docs/diagrams from their Mermaid sources (draw.io desktop)
 make lint          # ruff check, ruff format --check, mypy
 make format        # apply ruff fixes and formatting
@@ -42,7 +42,7 @@ make tf-init ENV=dev                     # connect dev to the bucket
 
 ## Eval results
 
-`make eval` asks the deployed agent every question in [evals/cases/policy_qa.toml](evals/cases/policy_qa.toml) and scores each answer in code: the required facts, at least one expected handbook section cited, every citation a real section, and no forbidden phrases. See [how the evals work](docs/diagrams/eval-flow.drawio.png).
+`make eval` asks the deployed agent, through the chat API, every question in [evals/cases/policy_qa.toml](evals/cases/policy_qa.toml) and scores each answer in code: the required facts, at least one expected handbook section cited, every citation a real section, and no forbidden phrases. See [how the evals work](docs/diagrams/eval-flow.drawio.png).
 
 | Date | Model | Prompt | Suite | Runs passed | Cases passing every run | Facts | Sections cited | Real citations | Latency p50 / p95 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -55,6 +55,8 @@ Known failures with prompt v1: bereavement for a grandparent answered as 2 days 
 Prompt v2 tells the agent to search for any handbook fact a balance answer needs, to cite only sections a search returned, to work out which group an employee's case falls in before giving a rule, and to show the sum when converting hours to days. The balance in days now passes 5 of 5. Remaining failures with v2: bereavement still answered as 2 days in 1 of 5 runs, and one request timed out.
 
 The 20 x 5 rows are scored with the case file as of prompt v2, which fixed two false alarms: the legal-advice case flagged "whether you can sue", and the sick-leave case missed "does **not** carry over" because of the bold text.
+
+Since 2026-12-17 `make eval` goes through the chat API instead of calling the runtime directly. A first run through the API passed 20/20 (p50 4.4 s, p95 6.8 s); the access logs show API Gateway adds about 30 to 60 ms per request.
 
 ## Design
 

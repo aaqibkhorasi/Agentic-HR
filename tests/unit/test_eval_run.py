@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from agent.chat import runtime_url
 from evals.cases import Case, Suite
 from evals.run import main, percentile, run_suite, select, summarize
 
@@ -149,21 +150,35 @@ def test_summary_counts_runs_cases_and_checks() -> None:
 @pytest.fixture
 def eval_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setenv("AGENTIC_HR_DEMO_PASSWORD", "not-a-real-password")
+    for name in ("AGENTIC_HR_API_URL", "AGENTIC_HR_RUNTIME_ARN"):
+        monkeypatch.delenv(name, raising=False)
     return tmp_path
 
 
-def run_main(out: Path, agent: FakeAgent, *extra: str) -> int:
+RUNTIME_ARN = "arn:aws:bedrock-agentcore:us-east-1:111111111111:runtime/x"
+API_URL = "https://abc123.execute-api.us-east-1.amazonaws.com/chat"
+RUNTIME = ("--runtime-arn", RUNTIME_ARN)
+
+
+def run_main(
+    out: Path,
+    agent: FakeAgent,
+    *extra: str,
+    target: tuple[str, ...] = RUNTIME,
+    urls: list[str] | None = None,
+) -> int:
     def sign_in(pool: str, client: str, email: str, password: str) -> str:
         assert (pool, client, password) == ("pool", "client", "not-a-real-password")
         return agent.sign_in(email)
 
-    def ask(arn: str, token: str, session: str, prompt: str) -> dict[str, Any]:
-        assert arn == "arn:aws:bedrock-agentcore:us-east-1:111111111111:runtime/x"
+    def ask(url: str, token: str, session: str, prompt: str) -> dict[str, Any]:
+        if urls is not None:
+            urls.append(url)
         return agent.ask(token, session, prompt)
 
     return main(
         [
-            "--runtime-arn", "arn:aws:bedrock-agentcore:us-east-1:111111111111:runtime/x",
+            *target,
             "--user-pool-id", "pool",
             "--client-id", "client",
             "--model", "us.amazon.nova-2-lite-v1:0",
@@ -198,6 +213,31 @@ def test_main_writes_results_without_tokens(
         assert "not-a-real-password" not in shown
     assert "PASS 01-carryover" in output.out
     assert "2/2 runs passed" in output.out
+
+
+def test_main_asks_the_runtime_without_an_api_url(eval_env: Path) -> None:
+    urls: list[str] = []
+
+    assert run_main(eval_env, FakeAgent(), urls=urls) == 0
+    assert urls == [runtime_url(RUNTIME_ARN)] * 2
+
+
+def test_main_goes_through_the_api_when_it_has_the_url(eval_env: Path) -> None:
+    urls: list[str] = []
+
+    code = run_main(eval_env, FakeAgent(), target=("--api-url", API_URL, *RUNTIME), urls=urls)
+
+    assert code == 0
+    assert urls == [API_URL] * 2
+    (results,) = eval_env.glob("*.json")
+    assert json.loads(results.read_text())["target"] == "api"
+
+
+def test_main_needs_an_api_url_or_a_runtime_arn(
+    eval_env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run_main(eval_env, FakeAgent(), target=()) == 2
+    assert "--api-url or --runtime-arn" in capsys.readouterr().err
 
 
 def test_main_fails_when_a_question_gets_no_answer(eval_env: Path) -> None:
