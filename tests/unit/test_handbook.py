@@ -121,6 +121,14 @@ def test_blackout(acme: SeedData, sections: dict[str, Section]) -> None:
             assert f"{MONTHS[month - 1]} {day}" in body
 
 
+def test_holidays(acme: SeedData, sections: dict[str, Section]) -> None:
+    from datetime import date
+
+    rows = re.findall(r"\| (\w+) (\d{1,2}), (\d{4}) \|", text(sections, "5.1"))
+    in_handbook = [date(int(y), MONTHS.index(m) + 1, int(d)) for m, d, y in rows]
+    assert list(acme.tenant.policy.holidays) == in_handbook
+
+
 def test_holiday_dates_are_real_weekdays(sections: dict[str, Section]) -> None:
     from datetime import date
 

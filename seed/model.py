@@ -20,53 +20,35 @@ from pathlib import Path
 from typing import Any, Final
 
 from auth.pre_token import InvalidIdentityError, parse_identity
+from rules.policy import (
+    LEAVE_TYPES,
+    BlackoutWindow,
+    Notice,
+    Policy,
+    VacationTier,
+    policy_from_dict,
+    policy_to_dict,
+)
+
+__all__ = [
+    "LEAVE_TYPES",
+    "BlackoutWindow",
+    "Employee",
+    "Notice",
+    "Policy",
+    "SeedData",
+    "SeedError",
+    "Tenant",
+    "VacationTier",
+]
 
 TENANTS_DIR: Final = Path(__file__).parent / "tenants"
-LEAVE_TYPES: Final = ("VACATION", "SICK", "PERSONAL")
 _MANAGER_ROLES: Final = frozenset({"manager", "hr"})
 _TENANT_DIR_NAME: Final = re.compile(r"[a-z0-9-]{1,64}")
 
 
 class SeedError(ValueError):
     """Seed data is missing, malformed or inconsistent."""
-
-
-@dataclass(frozen=True)
-class VacationTier:
-    min_years: int
-    days: int
-
-
-@dataclass(frozen=True)
-class Notice:
-    long_leave_min_days: int
-    long_leave_days: int
-    short_leave_business_days: int
-
-
-@dataclass(frozen=True)
-class BlackoutWindow:
-    department: str
-    start: str  # MM-DD
-    end: str  # MM-DD
-    leave_types: tuple[str, ...]
-    reason: str
-
-
-@dataclass(frozen=True)
-class Policy:
-    hours_per_day: int
-    vacation_tiers: tuple[VacationTier, ...]
-    carryover_cap_days: int
-    probation_days: int
-    sick_days: int
-    personal_days: int
-    notice: Notice
-    blackout_windows: tuple[BlackoutWindow, ...]
-
-    def vacation_days(self, years: int) -> int:
-        eligible = [t for t in self.vacation_tiers if years >= t.min_years]
-        return max(eligible, key=lambda t: t.min_years).days
 
 
 @dataclass(frozen=True)
@@ -134,20 +116,7 @@ def load_handbook(tenant: str) -> str:
 
 
 def _tenant(raw: dict[str, Any]) -> Tenant:
-    p = raw["policy"]
-    policy = Policy(
-        hours_per_day=p["hours_per_day"],
-        vacation_tiers=tuple(VacationTier(**t) for t in p["vacation_tiers"]),
-        carryover_cap_days=p["carryover_cap_days"],
-        probation_days=p["probation_days"],
-        sick_days=p["sick_days"],
-        personal_days=p["personal_days"],
-        notice=Notice(**p["notice"]),
-        blackout_windows=tuple(
-            BlackoutWindow(**{**w, "leave_types": tuple(w["leave_types"])})
-            for w in p["blackout_windows"]
-        ),
-    )
+    policy = policy_from_dict(raw["policy"])
     return Tenant(
         tenant_id=raw["tenant_id"],
         name=raw["name"],
@@ -298,7 +267,7 @@ def build_items(seed: SeedData) -> list[dict[str, Any]]:
             "plan": tenant.plan,
             "created_at": tenant.created_at,
             "policy_index": tenant.policy_index,
-            "policy": _policy_item(tenant.policy),
+            "policy": policy_to_dict(tenant.policy),
         }
     ]
 
@@ -330,31 +299,3 @@ def build_items(seed: SeedData) -> list[dict[str, Any]]:
                 }
             )
     return items
-
-
-def _policy_item(policy: Policy) -> dict[str, Any]:
-    return {
-        "hours_per_day": policy.hours_per_day,
-        "vacation_tiers": [
-            {"min_years": t.min_years, "days": t.days} for t in policy.vacation_tiers
-        ],
-        "carryover_cap_days": policy.carryover_cap_days,
-        "probation_days": policy.probation_days,
-        "sick_days": policy.sick_days,
-        "personal_days": policy.personal_days,
-        "notice": {
-            "long_leave_min_days": policy.notice.long_leave_min_days,
-            "long_leave_days": policy.notice.long_leave_days,
-            "short_leave_business_days": policy.notice.short_leave_business_days,
-        },
-        "blackout_windows": [
-            {
-                "department": w.department,
-                "start": w.start,
-                "end": w.end,
-                "leave_types": list(w.leave_types),
-                "reason": w.reason,
-            }
-            for w in policy.blackout_windows
-        ],
-    }

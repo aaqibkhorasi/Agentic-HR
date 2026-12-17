@@ -116,7 +116,7 @@ One DynamoDB table, `hr-agent`, with every partition key starting with `TENANT#<
 
 Parental, bereavement and jury duty leave are handled by HR and have no balance.
 
-The tenant's `policy` facts (vacation tiers, carryover cap, probation, notice, blackout windows) are data. The rules engine reads them, and a test checks that the same numbers appear in the tenant's handbook. The rules themselves are Python code.
+The tenant's `policy` facts (vacation tiers, carryover cap, probation, notice, blackout windows, company holidays) are data. The rules engine reads them, and a test checks that the same numbers appear in the tenant's handbook. The rules themselves are Python code.
 
 **Indexes**
 
