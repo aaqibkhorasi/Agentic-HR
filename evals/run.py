@@ -81,7 +81,10 @@ def run_suite(
             tokens[case.user] = sign_in(case.user)
         for attempt in range(1, repeat + 1):
             started = clock()
-            result = ask(tokens[case.user], new_session_id(), case.question)
+            try:
+                result = ask(tokens[case.user], new_session_id(), case.question)
+            except Exception as exc:  # a timeout or HTTP error fails this run, not the suite
+                result = {"error": type(exc).__name__}
             latency_ms = round((clock() - started) * 1000)
             answer = result.get("answer")
             answer = answer if isinstance(answer, str) else None

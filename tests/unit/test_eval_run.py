@@ -101,6 +101,22 @@ def test_an_error_response_is_recorded_as_not_answered() -> None:
     assert runs[1].answer is None
 
 
+def test_a_network_error_is_recorded_and_the_suite_goes_on() -> None:
+    agent = FakeAgent()
+
+    def flaky_ask(token: str, session_id: str, question: str) -> dict[str, Any]:
+        if question == CARRYOVER.question:
+            raise TimeoutError("Operation timed out")
+        return agent.ask(token, session_id, question)
+
+    runs = run_suite(SUITE, sign_in=agent.sign_in, ask=flaky_ask)
+
+    assert [run.case_id for run in runs] == [CARRYOVER.id, SICK.id]
+    assert runs[0].failed == ["answered"]
+    assert runs[0].error == "TimeoutError"
+    assert runs[1].passed
+
+
 def test_select_matches_ids_and_number_prefixes() -> None:
     assert select(SUITE.cases, ["02"]) == (SICK,)
     assert select(SUITE.cases, ["01-carryover", "02"]) == (CARRYOVER, SICK)

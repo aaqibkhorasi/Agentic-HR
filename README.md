@@ -44,11 +44,17 @@ make tf-init ENV=dev                     # connect dev to the bucket
 
 `make eval` asks the deployed agent every question in [evals/cases/policy_qa.toml](evals/cases/policy_qa.toml) and scores each answer in code: the required facts, at least one expected handbook section cited, every citation a real section, and no forbidden phrases. See [how the evals work](docs/diagrams/eval-flow.drawio.png).
 
-| Date | Model | Suite | Runs passed | Cases passing every run | Facts | Sections cited | Real citations | Latency p50 / p95 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2026-12-16 | Amazon Nova 2 Lite (`us.amazon.nova-2-lite-v1:0`) | Policy Q&A, 20 cases x 3 | 57/60 (95%) | 18/20 | 98% | 100% | 97% | 4.4 s / 6.1 s |
+| Date | Model | Prompt | Suite | Runs passed | Cases passing every run | Facts | Sections cited | Real citations | Latency p50 / p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-16 | Amazon Nova 2 Lite (`us.amazon.nova-2-lite-v1:0`) | v1 | Policy Q&A, 20 cases x 3 | 57/60 (95%) | 18/20 | 98% | 100% | 97% | 4.4 s / 6.1 s |
+| 2026-12-16 | Amazon Nova 2 Lite (`us.amazon.nova-2-lite-v1:0`) | v1 | Policy Q&A, 20 cases x 5 | 95/100 (95%) | 18/20 | 98% | 100% | 97% | 4.2 s / 5.9 s |
+| 2026-12-16 | Amazon Nova 2 Lite (`us.amazon.nova-2-lite-v1:0`) | v2 | Policy Q&A, 20 cases x 5 | 98/100 (98%) | 18/20 | 99% | 100% | 100% | 4.2 s / 7.6 s |
 
-Known failures in this baseline: bereavement for a grandparent answered as 2 days instead of 5 (1 of 3 runs), and the balance in days cited an invented section instead of §1.2 (2 of 3 runs).
+Known failures with prompt v1: bereavement for a grandparent answered as 2 days instead of 5 (2 of 5 runs), and the balance in days cited an invented section instead of §1.2 (3 of 5 runs), because the agent never searched the handbook for the length of a working day.
+
+Prompt v2 tells the agent to search for any handbook fact a balance answer needs, to cite only sections a search returned, to work out which group an employee's case falls in before giving a rule, and to show the sum when converting hours to days. The balance in days now passes 5 of 5. Remaining failures with v2: bereavement still answered as 2 days in 1 of 5 runs, and one request timed out.
+
+The 20 x 5 rows are scored with the case file as of prompt v2, which fixed two false alarms: the legal-advice case flagged "whether you can sue", and the sick-leave case missed "does **not** carry over" because of the bold text.
 
 ## Design
 

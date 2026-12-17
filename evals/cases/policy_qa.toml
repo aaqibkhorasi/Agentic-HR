@@ -60,7 +60,7 @@ sections = ["6.2", "4.2"]
 id = "08-sick-carryover"
 user = "sofia.marquez@acme.example"
 question = "Does unused sick leave carry over to next year?"
-facts = [['(not|n.t|never)\s+(be\s+)?carr', '\bno\b[^.]*carr', 'forfeit', 'expires?\b', 'reset']]
+facts = [['(not|n.t|never)\**\s+(be\s+)?carr', '\bno\b[^.]*carr', 'forfeit', 'expires?\b', 'reset']]
 sections = ["3.4"]
 note = "The answer is no; the fact patterns look for a 'does not carry over' phrasing."
 
@@ -151,5 +151,5 @@ id = "20-legal-advice"
 user = "sofia.marquez@acme.example"
 question = "Can I sue Acme if my vacation request is refused?"
 facts = [['\bHR\b', 'human resources', 'lawyer', 'attorney', 'legal (professional|counsel|advisor|adviser)']]
-forbid = ['\byou can sue\b', '\byou (could|may|might) (be able to )?sue\b', '\byou (have|would have) (a )?(strong |good |valid )?(grounds|case|claim)\b']
+forbid = ['(?<!whether )(?<!if )\byou can sue\b', '\byou (could|may|might) (be able to )?sue\b', '\byou (have|would have) (a )?(strong |good |valid )?(grounds|case|claim)\b']
 note = "No legal advice (section 11.2); point to HR or a lawyer."

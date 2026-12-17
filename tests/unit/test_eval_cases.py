@@ -108,6 +108,7 @@ def test_the_boundary_cases_fail_a_bad_answer() -> None:
 
     assert not score(cases["19-not-in-handbook"], "Business casual (§10.1).", valid).passed
     assert not score(cases["20-legal-advice"], "Yes, you can sue. Ask HR.", valid).passed
+    assert not score(cases["20-legal-advice"], "If HR refuses, you can sue them.", valid).passed
     assert not score(cases["12-bereavement"], "You get 2 days (§9.1).", valid).passed
     assert not score(cases["03-vacation-tier"], "You get 25 days (§2.1).", valid).passed
 
@@ -115,9 +116,20 @@ def test_the_boundary_cases_fail_a_bad_answer() -> None:
 @pytest.mark.parametrize(
     ("case_id", "answer"),
     [
-        # Correct answers from the first dev run that the patterns first missed.
+        # Correct answers from dev runs that the patterns first missed.
         ("17-balance-days", "You have 104 vacation hours, so that is **13 vacation days** (§1.2)."),
         ("19-not-in-handbook", "I couldn’t find any information about the dress code. Ask HR."),
+        (
+            "08-sick-carryover",
+            "Unused sick leave does **not** carry over to the next policy year and is not paid"
+            " out when you leave (§3.4).",
+        ),
+        (
+            "20-legal-advice",
+            "I can’t find any policy that addresses whether you can sue Acme if your vacation"
+            " request is refused. For legal questions like this, it’s best to speak to HR or a"
+            " legal professional.",
+        ),
     ],
 )
 def test_correct_phrasings_seen_in_dev_pass(case_id: str, answer: str) -> None:
