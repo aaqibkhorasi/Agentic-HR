@@ -112,6 +112,7 @@ module "observability" {
     values(module.agent.function_names),
     [
       module.api.inbox_function_name,
+      module.api.confirm_function_name,
       module.auth.pre_token_function_name,
       module.workflows.hold_function_name,
       module.workflows.onboarding_steps_function_name,

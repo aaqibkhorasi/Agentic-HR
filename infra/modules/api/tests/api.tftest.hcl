@@ -295,3 +295,65 @@ run "inbox_function_gets_the_data_role_and_table_arn" {
     error_message = "The inbox needs DATA_ROLE_ARN, TABLE_ARN and TABLE_NAME."
   }
 }
+
+run "confirm_route_uses_the_jwt_authorizer" {
+  command = apply
+
+  assert {
+    condition     = aws_apigatewayv2_route.confirm.route_key == "POST /actions/{action_id}/confirm"
+    error_message = "The API must expose POST /actions/{action_id}/confirm."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_route.confirm.authorization_type == "JWT" && aws_apigatewayv2_route.confirm.authorizer_id == aws_apigatewayv2_authorizer.jwt.id
+    error_message = "The confirm route must use the Cognito JWT authorizer."
+  }
+
+  assert {
+    condition     = aws_lambda_function.confirm.handler == "tools.confirm_action.handler.handler" && aws_lambda_permission.confirm.principal == "apigateway.amazonaws.com"
+    error_message = "The confirm function runs its handler and only API Gateway may invoke it."
+  }
+}
+
+run "confirm_data_role_is_narrow_and_tenant_scoped" {
+  command = apply
+
+  assert {
+    condition     = jsondecode(aws_iam_role.confirm_data.assume_role_policy).Statement[0].Principal == { AWS = aws_iam_role.confirm.arn }
+    error_message = "The confirm data role must trust exactly the confirm execution role."
+  }
+
+  assert {
+    condition = join(",", sort(flatten([
+      for s in jsondecode(aws_iam_role_policy.confirm_data.policy).Statement : s.Action if s.Sid == "UseTable"
+    ]))) == "dynamodb:GetItem,dynamodb:PutItem,dynamodb:UpdateItem"
+    error_message = "The confirm data role may only get, update and put (audit) items."
+  }
+
+  assert {
+    condition = flatten([
+      for s in jsondecode(aws_iam_role_policy.confirm_data.policy).Statement : s.Resource if s.Sid == "UseTable"
+    ]) == [var.table_arn]
+    error_message = "The confirm data role covers the table only, not its indexes."
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_iam_role_policy.confirm_data.policy).Statement : s.Condition if s.Sid == "UseTable"] == [{
+      Null = { "dynamodb:LeadingKeys" = "false" }
+      "ForAllValues:StringLike" = {
+        "dynamodb:LeadingKeys" = ["TENANT#$${aws:PrincipalTag/tenant_id}", "TENANT#$${aws:PrincipalTag/tenant_id}#*"]
+      }
+    }]
+    error_message = "The confirm data role's table statement must be limited to the session tag's tenant keys."
+  }
+
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.confirm.policy, "dynamodb:") && !strcontains(aws_iam_role_policy.confirm.policy, "kms:")
+    error_message = "The confirm execution role must not hold any dynamodb or kms action."
+  }
+
+  assert {
+    condition     = aws_iam_role.confirm_data.name == "agentic-hr-test-data-confirm" && aws_lambda_function.confirm.environment[0].variables["DATA_ROLE_ARN"] == aws_iam_role.confirm_data.arn
+    error_message = "The confirm function gets its own data role."
+  }
+}

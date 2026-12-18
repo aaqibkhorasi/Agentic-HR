@@ -22,3 +22,8 @@ output "inbox_function_name" {
   description = "Name of the inbox API function."
   value       = aws_lambda_function.inbox.function_name
 }
+
+output "confirm_function_name" {
+  description = "Name of the confirm-action function."
+  value       = aws_lambda_function.confirm.function_name
+}

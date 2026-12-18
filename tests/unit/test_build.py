@@ -29,6 +29,7 @@ def test_handlers_and_their_imports_are_packaged() -> None:
         "list_pending_approvals",
         "decide_request",
         "get_team_calendar",
+        "confirm_action",
     ):
         assert f"tools/{handler}/handler.py" in TOOLS_SOURCES
     for shared in ("auth/pre_token.py", "tools/shared/identity.py", "tools/shared/logs.py"):

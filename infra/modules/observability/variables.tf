@@ -52,7 +52,7 @@ variable "agent_log_retention_days" {
 }
 
 variable "lambda_function_names" {
-  description = "Names of the Lambda functions that get an Errors alarm (tools, interceptor, inbox API)."
+  description = "Names of the Lambda functions that get an Errors alarm (tools, interceptor, inbox API, confirm action)."
   type        = list(string)
   default     = []
 }

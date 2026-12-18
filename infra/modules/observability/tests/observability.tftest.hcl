@@ -31,7 +31,7 @@ variables {
     get_pto_balance = "/aws/lambda/agentic-hr-test-get-pto-balance"
     escalate_to_hr  = "/aws/lambda/agentic-hr-test-escalate-to-hr"
   }
-  lambda_function_names = ["agentic-hr-test-get-pto-balance", "agentic-hr-test-inbox-api"]
+  lambda_function_names = ["agentic-hr-test-get-pto-balance", "agentic-hr-test-inbox-api", "agentic-hr-test-confirm-action"]
 }
 
 run "alarm_topic_is_encrypted_and_unsubscribed_by_default" {
@@ -137,7 +137,7 @@ run "alarms_notify_the_topic_and_ignore_missing_data" {
 
   assert {
     condition = alltrue([
-      for n in ["agentic-hr-test-get-pto-balance", "agentic-hr-test-inbox-api"] :
+      for n in ["agentic-hr-test-get-pto-balance", "agentic-hr-test-inbox-api", "agentic-hr-test-confirm-action"] :
       aws_cloudwatch_metric_alarm.lambda_errors[n].namespace == "AWS/Lambda" && aws_cloudwatch_metric_alarm.lambda_errors[n].metric_name == "Errors" && aws_cloudwatch_metric_alarm.lambda_errors[n].treat_missing_data == "notBreaching" && length(aws_cloudwatch_metric_alarm.lambda_errors[n].alarm_actions) == 1
     ])
     error_message = "each listed function gets an Errors alarm to the topic"
