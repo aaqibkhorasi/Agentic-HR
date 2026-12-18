@@ -12,6 +12,7 @@ Approved requests are cancelled by the manager (handbook: ask your manager).
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -87,7 +88,7 @@ def cancel(
                         "TableName": name,
                         "Key": {"PK": item["PK"], "SK": item["SK"]},
                         "UpdateExpression": "SET #s = :cancelled, cancelled_at = :now "
-                        "REMOVE GSI1PK, GSI1SK",
+                        "REMOVE GSI1PK, GSI1SK, task_token",
                         "ConditionExpression": "#s = :pending",
                         "ExpressionAttributeNames": {"#s": "status"},
                         "ExpressionAttributeValues": {
@@ -136,7 +137,29 @@ def cancel(
             _audit(table, identity, inputs, refused, now)
             return refused
         raise
+    token = item.get("task_token")
+    if isinstance(token, str) and token:
+        _resume_workflow(token)
     return result
+
+
+def _sfn_client() -> Any:
+    return boto3.client("stepfunctions")
+
+
+def _resume_workflow(token: str) -> None:
+    """Tell the waiting approval workflow the request was cancelled.
+
+    The cancel is already committed, so nothing here may change the reply. The
+    token is a credential for the execution and is never logged.
+    """
+    try:
+        _sfn_client().send_task_success(taskToken=token, output=json.dumps({"outcome": CANCELLED}))
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code", "Unknown")
+        log_event("workflow_resume_failed", tool=TOOL, error_code=code)
+    except Exception as exc:  # the cancel stands whatever happens here
+        log_event("workflow_resume_failed", tool=TOOL, error_code=type(exc).__name__)
 
 
 def _not_pending(status: str) -> dict[str, Any]:

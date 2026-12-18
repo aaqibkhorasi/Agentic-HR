@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
+from botocore.exceptions import ClientError
 
+import tools.cancel_pto_request.handler as module
 from auth.pre_token import InvalidIdentityError
 from tests.unit.request_helpers import (
     AVA,
@@ -19,6 +22,7 @@ from tests.unit.request_helpers import (
 )
 from tests.unit.tool_helpers import tool_context
 from tools.cancel_pto_request.handler import cancel, handler
+from tools.get_my_requests.handler import my_requests
 from tools.submit_pto_request.handler import submit
 
 __all__ = ["table"]
@@ -163,3 +167,92 @@ def test_another_employee_never_gets_a_stored_cancel_reply(table: Any) -> None:
     result = cancel(AVA, {"request_id": request_id}, table, NOW)
     assert result["status"] == "NOT_FOUND"
     assert "hours_returned" not in result
+
+
+class FakeSfn:
+    def __init__(self, error_code: str | None = None) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.error_code = error_code
+
+    def send_task_success(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(kwargs)
+        if self.error_code:
+            raise ClientError(
+                {"Error": {"Code": self.error_code, "Message": "x"}}, "SendTaskSuccess"
+            )
+        return {}
+
+
+def hold_token(table: Any, token: str = "tok-secret-123") -> None:
+    [item] = requests_of(table, LIAM)
+    table.update_item(
+        Key={"PK": item["PK"], "SK": item["SK"]},
+        UpdateExpression="SET task_token = :t",
+        ExpressionAttributeValues={":t": token},
+    )
+
+
+def use_sfn(monkeypatch: pytest.MonkeyPatch, fake: FakeSfn) -> FakeSfn:
+    monkeypatch.setattr(module, "_sfn_client", lambda: fake)
+    return fake
+
+
+def test_cancel_resumes_the_waiting_workflow(table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = use_sfn(monkeypatch, FakeSfn())
+    request_id = book(table)
+    hold_token(table)
+    result = cancel(LIAM, {"request_id": request_id}, table, NOW)
+
+    assert result["status"] == "CANCELLED"
+    assert fake.calls == [
+        {"taskToken": "tok-secret-123", "output": json.dumps({"outcome": "CANCELLED"})}
+    ]
+    [item] = requests_of(table, LIAM)
+    assert "task_token" not in item
+
+
+def test_cancel_without_a_token_sends_nothing(table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = use_sfn(monkeypatch, FakeSfn())
+    request_id = book(table)
+    assert cancel(LIAM, {"request_id": request_id}, table, NOW)["status"] == "CANCELLED"
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("code", ["TaskTimedOut", "TaskDoesNotExist", "InvalidToken", "Boom"])
+def test_a_failed_send_does_not_change_the_reply(
+    table: Any, monkeypatch: pytest.MonkeyPatch, code: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = use_sfn(monkeypatch, FakeSfn(code))
+    request_id = book(table)
+    hold_token(table)
+    result = cancel(LIAM, {"request_id": request_id}, table, NOW)
+
+    assert result["status"] == "CANCELLED"
+    assert len(fake.calls) == 1
+    assert balance(table, LIAM) == (24000, 0)
+    assert "tok-secret-123" not in capsys.readouterr().out
+
+
+def test_a_stored_retry_does_not_send_again(table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = use_sfn(monkeypatch, FakeSfn())
+    request_id = book(table)
+    hold_token(table)
+    cancel(LIAM, {"request_id": request_id}, table, NOW)
+    cancel(LIAM, {"request_id": request_id}, table, NOW)
+    assert len(fake.calls) == 1
+
+
+def test_a_refused_cancel_sends_nothing(table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = use_sfn(monkeypatch, FakeSfn())
+    request_id = book(table)
+    hold_token(table)
+    assert cancel(AVA, {"request_id": request_id}, table, NOW)["status"] == "NOT_FOUND"
+    assert fake.calls == []
+
+
+def test_replies_never_include_the_task_token(table: Any) -> None:
+    request_id = book(table)
+    hold_token(table)
+    listed = my_requests(LIAM, table)
+    assert "tok-secret-123" not in json.dumps(listed)
+    assert "tok-secret-123" not in json.dumps(cancel(LIAM, {"request_id": request_id}, table, NOW))
