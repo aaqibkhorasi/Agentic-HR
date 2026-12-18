@@ -23,7 +23,7 @@ flowchart TB
 
     nofit{"Any window allowed?"}
     refuse["No fit: refusal codes with counts<br/>(notice, blackout, overlap, balance)"]
-    short["Only balance refusals:<br/>available, needed and short by, as hours text"]
+    short["Some windows refused only for balance:<br/>available, needed and short by, as hours text"]
     options["Agent shows the 2 options<br/>and explains the trade-offs"]
     pick["Employee picks one"]
     submit["submit_pto_request proposes<br/>(NEEDS_CONFIRMATION)"]
@@ -37,5 +37,6 @@ flowchart TB
     nofit -- yes --> options --> pick --> submit --> confirm --> write --> wf
     nofit -- no --> refuse
     refuse --> short
+    refuse --> tell
     tell["Agent explains the refusals in plain words<br/>and offers another month or length"]
     short --> tell
