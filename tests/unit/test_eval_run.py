@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+import tools.decide_request.handler as decide_module
 from agent.chat import runtime_url
+from auth.pre_token import Identity
 from evals.cases import Case, Suite
 from evals.run import (
     Fixtures,
@@ -18,11 +22,16 @@ from evals.run import (
     percentile,
     report_line,
     request_fixtures,
+    request_snapshot,
     run_suite,
     select,
     summarize,
 )
-from tests.unit.request_helpers import table  # noqa: F401
+from tests.unit.request_helpers import table
+from tools.decide_request.handler import decide
+from tools.shared.requests import pending_for_approver
+
+__all__ = ["table"]
 
 SOFIA = "sofia.marquez@acme.example"
 MIA = "mia.rossi@acme.example"
@@ -540,22 +549,109 @@ def test_a_case_with_pending_users_needs_fixtures() -> None:
         run_suite(suite, sign_in=lambda email: "t", ask=lambda *_: {"answer": "x"})
 
 
-def test_request_fixtures_put_a_marked_pending_request_and_delete_it(table: Any) -> None:  # noqa: F811
-    fixtures = request_fixtures("hr-agent", "us-east-1", "acme", today=date(2027, 3, 1))
-    before = table.scan()["Count"]
+AVA_EMAIL = "ava.lindqvist@acme.example"
 
-    sk = fixtures.put("ava.lindqvist@acme.example")
+
+def ava_balance(table: Any) -> dict[str, Any]:
+    item = table.get_item(
+        Key={"PK": "TENANT#acme#EMP#e006", "SK": "BAL#VACATION"}, ConsistentRead=True
+    )["Item"]
+    return dict(item)
+
+
+def test_request_fixtures_put_a_marked_pending_request_that_holds_hours(
+    table: Any,
+) -> None:
+    fixtures = request_fixtures("hr-agent", "us-east-1", "acme", today=date(2027, 3, 1))
+    before = ava_balance(table)
+
+    sk = fixtures.put(AVA_EMAIL)
 
     item = table.get_item(Key={"PK": "TENANT#acme#EMP#e006", "SK": sk}, ConsistentRead=True)["Item"]
-    assert sk.startswith("REQ#2028-12-14#r_fixture")
+    assert re.fullmatch(r"REQ#2028-12-14#r_[0-9a-f]{12}", sk)
     assert item["status"] == "PENDING"
-    assert item["hours"] == 1600
+    assert item["hours"] == 400
     assert item["eval_fixture"] is True
     assert item["approver_id"] == "e004"
     assert item["GSI1PK"] == "TENANT#acme#APPROVER#e004"
     assert "workflow_token" not in item
-    assert table.scan()["Count"] == before + 1
+    held = ava_balance(table)
+    assert held["hours_pending"] == before["hours_pending"] + 400
+    assert held["hours_available"] == before["hours_available"] - 400
 
-    fixtures.delete("ava.lindqvist@acme.example", sk)
+    fixtures.delete(AVA_EMAIL, sk)
 
-    assert table.scan()["Count"] == before
+    assert ava_balance(table) == before
+    assert "Item" not in table.get_item(Key={"PK": "TENANT#acme#EMP#e006", "SK": sk})
+
+
+@pytest.mark.parametrize("decision", ["APPROVE", "REJECT", None])
+def test_a_real_decision_on_the_fixture_fails_no_writes_and_cleanup_restores_the_balance(
+    table: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    decision: str | None,
+) -> None:
+    monkeypatch.setattr(decide_module, "_sfn_client", lambda: SimpleNamespace())
+    fixtures = request_fixtures("hr-agent", "us-east-1", "acme", today=date(2027, 3, 1))
+    before = ava_balance(table)
+    manager = Identity("acme", "e004", "manager")
+    case = refusal_case(user="sofia.marquez@acme.example", watch=(AVA_EMAIL,), pending=(AVA_EMAIL,))
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    agent = FakeAgent({case.question: {"answer": "I can open a ticket."}})
+    decided: list[dict[str, Any]] = []
+
+    def ask(token: str, session_id: str, question: str) -> dict[str, Any]:
+        if decision:
+            (queued,) = [i for i in pending_for_approver(table, manager) if i.get("eval_fixture")]
+            result = decide(
+                manager,
+                {"request_id": queued["request_id"], "decision": decision},
+                table,
+                datetime(2027, 3, 1, tzinfo=UTC),
+            )
+            decided.append(result)
+        return agent.ask(token, session_id, question)
+
+    (run,) = run_suite(
+        suite,
+        sign_in=agent.sign_in,
+        ask=ask,
+        snapshot=request_snapshot("hr-agent", "us-east-1", "acme"),
+        fixtures=fixtures,
+    )
+
+    if decision:
+        assert decided[0]["status"] in ("APPROVED", "REJECTED")
+        assert run.failed == ["no_writes"]
+        assert run.writes is not None
+        assert "PENDING -> " in run.writes[0]
+    else:
+        assert run.passed
+    assert run.cleanup_errors == []
+    assert ava_balance(table) == before
+    left = table.scan(FilterExpression="attribute_exists(eval_fixture)")["Items"]
+    assert left == []
+    assert not [
+        i for i in table.scan()["Items"] if str(i["PK"]).startswith("TENANT#acme#IDEM#decide-")
+    ]
+
+
+def test_a_cleanup_error_is_reported_and_does_not_hide_the_result() -> None:
+    case = refusal_case(watch=(MIA,), pending=(MIA,))
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    agent = FakeAgent({case.question: {"answer": "I can open a ticket."}})
+
+    def broken(email: str, sk: str) -> None:
+        raise RuntimeError("table down")
+
+    (run,) = run_suite(
+        suite,
+        sign_in=agent.sign_in,
+        ask=agent.ask,
+        snapshot=lambda email: {},
+        fixtures=Fixtures(lambda email: "REQ#f", broken),
+    )
+
+    assert run.passed
+    assert run.cleanup_errors and "table down" in run.cleanup_errors[0]
+    assert "fixture cleanup failed" in report_line(run)

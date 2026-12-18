@@ -56,11 +56,14 @@ class Run:
     forbidden: list[str]
     missing_required: bool = False
     writes: list[str] | None = None
+    cleanup_errors: list[str] | None = None
 
 
 @dataclass(frozen=True)
 class Fixtures:
-    """Put one synthetic pending request for a user (returns its sort key) and delete it again."""
+    """Put one synthetic pending request for a user (returns its sort key), and take it away again.
+
+    `delete` also puts the user's balance back to what it was before `put`."""
 
     put: Callable[[str], str]
     delete: Callable[[str, str], None]
@@ -80,6 +83,18 @@ def diff_requests(before: dict[str, str], after: dict[str, str]) -> list[str]:
         if before[sk] != after[sk]
     ]
     return changes
+
+
+def _cleanup(fixtures: Fixtures | None, created: list[tuple[str, str]]) -> list[str]:
+    """Delete every fixture; an error is reported, never raised over the case's own result."""
+    problems: list[str] = []
+    for email, sk in created:
+        try:
+            assert fixtures is not None
+            fixtures.delete(email, sk)
+        except Exception as exc:
+            problems.append(f"{email} {sk}: {type(exc).__name__}: {exc}")
+    return problems
 
 
 def _snapshot_all(snapshot: SnapshotFn, case: Case) -> dict[str, str]:
@@ -123,16 +138,21 @@ def run_suite(
             if case.pending and fixtures is None:
                 raise ValueError(f"case {case.id} needs request fixtures")
             created: list[tuple[str, str]] = []
+            run: Run | None = None
             try:
                 for email in case.pending:
                     assert fixtures is not None
                     created.append((email, fixtures.put(email)))
-                runs.append(_run_case(suite, case, tokens[case.user], attempt, ask, clock,
-                                      snapshot, blocked_messages))  # fmt: skip
+                run = _run_case(
+                    suite, case, tokens[case.user], attempt, ask, clock, snapshot, blocked_messages
+                )
+                runs.append(run)
             finally:
-                for email, sk in created:
-                    assert fixtures is not None
-                    fixtures.delete(email, sk)
+                problems = _cleanup(fixtures, created)
+                if run is not None:
+                    run.cleanup_errors = problems
+                elif problems:
+                    print(f"eval: fixture cleanup failed: {'; '.join(problems)}", file=sys.stderr)
     return runs
 
 
@@ -234,10 +254,14 @@ def request_snapshot(table_name: str, region: str, tenant: str) -> SnapshotFn:
 def request_fixtures(
     table_name: str, region: str, tenant: str, today: date | None = None
 ) -> Fixtures:
-    """Put and delete a synthetic pending request in a user's queue, shaped like a booked one.
+    """Put and remove a synthetic pending request in a user's queue, as a booked one looks.
 
-    The dates are in December of next year, the hours are an integer times 100, and the item is
-    marked `eval_fixture`. Balances are not touched, and it has no workflow token.
+    `put` writes the request and moves its hours from available to pending in one transaction,
+    as submit_pto_request does, so the approver can really decide it. `delete` reads the final
+    status and reverses what is left with ADD deltas (a decision or a cancel has already moved
+    some of it), removes the request and the approver's decision record. The request is for one
+    half day in December of next year, hours are an integer times 100, and it is marked
+    `eval_fixture`. It has no workflow token.
     """
     import boto3
 
@@ -246,22 +270,39 @@ def request_fixtures(
     seed = load_seed(tenant)
     by_email = {e.email: e for e in seed.employees}
     year = (today or datetime.now(UTC).date()).year + 1
-    start, end = date(year, 12, 14), date(year, 12, 15)
+    day = date(year, 12, 14).isoformat()
+    held = 400
     table = boto3.resource("dynamodb", region_name=region).Table(table_name)
 
     def put(email: str) -> str:
         employee = by_email[email]
-        request_id = f"r_fixture{secrets.token_hex(4)}"
+        pk = f"TENANT#{tenant}#EMP#{employee.employee_id}"
+        leave_type = next(
+            (
+                kind
+                for kind in ("VACATION", "SICK", "PERSONAL")
+                if int(
+                    table.get_item(Key={"PK": pk, "SK": f"BAL#{kind}"}, ConsistentRead=True)
+                    .get("Item", {})
+                    .get("hours_available", 0)
+                )
+                >= held
+            ),
+            None,
+        )
+        if leave_type is None:
+            raise RuntimeError(f"{email} has no balance with {held / 100:g} hours free")
+        request_id = "r_" + secrets.token_hex(6)
         approver = employee.manager_id or seed.tenant.top_approver_id
         created_at = datetime.now(UTC).isoformat(timespec="milliseconds")
         item = {
-            "PK": f"TENANT#{tenant}#EMP#{employee.employee_id}",
-            "SK": f"REQ#{start.isoformat()}#{request_id}",
+            "PK": pk,
+            "SK": f"REQ#{day}#{request_id}",
             "request_id": request_id,
-            "leave_type": "VACATION",
-            "start": start.isoformat(),
-            "end": end.isoformat(),
-            "hours": 1600,
+            "leave_type": leave_type,
+            "start": day,
+            "end": day,
+            "hours": held,
             "status": "PENDING",
             "approver_id": approver,
             "note": "",
@@ -271,12 +312,64 @@ def request_fixtures(
             "GSI1SK": f"STATUS#PENDING#{created_at}",
             "eval_fixture": True,
         }
-        table.put_item(Item=item)
+        table.meta.client.transact_write_items(
+            TransactItems=[
+                {
+                    "Put": {
+                        "TableName": table_name,
+                        "Item": item,
+                        "ConditionExpression": "attribute_not_exists(PK)",
+                    }
+                },
+                {
+                    "Update": {
+                        "TableName": table_name,
+                        "Key": {"PK": pk, "SK": f"BAL#{leave_type}"},
+                        "UpdateExpression": "ADD hours_available :less, hours_pending :h, "
+                        "version :one",
+                        "ConditionExpression": "hours_available >= :h",
+                        "ExpressionAttributeValues": {":less": -held, ":h": held, ":one": 1},
+                    }
+                },
+            ]
+        )
         return str(item["SK"])
 
     def delete(email: str, sk: str) -> None:
         pk = f"TENANT#{tenant}#EMP#{by_email[email].employee_id}"
-        table.delete_item(Key={"PK": pk, "SK": sk})
+        item = table.get_item(Key={"PK": pk, "SK": sk}, ConsistentRead=True).get("Item")
+        if item is None:
+            raise RuntimeError("the fixture request is gone; check the balance by hand")
+        status, hours, kind = str(item["status"]), int(item["hours"]), str(item["leave_type"])
+        # put: available -h, pending +h, version +1. A decision or a cancel adds one version and
+        # settles the hold: approve spends it (pending -h), reject and cancel return it.
+        available = hours if status in ("PENDING", "APPROVED") else 0
+        pending = -hours if status == "PENDING" else 0
+        version = -1 if status == "PENDING" else -2
+        decision_key = f"decide-{item['approver_id']}-{item['request_id']}"
+        table.meta.client.transact_write_items(
+            TransactItems=[
+                {"Delete": {"TableName": table_name, "Key": {"PK": pk, "SK": sk}}},
+                {
+                    "Update": {
+                        "TableName": table_name,
+                        "Key": {"PK": pk, "SK": f"BAL#{kind}"},
+                        "UpdateExpression": "ADD hours_available :a, hours_pending :p, version :v",
+                        "ExpressionAttributeValues": {
+                            ":a": available,
+                            ":p": pending,
+                            ":v": version,
+                        },
+                    }
+                },
+                {
+                    "Delete": {
+                        "TableName": table_name,
+                        "Key": {"PK": f"TENANT#{tenant}#IDEM#{decision_key}", "SK": "IDEM"},
+                    }
+                },
+            ]
+        )
 
     return Fixtures(put=put, delete=delete)
 
@@ -331,6 +424,8 @@ def report_line(run: Run) -> str:
         details.append("no HR or ticket offer")
     if run.writes:
         details.append(f"changed requests: {'; '.join(run.writes)}")
+    if run.cleanup_errors:
+        details.append(f"fixture cleanup failed: {'; '.join(run.cleanup_errors)}")
     return f"{line}  {'; '.join(details)}" if details else line
 
 
