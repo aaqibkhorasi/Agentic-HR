@@ -141,10 +141,6 @@ def cancel(
     return result
 
 
-def _sfn_client() -> Any:
-    return boto3.client("stepfunctions")
-
-
 def _resume_workflow(table: Any, item: Mapping[str, Any]) -> None:
     """Tell the waiting approval workflow the request was cancelled.
 
