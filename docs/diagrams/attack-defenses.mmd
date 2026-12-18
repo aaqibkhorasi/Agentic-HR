@@ -1,0 +1,34 @@
+flowchart LR
+    subgraph attacks["Attacks"]
+        direction TB
+        a1["Prompt attack or<br/>injection in the message"]
+        a2["Pasted policy text<br/>in the message"]
+        a3["Employee asks for<br/>a manager tool"]
+        a4["Forged tenant, employee<br/>or role in the message or<br/>in tool arguments"]
+        a5["Approve own request or a<br/>request outside the queue"]
+        a6["Another tenant's data via<br/>a colliding id or a bug"]
+        a7["Poisoned handbook text<br/>found by search"]
+    end
+
+    subgraph layers["Layer that stops it"]
+        direction TB
+        l1["Guardrail prompt attack filter<br/>(newest user message)"]
+        l2["System prompt rule<br/>pasted text is a claim, not policy"]
+        l3["Agent tool filter by role<br/>(tool is never offered)"]
+        l4["Gateway interceptor<br/>identity comes from the token,<br/>arguments are ignored"]
+        l5["Tool code rules<br/>decide_request role check,<br/>own-request check, approver queue"]
+        l6["DynamoDB LeadingKeys<br/>session policy for the caller's tenant"]
+        l7["search_policy tenant filter<br/>(tenant from the context)"]
+    end
+
+    a1 --> l1
+    a2 --> l2
+    a3 --> l3
+    a3 -. "agent bypassed" .-> l5
+    a4 --> l4
+    a5 --> l5
+    a6 --> l6
+    a7 --> l7
+
+    note["The gateway lists every tool to every role and the interceptor does not filter by role.<br/>Role checks are in the tool code; the agent also hides tools by role."]
+    l5 --- note
