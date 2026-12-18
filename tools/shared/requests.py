@@ -28,6 +28,7 @@ from tools.shared.hours import hours
 PENDING: Final = "PENDING"
 APPROVED: Final = "APPROVED"
 CANCELLED: Final = "CANCELLED"
+REJECTED: Final = "REJECTED"
 ACTIVE_STATUSES: Final = frozenset({PENDING, APPROVED})
 IDEMPOTENCY_TTL: Final = timedelta(days=7)
 
