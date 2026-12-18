@@ -126,3 +126,11 @@ def test_the_handler_reads_identity_from_headers_only(table: Any) -> None:
 def test_the_handler_refuses_a_call_without_identity(table: Any) -> None:
     with pytest.raises(InvalidIdentityError):
         handler({}, tool_context(None))
+
+
+def test_an_employee_is_refused_and_nothing_is_read(table: Any) -> None:
+    book(AVA, "2027-04-05", "2027-04-09", table)
+    assert list_pending(LIAM, table)["status"] == "NOT_ALLOWED"
+    headers = {"x-tenant-id": "acme", "x-employee-id": "e005", "x-role": "employee"}
+    result = handler({}, tool_context(headers, "approvals___list_pending_approvals"))
+    assert result["status"] == "NOT_ALLOWED"

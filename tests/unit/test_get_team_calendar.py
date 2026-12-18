@@ -81,9 +81,13 @@ def test_only_direct_reports_are_shown(table: Any) -> None:
     )
 
 
-def test_an_employee_caller_has_no_reports(table: Any) -> None:
+def test_an_employee_caller_is_refused(table: Any) -> None:
     book(AVA, "2027-04-05", "2027-04-09", table)
-    assert calendar(table, "2027-04-01", "2027-04-30", LIAM)["entries"] == []
+    assert calendar(table, "2027-04-01", "2027-04-30", LIAM)["status"] == "NOT_ALLOWED"
+    headers = {"x-tenant-id": "acme", "x-employee-id": "e005", "x-role": "employee"}
+    event = {"start": "2027-04-01", "end": "2027-04-30"}
+    result = handler(event, tool_context(headers, "calendar___get_team_calendar"))
+    assert result["status"] == "NOT_ALLOWED"
 
 
 def test_overlap_edges(table: Any) -> None:
@@ -120,7 +124,7 @@ def test_the_longest_range_is_accepted(table: Any) -> None:
 def test_the_handler_reads_identity_from_headers_only(table: Any) -> None:
     book(LIAM, "2027-04-05", "2027-04-09", table)
     args = {"start": "2027-04-01", "end": "2027-04-30", "employee_id": "e004", "role": "manager"}
-    headers = {"x-tenant-id": "acme", "x-employee-id": "e006", "x-role": "employee"}
+    headers = {"x-tenant-id": "acme", "x-employee-id": "e012", "x-role": "manager"}
     assert handler(args, tool_context(headers, "calendar___get_team_calendar"))["entries"] == []
 
     headers = {"x-tenant-id": "acme", "x-employee-id": "e004", "x-role": "manager"}

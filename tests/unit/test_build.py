@@ -42,6 +42,7 @@ def test_handlers_and_their_imports_are_packaged() -> None:
         "tools/shared/audit.py",
         "tools/shared/hours.py",
         "tools/shared/workflow.py",
+        "tools/shared/roles.py",
     ):
         assert shared in TOOLS_SOURCES
 

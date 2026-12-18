@@ -9,7 +9,9 @@ the caller), takes the request out of the queue, settles the held hours
 (approve: they are used; reject: they go back to available) and puts this
 call's idempotency and audit records. The reason is stored on the request but
 never in the audit record, only its length. After the commit the waiting
-approval workflow is resumed with the outcome.
+approval workflow is resumed with the outcome. Only managers and HR may call it.
+The idempotency key ignores the decision, so a repeated call returns the first
+decision's stored reply (the first decision stands).
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ from tools.shared.requests import (
     stored_result,
     tenant_pk,
 )
+from tools.shared.roles import APPROVER_ROLES, not_allowed
 from tools.shared.workflow import resume_workflow
 
 TOOL: Final = "decide_request"
@@ -69,10 +72,16 @@ def _invalid(message: str) -> dict[str, Any]:
 def decide(
     identity: Identity, args: Mapping[str, Any], table: Any, now: datetime
 ) -> dict[str, Any]:
+    if identity.role not in APPROVER_ROLES:
+        refusal = not_allowed()
+        _refuse(table, identity, {}, refusal, now)
+        return refusal
     request_id = args.get("request_id")
     if not isinstance(request_id, str) or not _REQUEST_ID.fullmatch(request_id):
         return _invalid("request_id must look like r_0123456789ab")
     decision = args.get("decision")
+    if isinstance(decision, str):
+        decision = decision.strip().upper()
     if not isinstance(decision, str) or decision not in _OUTCOMES:
         return _invalid("decision must be APPROVE or REJECT")
     reason = args.get("reason")

@@ -168,7 +168,7 @@ def test_an_employee_cannot_decide_their_own_request(table: Any) -> None:
     assert requests_of(table, LIAM)[0]["status"] == "PENDING"
 
 
-def test_a_decided_request_is_not_pending(table: Any) -> None:
+def test_a_request_that_left_the_queue_is_not_found(table: Any) -> None:
     request_id = book(table)
     cancel(LIAM, {"request_id": request_id}, table, NOW)
     assert decide(SOFIA, args(request_id), table, NOW)["status"] == "NOT_FOUND"
@@ -234,7 +234,6 @@ def test_cancelled_between_the_get_and_the_write_is_not_pending(
         {"request_id": 5, "decision": "APPROVE"},
         {"decision": "APPROVE"},
         {"request_id": "r_0123456789ab", "decision": "MAYBE"},
-        {"request_id": "r_0123456789ab", "decision": "approve"},
         {"request_id": "r_0123456789ab"},
         {"request_id": "r_0123456789ab", "decision": "REJECT", "reason": "x" * 501},
         {"request_id": "r_0123456789ab", "decision": "REJECT", "reason": 7},
@@ -397,3 +396,25 @@ def test_an_empty_reason_is_no_reason(table: Any, value: Any) -> None:
 def test_a_falsy_non_text_reason_is_invalid(table: Any, value: Any) -> None:
     request_id = book(table)
     assert decide(SOFIA, args(request_id, reason=value), table, NOW)["status"] == "INVALID_INPUT"
+
+
+def test_an_employee_cannot_decide_and_the_refusal_is_audited(table: Any) -> None:
+    request_id = book(table)
+    before = len(audit_items(table))
+    result = decide(LIAM, args(request_id), table, NOW)
+    assert result["status"] == "NOT_ALLOWED"
+    assert requests_of(table, LIAM)[0]["status"] == "PENDING"
+    assert len(audit_items(table)) == before + 1
+
+
+def test_the_handler_refuses_an_employee_identity(table: Any) -> None:
+    request_id = book(table)
+    headers = {"x-tenant-id": "acme", "x-employee-id": "e005", "x-role": "employee"}
+    ctx = tool_context(headers, "decide___decide_request")
+    assert handler(args(request_id), ctx)["status"] == "NOT_ALLOWED"
+    assert requests_of(table, LIAM)[0]["status"] == "PENDING"
+
+
+def test_the_decision_is_case_insensitive(table: Any) -> None:
+    request_id = book(table)
+    assert decide(SOFIA, args(request_id, " approve "), table, NOW)["status"] == "APPROVED"

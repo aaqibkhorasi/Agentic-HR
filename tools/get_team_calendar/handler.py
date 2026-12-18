@@ -1,9 +1,9 @@
 """get_team_calendar tool: approved time off of the caller's direct reports.
 
-Arguments: start and end (YYYY-MM-DD, at most 92 days inclusive). Who the
-reports are comes from the employee records (manager_id equal to the caller's
-id from the identity headers); anyone else's id in the event is ignored. Only
-APPROVED requests that overlap the range are shown, without notes or balances.
+Only managers and HR may call it. Arguments: start and end (YYYY-MM-DD, at most 92
+days inclusive). Who the reports are comes from the employee records (manager_id equal
+to the caller's id from the identity headers); anyone else's id in the event is ignored.
+Only APPROVED requests that overlap the range are shown, without notes or balances.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from tools.shared.hours import hours
 from tools.shared.identity import identity_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
 from tools.shared.requests import APPROVED, tenant_pk
+from tools.shared.roles import APPROVER_ROLES, not_allowed
 
 TOOL: Final = "get_team_calendar"
 MAX_DAYS: Final = 92
@@ -62,6 +63,8 @@ def _query_all(table: Any, **kwargs: Any) -> list[dict[str, Any]]:
 
 
 def team_calendar(identity: Identity, args: Mapping[str, Any], table: Any) -> dict[str, Any]:
+    if identity.role not in APPROVER_ROLES:
+        return not_allowed()
     try:
         start, end = _parse(args)
     except InvalidInput as exc:

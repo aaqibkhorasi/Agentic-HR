@@ -256,3 +256,10 @@ def test_every_role_can_book_list_and_cancel_its_own_time_off() -> None:
         assert is_allowed("cancel___cancel_pto_request", role)
         assert is_allowed("requests___get_my_requests", role)
     assert not is_allowed("submit___submit_pto_request", "admin")
+
+
+def test_the_agent_filter_matches_the_tools_own_approver_roles() -> None:
+    from agent.tools_by_role import MANAGERS
+    from tools.shared.roles import APPROVER_ROLES
+
+    assert MANAGERS == APPROVER_ROLES

@@ -1,8 +1,8 @@
 """list_pending_approvals tool: requests waiting for the caller's decision.
 
-Takes no arguments. The queue is the caller's own (GSI1 partition of their
-employee id, taken from the identity headers only), oldest first. The note is
-included because the employee wrote it for the approver. The task token and
+Takes no arguments. Only managers and HR may call it. The queue is the caller's own
+(GSI1 partition of their employee id, taken from the identity headers only), oldest
+first. The note is included because the employee wrote it for the approver. The task token and
 execution id of the approval workflow are never returned.
 """
 
@@ -19,6 +19,7 @@ from tools.shared.hours import hours
 from tools.shared.identity import identity_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
 from tools.shared.requests import pending_for_approver, tenant_pk
+from tools.shared.roles import APPROVER_ROLES, not_allowed
 
 TOOL: Final = "list_pending_approvals"
 MAX_PENDING: Final = 50
@@ -39,6 +40,8 @@ def _employee_id(item: dict[str, Any]) -> str:
 
 
 def list_pending(identity: Identity, table: Any) -> dict[str, Any]:
+    if identity.role not in APPROVER_ROLES:
+        return not_allowed()
     items = pending_for_approver(table, identity)
     if not items:
         return {"requests": [], "message": "Nothing is waiting for your approval."}
@@ -72,7 +75,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         "tool_call",
         tool=tool_name(context) or TOOL,
         tenant_id=identity.tenant_id,
-        found=len(result["requests"]),
+        found=len(result.get("requests", [])),
         latency_ms=elapsed_ms(started),
     )
     return result

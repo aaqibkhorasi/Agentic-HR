@@ -10,14 +10,9 @@ import json
 from collections.abc import Callable, Mapping
 from typing import Any
 
-import boto3
 from botocore.exceptions import ClientError
 
 from tools.shared.logs import log_event
-
-
-def sfn_client() -> Any:
-    return boto3.client("stepfunctions")
 
 
 def resume_workflow(
@@ -25,7 +20,7 @@ def resume_workflow(
     item: Mapping[str, Any],
     outcome: Mapping[str, Any],
     tool: str,
-    client: Callable[[], Any] = sfn_client,
+    client: Callable[[], Any],
 ) -> None:
     """Tell the waiting approval workflow how the request ended.
 

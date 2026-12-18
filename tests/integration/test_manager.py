@@ -168,6 +168,9 @@ def test_approve_keeps_the_hours_and_shows_on_the_team_calendar(
             assert pending == before_pending
 
             entries = call(sofia, "get_team_calendar", {"start": start, "end": end})["entries"]
-            assert any(e["start"] == start and e["end"] == end for e in entries), entries
+            assert any(
+                e["start"] == start and e["end"] == end and e["employee"] == "Liam Chen"
+                for e in entries
+            ), entries
 
         _execution_succeeds(request_id)
