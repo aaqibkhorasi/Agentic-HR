@@ -24,10 +24,10 @@ from boto3.dynamodb.conditions import Key
 from auth.pre_token import Identity
 from rules.candidates import MAX_DAYS, MIN_DAYS, Candidate, find_candidates
 from rules.engine import Requester
-from rules.events import events_from_list
+from rules.events import EventError, events_from_list
 from rules.policy import LEAVE_TYPES, policy_from_dict
 from tools.shared.audit import put_audit
-from tools.shared.errors import guarded
+from tools.shared.errors import ERROR_REPLY, guarded
 from tools.shared.hours import hours
 from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
@@ -201,13 +201,20 @@ def find_dates(
     load = (
         team_load(table, identity, peers, first, last) if len(peers) >= MIN_PEERS_FOR_LOAD else None
     )
+    try:
+        events = events_from_list(meta.get("team_events"))
+    except EventError:
+        # The stored field is not echoed: it may hold anything.
+        failed = {**ERROR_REPLY, "outcome": "ERROR", "error_code": "EventError"}
+        _audit(table, identity, inputs, failed, now, session_id)
+        return dict(ERROR_REPLY)
     search = find_candidates(
         policy,
         Requester(date.fromisoformat(employee["start_date"]), employee["department"]),
         int(bal["hours_available"]),
         active_ranges(own_requests(table, identity)),
         load,
-        events_from_list(meta.get("team_events")),
+        events,
         month,
         days,
         leave_type,
@@ -246,6 +253,8 @@ def _audit(
     session_id: str | None,
 ) -> None:
     summary: dict[str, Any] = {"status": result["status"]}
+    if result["status"] == "ERROR":
+        summary |= {"outcome": "ERROR", "error_code": result["error_code"]}
     if result["status"] == "OK":
         summary |= {
             "count": len(result["candidates"]),

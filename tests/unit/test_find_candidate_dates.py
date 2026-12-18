@@ -469,3 +469,23 @@ def test_the_root_of_the_org_has_no_team(table: Any) -> None:
 def test_dates_are_iso_and_ordered(table: Any) -> None:
     for c in find(table)["candidates"]:
         assert date.fromisoformat(c["start"]) <= date.fromisoformat(c["end"])
+
+
+def test_bad_team_events_give_a_clean_error_and_an_audit_record(table: Any) -> None:
+    secret = "SECRET-EVENT-VALUE"
+    table.update_item(
+        Key={"PK": "TENANT#acme", "SK": "META"},
+        UpdateExpression="SET team_events = :e",
+        ExpressionAttributeValues={":e": secret},
+    )
+    before = len(audit_items(table))
+
+    result = handler({"month": "2027-04", "days": 3}, tool_context(LIAM_HEADERS))
+
+    assert result["status"] == "ERROR"
+    assert secret not in json.dumps(result) and "team_events" not in json.dumps(result)
+    records = [r for r in audit_items(table) if r["tool"] == "find_candidate_dates"]
+    assert len(audit_items(table)) == before + 1
+    assert records[-1]["result"]["status"] == "ERROR"
+    assert records[-1]["result"]["error_code"] == "EventError"
+    assert secret not in json.dumps(records[-1], default=str)
