@@ -67,6 +67,7 @@ make tf-init ENV=dev                     # connect dev to the bucket
 | 2026-12-18 | Amazon Nova Pro (`us.amazon.nova-pro-v1:0`) | v3 | Policy Q&A, 20 cases x 5 | 96/100 (96%) | 18/20 | 100% | 97% | 99% | 4.9 s / 6.9 s |
 | 2026-12-18 | Amazon Nova Pro (`us.amazon.nova-pro-v1:0`) | v4 (manager rules) | Policy Q&A, 20 cases x 5 | 99/100 (99%) | 19/20 | 100% | 99% | 100% | 4.6 s / 6.6 s |
 | 2026-12-18 | Amazon Nova Pro (`us.amazon.nova-pro-v1:0`) | v4, audit on every call | Policy Q&A, 20 cases x 5 | 95/100 (95%) | 16/20 | 100% | 97% | 98% | 4.6 s / 6.7 s |
+| 2026-12-18 | Amazon Nova Pro (`us.amazon.nova-pro-v1:0`) | v4, web app deployed | Policy Q&A, 20 cases x 5 | 97/100 (97%) | 17/20 | 99% | 98% | 99% | 4.5 s / 6.3 s |
 
 Known failures with prompt v1: bereavement for a grandparent answered as 2 days instead of 5 (2 of 5 runs), and the balance in days cited an invented section instead of §1.2 (3 of 5 runs), because the agent never searched the handbook for the length of a working day.
 
