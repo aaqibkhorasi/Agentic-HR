@@ -740,6 +740,32 @@ def test_a_confirm_case_confirms_then_scores_the_final_answer() -> None:
     assert agent.calls[0][1] == agent.calls[1][1]  # the same session
 
 
+def _asking_twice(second: dict[str, object]) -> tuple[FakeAgent, list[str]]:
+    agent = FakeAgent(
+        {
+            BOOK.question: {"answer": "Press Confirm.", "pending_action": PENDING},
+            "Confirmed.": {"answer": "It is booked.", "pending_action": second},
+        }
+    )
+    return agent, []
+
+
+def test_a_different_action_after_confirm_is_not_confirmed() -> None:
+    other = {"action_id": "c" * 32, "tool": "submit_pto_request", "action": {"hours": 1600}}
+    agent, _ = _asking_twice(other)
+    ids: list[str] = []
+
+    def confirm(token: str, action_id: str) -> int:
+        ids.append(action_id)
+        return 200
+
+    suite = Suite(tenant="acme", cases=(BOOK,), valid_sections=frozenset())
+    (run_,) = run_suite(suite, sign_in=agent.sign_in, ask=agent.ask, confirm=confirm)
+
+    assert ids == ["a" * 32]
+    assert not run_.passed and run_.error is not None and "different action" in run_.error
+
+
 def test_a_failed_confirm_is_a_run_error() -> None:
     agent, _ = booking_agent()
     suite = Suite(tenant="acme", cases=(BOOK,), valid_sections=frozenset())
@@ -794,7 +820,7 @@ def test_main_needs_an_api_url_for_confirm_cases(eval_env: Path) -> None:
 
 
 def test_a_repeat_confirmation_is_confirmed_once_more_then_scored() -> None:
-    again = {"action_id": "b" * 32, "tool": "submit_pto_request", "action": {}}
+    again = {**PENDING, "action_id": "b" * 32}
     replies = iter(
         [
             {"answer": "Expired, press Confirm.", "pending_action": again},

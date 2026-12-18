@@ -191,9 +191,7 @@ def _run_case(
         result = ask(token, session_id, case.question)
         pending = result.get("pending_action")
         if case.confirm and isinstance(pending, dict):
-            result = _confirm_and_continue(
-                token, session_id, str(pending.get("action_id")), ask, confirm
-            )
+            result = _confirm_and_continue(token, session_id, pending, ask, confirm)
     except Exception as exc:  # a timeout or HTTP error fails this run, not the suite
         result = {"error": type(exc).__name__}
     latency_ms = round((clock() - started) * 1000)
@@ -223,23 +221,29 @@ def _run_case(
 
 
 def _confirm_and_continue(
-    token: str, session_id: str, action_id: str, ask: AskFn, confirm: ConfirmFn | None
+    token: str, session_id: str, pending: dict[str, Any], ask: AskFn, confirm: ConfirmFn | None
 ) -> dict[str, Any]:
-    """Press Confirm on the prepared action, then send "Confirmed." in the same session."""
+    """Press Confirm on the prepared action, then send "Confirmed." in the same session.
+
+    A reply that asks again is confirmed once more only when it is the same action (same tool
+    and values, a fresh id after the token expired); a different action fails the run.
+    """
     if confirm is None:
         return {"error": "no confirm route (needs --api-url)"}
+    first = (pending.get("tool"), pending.get("action"))
+    action_id = str(pending.get("action_id"))
     reply: dict[str, Any] = {}
-    for _ in range(
-        2
-    ):  # a reply that asks again (token expired) is confirmed once more, then scored
+    for _ in range(2):
         status = confirm(token, action_id)
         if status != 200:
             return {"error": f"confirm failed (HTTP {status})"}
         reply = ask(token, session_id, "Confirmed.")
-        pending = reply.get("pending_action")
-        if not isinstance(pending, dict):
+        again = reply.get("pending_action")
+        if not isinstance(again, dict):
             break
-        action_id = str(pending.get("action_id"))
+        if (again.get("tool"), again.get("action")) != first:
+            return {"error": "a different action was prepared after Confirm; not confirmed"}
+        action_id = str(again.get("action_id"))
     return reply
 
 
