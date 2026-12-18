@@ -6,9 +6,10 @@ workflow, and tells the approver. The workflow then waits until someone calls
 SendTaskSuccess with that token.
 
 A request that is missing or no longer PENDING cannot be waited on: the task is
-closed at once (a request already approved or rejected closes with that outcome,
-so the employee is still told). Keys come only from the event's pk and sk; nothing is built
-from other input.
+closed at once. A request already approved or rejected closes with that outcome
+when this run owns it (or no run does yet), so the employee is still told; a
+duplicate run closes without a notice. Keys come only from the event's pk and
+sk; nothing is built from other input.
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ def hold(table: Any, sns: Any, sfn: Any, event: dict[str, Any], now: datetime) -
 
     item = table.get_item(Key={"PK": pk, "SK": sk}, ConsistentRead=True).get("Item")
     if item is None or item.get("status") != PENDING:
-        return _close(sfn, token, stage, item, tenant_id)
+        return _close(sfn, token, stage, item, tenant_id, execution_id)
     owner = item.get("execution_id")
     if owner not in (None, execution_id):
         return _close_duplicate(sfn, token, stage, item, tenant_id)
@@ -76,7 +77,7 @@ def hold(table: Any, sns: Any, sfn: Any, event: dict[str, Any], now: datetime) -
         current = table.get_item(Key={"PK": pk, "SK": sk}, ConsistentRead=True).get("Item")
         if current and current.get("status") == PENDING:
             return _close_duplicate(sfn, token, stage, current, tenant_id)
-        return _close(sfn, token, stage, current, tenant_id)
+        return _close(sfn, token, stage, current, tenant_id, execution_id)
 
     employee_id = pk.split("#EMP#", 1)[-1]
     employee = table.get_item(
@@ -144,12 +145,16 @@ def _close(
     stage: str,
     item: dict[str, Any] | None,
     tenant_id: str,
+    execution_id: str | None = None,
     status: str | None = None,
 ) -> dict[str, Any]:
     status = status or (item["status"] if item else "MISSING")
     # A decision made before this step stored its token had no one to resume, so
-    # route it to the decision notice instead of closing silently.
-    outcome = status if status in (APPROVED, REJECTED) else "CLOSED"
+    # route it to the decision notice instead of closing silently. Only the run
+    # that owns the request does so; another run closes without a notice.
+    owner = item.get("execution_id") if item else None
+    owned = owner in (None, execution_id)
+    outcome = status if status in (APPROVED, REJECTED) and owned else "CLOSED"
     sfn.send_task_success(
         taskToken=token, output=json.dumps({"outcome": outcome, "status": status})
     )

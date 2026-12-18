@@ -390,3 +390,41 @@ def test_a_request_decided_before_the_hold_closes_with_that_outcome(
     assert sfn.calls == [{"token": "tok-1", "output": {"outcome": decided, "status": decided}}]
     assert messages(sqs, url) == []
     assert "task_token" not in stored(table, item)
+
+
+def _decide_with_owner(table: Any, item: dict[str, Any], decided: str, owner: str | None) -> None:
+    table.update_item(
+        Key={"PK": item["PK"], "SK": item["SK"]},
+        UpdateExpression="SET #s = :d" + (", execution_id = :e" if owner else ""),
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":d": decided, **({":e": owner} if owner else {})},
+    )
+
+
+@pytest.mark.parametrize("decided", ["APPROVED", "REJECTED"])
+def test_a_decided_request_owned_by_another_run_closes_without_a_notice(
+    table: Any, sns_topic: Any, decided: str
+) -> None:
+    sns, sqs, _, url = sns_topic
+    item = pending(table)
+    _decide_with_owner(table, item, decided, "exec-A")
+    sfn = FakeSfn()
+
+    hold.hold(table, sns, sfn, event(item, eid="exec-B"), NOW)
+
+    assert sfn.calls == [{"token": "tok-1", "output": {"outcome": "CLOSED", "status": decided}}]
+    assert messages(sqs, url) == []
+
+
+@pytest.mark.parametrize("decided", ["APPROVED", "REJECTED"])
+def test_the_owning_run_is_notified_when_its_later_hold_finds_a_decision(
+    table: Any, sns_topic: Any, decided: str
+) -> None:
+    sns, _, _, _ = sns_topic
+    item = pending(table)
+    _decide_with_owner(table, item, decided, "exec-A")
+    sfn = FakeSfn()
+
+    hold.hold(table, sns, sfn, event(item, stage="ESCALATED", eid="exec-A"), NOW)
+
+    assert sfn.calls == [{"token": "tok-1", "output": {"outcome": decided, "status": decided}}]
