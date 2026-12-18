@@ -1,0 +1,252 @@
+"""hold_for_decision: store the task token, send the notice, close tasks that cannot wait."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import boto3
+import pytest
+from botocore.exceptions import ClientError
+
+from tests.unit.request_helpers import LIAM, NOW, audit_items, requests_of, table
+from tools.submit_pto_request.handler import submit
+from workflows.approval import hold
+from workflows.approval.hold import handler
+
+__all__ = ["table"]
+
+WEEK = {"start": "2027-04-05", "end": "2027-04-09", "leave_type": "VACATION"}
+
+
+class FakeSfn:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    def send_task_success(self, *, taskToken: str, output: str) -> dict[str, Any]:
+        self.calls.append({"token": taskToken, "output": json.loads(output)})
+        return {}
+
+
+@pytest.fixture
+def sns_topic(table: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A topic with a queue subscribed (raw delivery off) so tests can read what was sent."""
+    sns = boto3.client("sns")
+    sqs = boto3.client("sqs")
+    arn = sns.create_topic(Name="notices")["TopicArn"]
+    url = sqs.create_queue(QueueName="notices-q")["QueueUrl"]
+    queue_arn = sqs.get_queue_attributes(QueueUrl=url, AttributeNames=["QueueArn"])["Attributes"][
+        "QueueArn"
+    ]
+    sns.subscribe(TopicArn=arn, Protocol="sqs", Endpoint=queue_arn)
+    monkeypatch.setenv("TOPIC_ARN", arn)
+    return sns, sqs, arn, url
+
+
+def messages(sqs: Any, url: str) -> list[dict[str, Any]]:
+    out = []
+    for m in sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10).get("Messages", []):
+        envelope = json.loads(m["Body"])
+        out.append(
+            {
+                "attributes": {k: v["Value"] for k, v in envelope["MessageAttributes"].items()},
+                "body": json.loads(envelope["Message"]),
+            }
+        )
+    return out
+
+
+def pending(table: Any) -> dict[str, Any]:
+    submit(LIAM, {**WEEK, "note": "Private family matter"}, table, NOW)
+    return requests_of(table, LIAM)[0]
+
+
+def event(item: dict[str, Any], stage: str = "MANAGER", token: str = "tok-1") -> dict[str, Any]:
+    return {"pk": item["PK"], "sk": item["SK"], "stage": stage, "task_token": token}
+
+
+def stored(table: Any, item: dict[str, Any]) -> dict[str, Any]:
+    return dict(
+        table.get_item(Key={"PK": item["PK"], "SK": item["SK"]}, ConsistentRead=True)["Item"]
+    )
+
+
+def test_manager_stage_stores_token_and_notifies_the_approver(table: Any, sns_topic: Any) -> None:
+    sns, sqs, _, url = sns_topic
+    item = pending(table)
+    sfn = FakeSfn()
+
+    result = hold.hold(table, sns, sfn, event(item), NOW)
+
+    assert result == {"held": True, "stage": "MANAGER", "request_id": item["request_id"]}
+    assert stored(table, item)["task_token"] == "tok-1"
+    assert "escalated_at" not in stored(table, item)
+    assert sfn.calls == []
+    sent = messages(sqs, url)
+    assert len(sent) == 1
+    assert sent[0]["attributes"] == {
+        "kind": "APPROVAL_NEEDED",
+        "tenant_id": "acme",
+        "recipient_id": "e004",
+    }
+    body = sent[0]["body"]
+    assert body["request_id"] == item["request_id"]
+    assert body["hours"] == "40.00"
+    assert body["leave_type"] == "VACATION"
+    assert body["start"] == "2027-04-05"
+    assert body["end"] == "2027-04-09"
+    assert body["employee_name"]
+    assert "Private family matter" not in json.dumps(body)
+    assert "note" not in body
+    assert [i["tool"] for i in audit_items(table)] == ["submit_pto_request"]
+
+
+def test_escalated_stage_notifies_top_approver_and_audits(table: Any, sns_topic: Any) -> None:
+    sns, sqs, _, url = sns_topic
+    item = pending(table)
+    top = table.get_item(Key={"PK": "TENANT#acme", "SK": "META"})["Item"]["top_approver_id"]
+    before = len(audit_items(table))
+
+    result = hold.hold(table, sns, FakeSfn(), event(item, "ESCALATED", "tok-2"), NOW)
+
+    assert result["held"] is True
+    row = stored(table, item)
+    assert row["task_token"] == "tok-2"
+    assert row["escalated_at"] == NOW.isoformat(timespec="milliseconds")
+    assert row["status"] == "PENDING"
+    sent = messages(sqs, url)
+    assert len(sent) == 1
+    assert sent[0]["attributes"]["kind"] == "ESCALATED"
+    assert sent[0]["attributes"]["recipient_id"] == top
+    new = [i for i in audit_items(table) if i["tool"] == "escalate"]
+    assert len(audit_items(table)) == before + 1
+    assert len(new) == 1
+    assert new[0]["actor_id"] == "workflow"
+    assert new[0]["role"] == "system"
+    assert "Private family matter" not in json.dumps(new[0], default=str)
+
+
+def _cancel(table: Any, item: dict[str, Any]) -> None:
+    table.update_item(
+        Key={"PK": item["PK"], "SK": item["SK"]},
+        UpdateExpression="SET #s = :c",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":c": "CANCELLED"},
+    )
+
+
+def test_cancelled_request_closes_the_task(table: Any, sns_topic: Any) -> None:
+    sns, sqs, _, url = sns_topic
+    item = pending(table)
+    _cancel(table, item)
+    sfn = FakeSfn()
+
+    result = hold.hold(table, sns, sfn, event(item), NOW)
+
+    assert result["held"] is False
+    assert sfn.calls == [{"token": "tok-1", "output": {"outcome": "CLOSED", "status": "CANCELLED"}}]
+    assert messages(sqs, url) == []
+    assert "task_token" not in stored(table, item)
+
+
+def test_missing_request_closes_the_task(table: Any, sns_topic: Any) -> None:
+    sns, sqs, _, url = sns_topic
+    sfn = FakeSfn()
+    ev = {
+        "pk": "TENANT#acme#EMP#e005",
+        "sk": "REQ#2027-04-05#r_nope",
+        "stage": "MANAGER",
+        "task_token": "t",
+    }
+
+    result = hold.hold(table, sns, sfn, ev, NOW)
+
+    assert result["held"] is False
+    assert sfn.calls == [{"token": "t", "output": {"outcome": "CLOSED", "status": "MISSING"}}]
+    assert messages(sqs, url) == []
+
+
+def test_status_change_between_read_and_update_closes_the_task(table: Any, sns_topic: Any) -> None:
+    sns, sqs, _, url = sns_topic
+    item = pending(table)
+    sfn = FakeSfn()
+
+    class Racing:
+        """Delegates to the real table but cancels the request just before the update."""
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(table, name)
+
+        def update_item(self, **kwargs: Any) -> Any:
+            _cancel(table, item)
+            return table.update_item(**kwargs)
+
+    result = hold.hold(Racing(), sns, sfn, event(item), NOW)
+
+    assert result["held"] is False
+    assert sfn.calls == [{"token": "tok-1", "output": {"outcome": "CLOSED", "status": "CANCELLED"}}]
+    assert messages(sqs, url) == []
+    assert "task_token" not in stored(table, item)
+
+
+def test_other_update_errors_are_raised(table: Any, sns_topic: Any) -> None:
+    sns, _, _, _ = sns_topic
+    item = pending(table)
+
+    class Broken:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(table, name)
+
+        def update_item(self, **kwargs: Any) -> Any:
+            raise ClientError({"Error": {"Code": "InternalServerError"}}, "UpdateItem")
+
+    with pytest.raises(ClientError):
+        hold.hold(Broken(), sns, FakeSfn(), event(item), NOW)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"sk": "REQ#x", "stage": "MANAGER", "task_token": "t"},
+        {"pk": "TENANT#acme#EMP#e005", "stage": "MANAGER", "task_token": "t"},
+        {"pk": "TENANT#acme#EMP#e005", "sk": "REQ#x", "task_token": "t"},
+        {"pk": "TENANT#acme#EMP#e005", "sk": "REQ#x", "stage": "MANAGER"},
+        {"pk": "TENANT#acme#EMP#e005", "sk": "REQ#x", "stage": "LATER", "task_token": "t"},
+        {"pk": "EMP#e005", "sk": "REQ#x", "stage": "MANAGER", "task_token": "t"},
+        {"pk": "TENANT#", "sk": "REQ#x", "stage": "MANAGER", "task_token": "t"},
+    ],
+)
+def test_bad_input_raises_value_error(table: Any, sns_topic: Any, bad: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        handler(bad, None)
+
+
+def test_another_tenants_pk_is_used_only_as_given(table: Any, sns_topic: Any) -> None:
+    sns, sqs, _, url = sns_topic
+    sfn = FakeSfn()
+    ev = {
+        "pk": "TENANT#globex#EMP#e005",
+        "sk": "REQ#2027-04-05#r_x",
+        "stage": "MANAGER",
+        "task_token": "t",
+    }
+
+    result = hold.hold(table, sns, sfn, ev, NOW)
+
+    # Nothing under globex exists, so it is closed as missing; acme's data is never touched.
+    assert result["held"] is False
+    assert sfn.calls[0]["output"]["status"] == "MISSING"
+    assert messages(sqs, url) == []
+    assert not [i for i in table.scan()["Items"] if "task_token" in i]
+
+
+def test_handler_reads_env_and_uses_utc_now(
+    table: Any, sns_topic: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, sqs, _, url = sns_topic
+    item = pending(table)
+    monkeypatch.setattr(hold, "utc_now", lambda: NOW)
+
+    assert handler(event(item, "ESCALATED"), None)["held"] is True
+    assert len(messages(sqs, url)) == 1
+    assert stored(table, item)["escalated_at"] == NOW.isoformat(timespec="milliseconds")
