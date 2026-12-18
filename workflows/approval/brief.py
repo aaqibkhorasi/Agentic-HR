@@ -100,8 +100,11 @@ def brief(
     request_hours = int(item["hours"])
 
     balance = table.get_item(Key={"PK": pk, "SK": f"BAL#{leave_type}"}, ConsistentRead=True)["Item"]
-    # The balance's pending hours include this request; the briefing counts only the others.
-    other_pending = max(int(balance["hours_pending"]) - request_hours, 0)
+    # Submitting moves hours from available to pending, so the stored available hours are
+    # already net of every pending request, this one included. build_briefing wants the
+    # balance before any pending request (available + pending) and the other pending hours.
+    pending_total = int(balance["hours_pending"])
+    other_pending = max(pending_total - request_hours, 0)
 
     manager_id = employee.get("manager_id")
     peers = peer_ids(table, Identity(tenant_id, employee_id, "employee"), manager_id)
@@ -120,7 +123,7 @@ def brief(
         end=end,
         hours=request_hours,
         department=str(employee["department"]),
-        available_hours=int(balance["hours_available"]),
+        available_hours=int(balance["hours_available"]) + pending_total,
         pending_hours=other_pending,
         peers=leaves,
         team_size=len(peers),

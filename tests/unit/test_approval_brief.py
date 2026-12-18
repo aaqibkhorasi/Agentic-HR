@@ -274,7 +274,8 @@ def test_audit_has_no_names_and_no_summary_text(table: Any) -> None:
     }
 
 
-def test_pending_hours_exclude_this_request(table: Any) -> None:
+def test_balance_after_is_the_stored_available_hours(table: Any) -> None:
+    # Submit already moved this request's hours from available to pending.
     item = pending(table)
     bal = table.get_item(Key={"PK": item["PK"], "SK": "BAL#VACATION"}, ConsistentRead=True)["Item"]
     assert int(bal["hours_pending"]) == 4000
@@ -282,7 +283,7 @@ def test_pending_hours_exclude_this_request(table: Any) -> None:
     brief(table, FakeBedrock(), event(item), NOW, MODEL)
 
     after = stored(table, item)["briefing"]["facts"]["balance_after"]
-    assert after == f"{(int(bal['hours_available']) - 4000) / 100:.2f}"
+    assert after == f"{int(bal['hours_available']) / 100:.2f}"
 
 
 def test_no_floats_are_stored(table: Any) -> None:
