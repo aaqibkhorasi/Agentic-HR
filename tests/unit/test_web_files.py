@@ -1,0 +1,61 @@
+"""The static web app: strict-CSP friendly files and the PKCE helpers."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+WEB = ROOT / "web"
+PAGES = sorted(WEB.glob("*.html"))
+SCRIPTS = sorted(WEB.glob("*.js"))
+
+
+def test_pages_exist() -> None:
+    assert {p.name for p in PAGES} == {"index.html", "inbox.html"}
+
+
+@pytest.mark.parametrize("page", PAGES, ids=lambda p: p.name)
+def test_page_is_csp_clean(page: Path) -> None:
+    html = page.read_text()
+    for match in re.finditer(r"<script\b([^>]*)>(.*?)</script>", html, re.S):
+        attrs = match.group(1)
+        src = re.search(r'src="([^"]+)"', attrs)
+        assert src and not re.match(r"[a-z]+:|//", src.group(1)), "same-origin src only"
+        assert not match.group(2).strip(), "no inline script body"
+    assert not re.search(r"\son[a-z]+\s*=", html, re.I), "no event handler attributes"
+    assert not re.search(r"\sstyle\s*=", html, re.I), "no inline style"
+    assert "<style" not in html
+    assert not re.search(r'(?:href|src)="(?:https?:)?//', html), "no external resources"
+
+
+def test_config_example_has_the_expected_keys() -> None:
+    config = json.loads((WEB / "config.example.json").read_text())
+    assert set(config) == {"api_url", "cognito_domain", "client_id", "redirect_uri", "logout_uri"}
+    assert all("example" in v for v in config.values())
+
+
+@pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
+def test_scripts_hardcode_no_hosts_and_use_session_storage(script: Path) -> None:
+    code = script.read_text()
+    assert "localStorage" not in code
+    assert "innerHTML" not in code
+    for url in re.findall(r"https?://[^\s\"'`]+", code):
+        assert url.startswith("https://${config.cognito_domain}"), url
+    assert not re.search(r"amazonaws|cloudfront|amazoncognito", code)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_pkce_helpers_with_node() -> None:
+    result = subprocess.run(
+        ["node", "--test", str(ROOT / "tests" / "web" / "pkce.test.mjs")],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

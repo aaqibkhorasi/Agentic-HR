@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HR agent</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <nav aria-label="Main">
+    <a href="index.html" aria-current="page">Chat</a>
+    <a id="nav-inbox" href="inbox.html" hidden>Inbox</a>
+    <button id="sign-out" type="button">Sign out</button>
+  </nav>
+  <main>
+    <h1>HR agent</h1>
+    <div id="log" role="log" aria-live="polite" aria-label="Conversation"></div>
+    <form id="chat-form">
+      <label for="prompt">Ask about policy or time off</label>
+      <input id="prompt" name="prompt" type="text" autocomplete="off" maxlength="2000" required>
+      <button id="send" type="submit">Send</button>
+    </form>
+  </main>
+  <script type="module" src="chat.js"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+body { font-family: system-ui, sans-serif; max-width: 42rem; margin: 0 auto; padding: 1rem; line-height: 1.4; }
+nav { display: flex; gap: 1rem; align-items: center; border-bottom: 1px solid #ccc; padding-bottom: 0.5rem; }
+nav button { margin-left: auto; }
+[hidden] { display: none !important; }
+#log { min-height: 12rem; padding: 0.5rem 0; }
+.msg { margin: 0.5rem 0; white-space: pre-wrap; }
+.user { color: #234; }
+#chat-form { display: flex; gap: 0.5rem; }
+#chat-form input { flex: 1; padding: 0.5rem; }
+button { padding: 0.5rem 0.9rem; cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+#requests { list-style: none; padding: 0; }
+#requests li { border: 1px solid #ccc; border-radius: 6px; padding: 0.75rem; margin: 0.75rem 0; }
+#requests h2 { font-size: 1.05rem; margin: 0 0 0.25rem; }
+#requests label { display: block; margin: 0.5rem 0; }
+#requests div { display: flex; gap: 0.5rem; }
+a:focus-visible, button:focus-visible, input:focus-visible { outline: 3px solid #05c; outline-offset: 2px; }

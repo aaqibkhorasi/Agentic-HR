@@ -1,0 +1,7 @@
+{
+  "api_url": "https://example.execute-api.us-east-1.amazonaws.com",
+  "cognito_domain": "example-prefix.auth.us-east-1.amazoncognito.com",
+  "client_id": "exampleclientid",
+  "redirect_uri": "https://example.cloudfront.net/index.html",
+  "logout_uri": "https://example.cloudfront.net/index.html"
+}

@@ -1,0 +1,79 @@
+import { api, start } from "./app.js";
+
+const list = document.getElementById("requests");
+const status = document.getElementById("status");
+
+const MESSAGES = {
+  APPROVED: "Approved.",
+  REJECTED: "Rejected.",
+  NOT_FOUND: "That request is no longer waiting on you.",
+  NOT_PENDING: "That request was already decided.",
+  INVALID_INPUT: "That decision was not accepted.",
+};
+
+function hoursText(value) {
+  return `${value / 100} h`;
+}
+
+function say(text) {
+  status.textContent = text;
+}
+
+function card(config, req) {
+  const item = document.createElement("li");
+  const title = document.createElement("h2");
+  title.textContent = `${req.employee}: ${req.leave_type}`;
+  const detail = document.createElement("p");
+  detail.textContent = `${req.start} to ${req.end}, ${hoursText(req.hours)}${req.escalated ? " (escalated)" : ""}`;
+  const note = document.createElement("p");
+  note.textContent = req.note ? `Note: ${req.note}` : "";
+  const label = document.createElement("label");
+  label.textContent = "Reason (optional) ";
+  const reason = document.createElement("input");
+  reason.type = "text";
+  reason.maxLength = 500;
+  label.append(reason);
+  const actions = document.createElement("div");
+  for (const [decision, text] of [["APPROVE", "Approve"], ["REJECT", "Reject"]]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = text;
+    button.addEventListener("click", () => decide(config, req.request_id, decision, reason.value, actions));
+    actions.append(button);
+  }
+  item.append(title, detail, note, label, actions);
+  return item;
+}
+
+async function decide(config, id, decision, reason, actions) {
+  const buttons = actions.querySelectorAll("button");
+  buttons.forEach((b) => (b.disabled = true));
+  try {
+    const body = { decision };
+    if (reason.trim()) body.reason = reason.trim();
+    const response = await api(config, `/inbox/${encodeURIComponent(id)}/decision`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (response.status === 403) return say("Only managers and HR can use the inbox.");
+    const result = await response.json().catch(() => ({}));
+    say(MESSAGES[result.status] ?? result.message ?? "That did not work.");
+    await load(config);
+  } catch {
+    say("The request failed. Try again.");
+    buttons.forEach((b) => (b.disabled = false));
+  }
+}
+
+async function load(config) {
+  const response = await api(config, "/inbox");
+  if (response.status === 403) return say("Only managers and HR can use the inbox.");
+  if (!response.ok) return say("Could not load the inbox.");
+  const body = await response.json();
+  list.replaceChildren(...(body.requests ?? []).map((r) => card(config, r)));
+  if (!(body.requests ?? []).length) say(body.message ?? "Nothing is waiting for your approval.");
+}
+
+const config = await start();
+if (config) await load(config).catch(() => say("Could not load the inbox."));
