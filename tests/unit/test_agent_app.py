@@ -588,3 +588,12 @@ def test_search_results_from_an_earlier_turn_are_not_counted() -> None:
     ]
     assert module.searched_sections(messages) == set()
     assert module.unverified_citations("(§2.1)", messages) == ["2.1"]
+
+
+def test_response_tags_are_unwrapped() -> None:
+    strip = module.strip_thinking
+    assert strip("<response> No pending requests. </response>") == "No pending requests."
+    assert strip("No pending requests.</response>") == "No pending requests."
+    assert strip("<RESPONSE >Hi</RESPONSE >") == "Hi"
+    assert strip("<thinking>plan</thinking>\n<response>Hello.</response>") == "Hello."
+    assert strip("<response></response>") == module.EMPTY_ANSWER

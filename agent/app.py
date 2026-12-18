@@ -53,6 +53,7 @@ THINKING_BLOCK: Final = re.compile(
 THINKING_OPEN: Final = re.compile(r"<thinking\s*>.*", re.DOTALL | re.IGNORECASE)
 EMPTY_ANSWER: Final = "Sorry, I could not put together an answer. Please try again or contact HR."
 CITATION: Final = re.compile(r"§\s*(\d+\.\d+)")
+RESPONSE_TAG: Final = re.compile(r"</?response\s*>", re.IGNORECASE)
 THINKING_TAG: Final = re.compile(r"</?thinking\s*>", re.IGNORECASE)
 QUOTED_SECTION: Final = re.compile(r'\\?"section\\?"\s*:\s*\\?"(\d+\.\d+)\\?"')
 SEARCH_TOOL: Final = "search_policy"
@@ -172,14 +173,15 @@ def make_agent(tools: list[Any], messages: Messages) -> Any:
 
 
 def strip_thinking(text: str) -> str:
-    """Removes the model's thinking blocks, and an unclosed one up to the end, from an answer."""
+    """Removes the model's thinking blocks (an unclosed one up to the end) and response tags."""
     cleaned = text
     while True:
         step = THINKING_BLOCK.sub("", cleaned)
         if step == cleaned:
             break
         cleaned = step
-    cleaned = THINKING_TAG.sub("", THINKING_OPEN.sub("", cleaned)).strip()
+    cleaned = THINKING_TAG.sub("", THINKING_OPEN.sub("", cleaned))
+    cleaned = RESPONSE_TAG.sub("", cleaned).strip()
     return cleaned or EMPTY_ANSWER
 
 
