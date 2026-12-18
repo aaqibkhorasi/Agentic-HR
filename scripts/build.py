@@ -57,6 +57,19 @@ TOOLS_SOURCES: Final = (
     "tools/search_policy/handler.py",
     "tools/get_pto_balance/__init__.py",
     "tools/get_pto_balance/handler.py",
+    "tools/submit_pto_request/__init__.py",
+    "tools/submit_pto_request/handler.py",
+    "tools/cancel_pto_request/__init__.py",
+    "tools/cancel_pto_request/handler.py",
+    "tools/get_my_requests/__init__.py",
+    "tools/get_my_requests/handler.py",
+    "tools/shared/audit.py",
+    "tools/shared/hours.py",
+    "tools/shared/requests.py",
+    "rules/__init__.py",
+    "rules/calendar.py",
+    "rules/engine.py",
+    "rules/policy.py",
 )
 AGENT_MAIN: Final = b'from agent.app import app\n\nif __name__ == "__main__":\n    app.run()\n'
 

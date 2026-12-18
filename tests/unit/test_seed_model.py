@@ -242,3 +242,24 @@ def test_rejects_start_date_after_as_of(acme: SeedData) -> None:
 def test_load_seed_rejects_unsafe_tenant_names(name: str) -> None:
     with pytest.raises(SeedError):
         load_seed(name)
+
+
+# --- who approves the top of the tree --------------------------------------
+
+
+def test_acme_top_approver_is_the_hr_lead(acme: SeedData) -> None:
+    assert acme.tenant.top_approver_id == "e002"
+    meta = next(i for i in build_items(acme) if i["SK"] == "META")
+    assert meta["top_approver_id"] == "e002"
+
+
+def test_rejects_unknown_top_approver(acme: SeedData) -> None:
+    tenant = dataclasses.replace(acme.tenant, top_approver_id="e999")
+    with pytest.raises(SeedError, match="top_approver_id e999 does not exist"):
+        validate(dataclasses.replace(acme, tenant=tenant))
+
+
+def test_rejects_top_approver_without_hr_role(acme: SeedData) -> None:
+    tenant = dataclasses.replace(acme.tenant, top_approver_id="e004")
+    with pytest.raises(SeedError, match="top_approver_id e004 must have the hr role"):
+        validate(dataclasses.replace(acme, tenant=tenant))

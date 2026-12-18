@@ -36,7 +36,7 @@ Every component is serverless and defined in Terraform, so an idle demo costs cl
 | Agent | Bedrock AgentCore Runtime + Strands Agents | Runs the agent loop, picks tools, keeps session memory; deployed as a Python zip from S3 |
 | Tools | AgentCore Gateway + Lambda (Python) | One Lambda per tool; reads identity from headers the interceptor sets |
 | Identity to tools | Gateway REQUEST interceptor (Lambda) | Reads the verified token on every tool call and sets the identity headers, overriding anything the caller sent |
-| Model | Bedrock, through a `us.` inference profile set per environment (target: Claude Sonnet 5.5; dev runs Amazon Nova 2 Lite until the account has Anthropic model quota) | Reasoning and answer writing |
+| Model | Bedrock, through a `us.` inference profile set per environment (target: Claude Sonnet 5.5; dev runs Amazon Nova Pro until the account has Anthropic model quota; Nova 2 Lite could not choose reliably among five tools) | Reasoning and answer writing |
 | Policy search | S3 Vectors + Bedrock embeddings | Policy chunks with `tenant_id` metadata |
 | Approvals | Step Functions (Standard) | Rules check, wait for manager, timeout escalation |
 | Notifications | SNS + Slack webhook (later: Slack app) | Tells managers a request is waiting |
@@ -54,9 +54,9 @@ Each tool takes `tenant_id`, `employee_id` and `role` from the verified token co
 | --- | --- | --- | --- |
 | `search_policy(query)` | Everyone | Searches the tenant's policy chunks, returns text + section ids | None |
 | `get_pto_balance()` | Everyone (own balance only) | Returns balance by leave type | None |
-| `submit_pto_request(start, end, type, note)` | Employee | Validates input, creates request, starts approval workflow | Writes request, starts Step Functions |
+| `submit_pto_request(start, end, type, note)` | Everyone (own requests) | Validates input, creates request, starts approval workflow | Writes request, starts Step Functions |
 | `get_my_requests()` | Everyone | Lists own requests and status | None |
-| `cancel_pto_request(request_id)` | Employee (own, pending only) | Cancels request and stops workflow | Writes status |
+| `cancel_pto_request(request_id)` | Everyone (own, pending only) | Cancels request and stops workflow | Writes status |
 | `get_team_calendar(start, end)` | Manager | Shows direct reports' approved time off | None |
 | `list_pending_approvals()` | Manager | Lists requests waiting on this manager | None |
 | `decide_request(request_id, decision, reason)` | Manager (direct reports only) | Approves or rejects; resumes workflow | Writes status, sends task token |
@@ -64,7 +64,7 @@ Each tool takes `tenant_id`, `employee_id` and `role` from the verified token co
 
 **Rules every write tool follows**
 
-- Takes an idempotency key, so a retried call never creates a second request.
+- Uses an idempotency key derived from the request (tenant, employee, leave type and dates; for a cancel, the employee and request id), never one the model invents, so a retried call never creates a second request.
 - Checks ownership in code (for example, a manager can only decide requests from their direct reports, never their own).
 - Writes one audit record: who, tool, inputs, result, timestamp, agent session id.
 
@@ -105,7 +105,7 @@ One DynamoDB table, `hr-agent`, with every partition key starting with `TENANT#<
 
 | Entity | PK | SK | Key attributes |
 | --- | --- | --- | --- |
-| Tenant | `TENANT#acme` | `META` | name, plan, created\_at, policy\_index, policy (facts such as notice days and blackout dates) |
+| Tenant | `TENANT#acme` | `META` | name, plan, created\_at, policy\_index, top\_approver\_id (approves requests from the person with no manager), policy (facts such as notice days and blackout dates) |
 | Employee | `TENANT#acme` | `EMP#123` | name, email, role, manager\_id, start\_date, department, title |
 | Policy document | `TENANT#acme` | `DOC#handbook` | doc\_id, doc\_version, chunk\_count, embedding\_model, ingested\_at |
 | PTO balance | `TENANT#acme#EMP#123` | `BAL#VACATION`, `BAL#SICK`, `BAL#PERSONAL` | leave\_type, hours\_available, hours\_pending, accrual\_rate (hours x 100 per year), version |
@@ -127,7 +127,7 @@ The tenant's `policy` facts (vacation tiers, carryover cap, probation, notice, b
 
 - Submitting a request moves hours from `hours_available` to `hours_pending` in one `TransactWriteItems` call, with a condition that enough hours remain. Two requests at once cannot overdraw the balance.
 - The `version` attribute gives optimistic locking on balance updates.
-- Every write tool puts an idempotency record with `attribute_not_exists(PK)` in the same `TransactWriteItems` call as its write. A retry with the same key fails that condition and returns the stored result, so a request is never created twice. Records expire through DynamoDB TTL on `expires_at`.
+- Every write tool puts an idempotency record with `attribute_not_exists(PK)` in the same `TransactWriteItems` call as its write. A retry with the same key fails that condition and returns the stored result, so a request is never created twice. Records expire through DynamoDB TTL on `expires_at`. Cancelling a request deletes its submit record in the same transaction, so the same dates can be booked again.
 - Tenant guard patterns allow `TENANT#<id>` exactly and `TENANT#<id>#*`, never `TENANT#<id>*`, which would also match another tenant whose id starts with the same letters. `tenant_id` can never contain `#`.
 - Hours are stored as integers (hours x 100), never floats.
 - Audit items are written once and never updated. Point-in-time recovery is on, and the table is encrypted with a customer managed KMS key.

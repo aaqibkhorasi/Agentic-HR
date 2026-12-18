@@ -11,11 +11,13 @@ Rules (Acme handbook sections in brackets):
 - notice for vacation and personal days [6.2]
 - no vacation during probation [2.4]
 - blackout windows by department and leave type [7.1]
+- no overlap with the employee's own pending or approved requests [6.5]
 - the available balance covers the hours [6.6]
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Final
@@ -65,9 +67,14 @@ def check_request(
     request: LeaveRequest,
     available_hours: int,
     today: date,
+    existing: Sequence[tuple[date, date]] = (),
 ) -> Decision:
-    """Check a request against the policy. available_hours is hours x 100, not counting
-    hours already held by pending requests."""
+    """Check a request against the policy.
+
+    available_hours is hours x 100, not counting hours already held by pending
+    requests. existing holds the start and end of the employee's own pending and
+    approved requests.
+    """
     if request.leave_type not in LEAVE_TYPES:
         return _refuse(
             "UNKNOWN_LEAVE_TYPE",
@@ -89,6 +96,7 @@ def check_request(
             _starts_in_past(request, today) or _notice(policy, request, days, today),
             _probation(policy, requester, request, days),
             _blackout(policy, requester, request, days),
+            _overlap(request, existing),
             _balance(hours, available_hours),
         )
         if v is not None
@@ -186,6 +194,17 @@ def _md(value: str) -> tuple[int, int]:
 def _month_day(value: str) -> str:
     month, day = _md(value)
     return f"{_MONTHS[month - 1]} {day}"
+
+
+def _overlap(request: LeaveRequest, existing: Sequence[tuple[date, date]]) -> Violation | None:
+    for start, end in sorted(existing):
+        if request.start <= end and start <= request.end:
+            return Violation(
+                "OVERLAPS_REQUEST",
+                f"these dates overlap your request for {start.isoformat()} to "
+                f"{end.isoformat()}; cancel that one first to change dates",
+            )
+    return None
 
 
 def _balance(hours: int, available_hours: int) -> Violation | None:

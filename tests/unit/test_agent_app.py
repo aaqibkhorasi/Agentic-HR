@@ -209,3 +209,11 @@ def test_make_mcp_sends_the_token_and_filters_by_role(monkeypatch: pytest.Monkey
     [allow] = seen["tool_filters"]["allowed"]
     assert allow(Wrapped(Tool("pto___get_pto_balance")))
     assert not allow(Wrapped(Tool("x___unknown")))
+
+
+def test_every_role_can_book_list_and_cancel_its_own_time_off() -> None:
+    for role in ("employee", "manager", "hr"):
+        assert is_allowed("submit___submit_pto_request", role)
+        assert is_allowed("cancel___cancel_pto_request", role)
+        assert is_allowed("requests___get_my_requests", role)
+    assert not is_allowed("submit___submit_pto_request", "admin")

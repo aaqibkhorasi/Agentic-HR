@@ -1,0 +1,39 @@
+sequenceDiagram
+    autonumber
+    actor U as Employee
+    participant A as Agent (runtime)
+    participant T as submit_pto_request (Lambda)
+    participant R as Rules engine (Python)
+    participant D as DynamoDB (one table)
+
+    U->>A: "Book April 5 to 9 off"
+    A-->>U: Restates dates, type and asks to confirm
+    U->>A: "Yes"
+    A->>T: start, end, leave_type (identity from headers, not arguments)
+    T->>D: Idempotency record for hash(tenant, employee, type, dates)?
+    alt Already booked (a retry)
+        D-->>T: Stored reply
+        T-->>A: Same request id, nothing written
+    else New request
+        T->>D: Read policy facts, employee, balance, own requests
+        T->>R: check_request(policy, employee, request, available hours, today, own requests)
+        alt Any rule fails
+            R-->>T: Violations (notice, probation, blackout, overlap, balance)
+            T->>D: Audit record only
+            T-->>A: REFUSED with every reason
+        else Allowed
+            R-->>T: Hours (business days x hours per day)
+            T->>D: One transaction: request (PENDING, in manager's queue), balance hold if enough remains, idempotency record, audit record
+            alt Same call won a moment ago
+                D-->>T: Idempotency condition failed
+                T-->>A: Stored reply of the first call
+            else Another request took the hours
+                D-->>T: Balance condition failed, nothing written
+                T-->>A: REFUSED, not enough balance
+            else Written
+                T-->>A: PENDING, request id, hours
+            end
+        end
+    end
+    A-->>U: Answer from the tool's reply
+    Note over T,D: Cancel: one transaction sets CANCELLED if still PENDING, returns the hours,<br/>deletes the submit's idempotency record (dates can be rebooked) and writes an audit record

@@ -285,3 +285,49 @@ def test_every_acme_employee_can_be_checked(policy: Policy) -> None:
             TODAY,
         )
         assert decision.hours == 3200  # Juneteenth (Friday) is a holiday
+
+
+# --- overlap with the employee's own requests ------------------------------
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        (date(2027, 4, 7), date(2027, 4, 7)),  # inside
+        (date(2027, 4, 1), date(2027, 4, 5)),  # ends on its first day
+        (date(2027, 4, 9), date(2027, 4, 14)),  # starts on its last day
+        (date(2027, 4, 1), date(2027, 4, 20)),  # covers it
+    ],
+)
+def test_overlapping_an_existing_request_is_refused(policy: Policy, start: date, end: date) -> None:
+    existing = [(date(2027, 4, 5), date(2027, 4, 9))]
+    decision = check_request(
+        policy, ENGINEER, LeaveRequest(start, end, "VACATION"), PLENTY, TODAY, existing
+    )
+    assert codes(decision) == ["OVERLAPS_REQUEST"]
+    assert "2027-04-05 to 2027-04-09" in decision.violations[0].message
+
+
+def test_adjacent_requests_do_not_overlap(policy: Policy) -> None:
+    existing = [(date(2027, 4, 5), date(2027, 4, 9))]
+    for start, end in [
+        (date(2027, 4, 12), date(2027, 4, 13)),
+        (date(2027, 4, 1), date(2027, 4, 2)),
+    ]:
+        decision = check_request(
+            policy, ENGINEER, LeaveRequest(start, end, "VACATION"), PLENTY, TODAY, existing
+        )
+        assert decision.allowed
+
+
+def test_overlap_comes_before_balance(policy: Policy) -> None:
+    existing = [(date(2027, 4, 5), date(2027, 4, 9))]
+    decision = check_request(
+        policy,
+        ENGINEER,
+        LeaveRequest(date(2027, 4, 8), date(2027, 4, 8), "SICK"),
+        0,
+        TODAY,
+        existing,
+    )
+    assert codes(decision) == ["OVERLAPS_REQUEST", "INSUFFICIENT_BALANCE"]

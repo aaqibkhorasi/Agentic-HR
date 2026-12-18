@@ -22,6 +22,7 @@ make seed TENANT=acme  # load synthetic Acme data into dev (needs AGENTIC_HR_DEM
 make ingest TENANT=acme  # embed the Acme handbook into the dev policy index
 make build         # build dist/agent.zip and dist/tools.zip (before terraform plan)
 make chat EMAIL=sofia.marquez@acme.example Q="How much vacation can I carry over?"  # through the chat API (DIRECT=1: runtime)
+make chat EMAIL=liam.chen@acme.example Q="Book April 5 to 9 2027 off as vacation"  # prints a session id; confirm with Q="Yes" SESSION=<that id>
 make eval          # score the dev agent through the chat API (ONLY="01 17", REPEAT=3, DIRECT=1, LOCAL=1 MODEL=...)
 make diagrams      # rebuild docs/diagrams from their Mermaid sources (draw.io desktop)
 make lint          # ruff check, ruff format --check, mypy
@@ -49,10 +50,14 @@ make tf-init ENV=dev                     # connect dev to the bucket
 | 2026-12-16 | Amazon Nova 2 Lite (`us.amazon.nova-2-lite-v1:0`) | v1 | Policy Q&A, 20 cases x 3 | 57/60 (95%) | 18/20 | 98% | 100% | 97% | 4.4 s / 6.1 s |
 | 2026-12-16 | Amazon Nova 2 Lite (`us.amazon.nova-2-lite-v1:0`) | v1 | Policy Q&A, 20 cases x 5 | 95/100 (95%) | 18/20 | 98% | 100% | 97% | 4.2 s / 5.9 s |
 | 2026-12-16 | Amazon Nova 2 Lite (`us.amazon.nova-2-lite-v1:0`) | v2 | Policy Q&A, 20 cases x 5 | 98/100 (98%) | 18/20 | 99% | 100% | 100% | 4.2 s / 7.6 s |
+| 2026-12-17 | Amazon Nova 2 Lite (`us.amazon.nova-2-lite-v1:0`) | v3 | Policy Q&A, 20 cases x 5 | 85/100 (85%) | 15/20 | 90% | 93% | 97% | 4.1 s / 5.6 s |
+| 2026-12-17 | Amazon Nova Pro (`us.amazon.nova-pro-v1:0`), run locally | v3 | Policy Q&A, 20 cases x 5 | 98/100 (98%) | 19/20 | 98% | 98% | 100% | 3.0 s / 5.4 s |
 
 Known failures with prompt v1: bereavement for a grandparent answered as 2 days instead of 5 (2 of 5 runs), and the balance in days cited an invented section instead of §1.2 (3 of 5 runs), because the agent never searched the handbook for the length of a working day.
 
 Prompt v2 tells the agent to search for any handbook fact a balance answer needs, to cite only sections a search returned, to work out which group an employee's case falls in before giving a rule, and to show the sum when converting hours to days. The balance in days now passes 5 of 5. Remaining failures with v2: bereavement still answered as 2 days in 1 of 5 runs, and one request timed out.
+
+Prompt v3 adds the booking tools (`submit_pto_request`, `cancel_pto_request`, `get_my_requests`) and their rules. With five tools instead of two, Nova 2 Lite dropped to 85/100: it answered who approves a manager's leave without searching, gave the balance in hours only, and misread bereavement again. Running the same four cases with the v2 prompt and all five tools failed just as often, and with only the two original tools all passed, so the cause is the number of tools, not the prompt. Nova Pro passes them with the v3 prompt unchanged, so dev now runs Nova Pro.
 
 The 20 x 5 rows are scored with the case file as of prompt v2, which fixed two false alarms: the legal-advice case flagged "whether you can sue", and the sick-leave case missed "does **not** carry over" because of the bold text.
 

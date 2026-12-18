@@ -16,14 +16,11 @@ import boto3
 from boto3.dynamodb.conditions import Key
 
 from auth.pre_token import Identity
+from tools.shared.hours import hours
 from tools.shared.identity import identity_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
 
-
-def hours(value: int) -> str:
-    sign = "-" if value < 0 else ""
-    whole, cents = divmod(abs(value), 100)
-    return f"{sign}{whole}.{cents:02d}"
+__all__ = ["balances", "handler", "hours"]
 
 
 def balances(identity: Identity, table: Any) -> dict[str, Any]:

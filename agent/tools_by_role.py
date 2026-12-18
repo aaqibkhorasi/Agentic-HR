@@ -17,6 +17,10 @@ EVERYONE: Final = frozenset(ROLES)
 TOOL_ROLES: Final[Mapping[str, frozenset[str]]] = {
     "search_policy": EVERYONE,
     "get_pto_balance": EVERYONE,
+    # Everyone books, lists and cancels their own time off; the tools check ownership.
+    "submit_pto_request": EVERYONE,
+    "cancel_pto_request": EVERYONE,
+    "get_my_requests": EVERYONE,
 }
 
 

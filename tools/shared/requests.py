@@ -1,0 +1,132 @@
+"""PTO requests in the single table: keys, items, reads and transaction results.
+
+Keys (every one starts with TENANT#<tenant_id>):
+
+- request      TENANT#t#EMP#e / REQ#<start>#<request_id>
+- balance      TENANT#t#EMP#e / BAL#<leave_type>
+- manager queue (GSI1)  TENANT#t#APPROVER#<manager> / STATUS#PENDING#<created_at>
+- idempotency  TENANT#t#IDEM#<key> / IDEM, expires after 7 days (TTL)
+
+Idempotency keys are derived from the request, never invented by the model:
+a retry of the same call always maps to the same key.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import secrets
+from collections.abc import Mapping, Sequence
+from datetime import date, datetime, timedelta
+from typing import Any, Final
+
+from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
+
+from auth.pre_token import Identity
+from tools.shared.hours import hours
+
+PENDING: Final = "PENDING"
+APPROVED: Final = "APPROVED"
+CANCELLED: Final = "CANCELLED"
+ACTIVE_STATUSES: Final = frozenset({PENDING, APPROVED})
+IDEMPOTENCY_TTL: Final = timedelta(days=7)
+
+
+def tenant_pk(identity: Identity) -> str:
+    return f"TENANT#{identity.tenant_id}"
+
+
+def employee_pk(identity: Identity) -> str:
+    return f"TENANT#{identity.tenant_id}#EMP#{identity.employee_id}"
+
+
+def approver_pk(identity: Identity, approver_id: str) -> str:
+    return f"TENANT#{identity.tenant_id}#APPROVER#{approver_id}"
+
+
+def idempotency_key_item(identity: Identity, key: str) -> dict[str, str]:
+    return {"PK": f"TENANT#{identity.tenant_id}#IDEM#{key}", "SK": "IDEM"}
+
+
+def submit_key(identity: Identity, leave_type: str, start: date, end: date) -> str:
+    raw = "|".join(
+        (identity.tenant_id, identity.employee_id, leave_type, start.isoformat(), end.isoformat())
+    )
+    return "submit-" + hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+def cancel_key(identity: Identity, request_id: str) -> str:
+    """Per employee, so one person never gets another's stored reply."""
+    return f"cancel-{identity.employee_id}-{request_id}"
+
+
+def new_request_id() -> str:
+    return "r_" + secrets.token_hex(6)
+
+
+def new_event_id() -> str:
+    return secrets.token_hex(8)
+
+
+def idempotency_item(
+    identity: Identity, key: str, result: Mapping[str, Any], now: datetime
+) -> dict[str, Any]:
+    return {
+        **idempotency_key_item(identity, key),
+        "result": dict(result),
+        "created_at": now.isoformat(timespec="milliseconds"),
+        "expires_at": int((now + IDEMPOTENCY_TTL).timestamp()),
+    }
+
+
+def stored_result(table: Any, identity: Identity, key: str) -> dict[str, Any] | None:
+    item = table.get_item(Key=idempotency_key_item(identity, key), ConsistentRead=True).get("Item")
+    return dict(item["result"]) if item else None
+
+
+def own_requests(table: Any, identity: Identity) -> list[dict[str, Any]]:
+    """The caller's request items, oldest start first."""
+    items: list[dict[str, Any]] = []
+    kwargs: dict[str, Any] = {
+        "KeyConditionExpression": Key("PK").eq(employee_pk(identity))
+        & Key("SK").begins_with("REQ#"),
+        "ConsistentRead": True,
+    }
+    while True:
+        page = table.query(**kwargs)
+        items.extend(page["Items"])
+        if "LastEvaluatedKey" not in page:
+            return items
+        kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+
+def request_view(item: Mapping[str, Any]) -> dict[str, Any]:
+    """What the model sees of a request: no note, no ids of other people."""
+    return {
+        "request_id": item["request_id"],
+        "leave_type": item["leave_type"],
+        "start": item["start"],
+        "end": item["end"],
+        "hours": hours(int(item["hours"])),
+        "status": item["status"],
+        "created_at": item["created_at"],
+    }
+
+
+def active_ranges(items: Sequence[Mapping[str, Any]]) -> list[tuple[date, date]]:
+    return [
+        (date.fromisoformat(i["start"]), date.fromisoformat(i["end"]))
+        for i in items
+        if i["status"] in ACTIVE_STATUSES
+    ]
+
+
+def failed_conditions(exc: ClientError) -> list[bool]:
+    """For a cancelled transaction: which items' conditions failed, in order.
+
+    Re-raises anything that is not a cancelled transaction.
+    """
+    if exc.response.get("Error", {}).get("Code") != "TransactionCanceledException":
+        raise exc
+    reasons = exc.response.get("CancellationReasons") or []
+    return [r.get("Code") == "ConditionalCheckFailed" for r in reasons]

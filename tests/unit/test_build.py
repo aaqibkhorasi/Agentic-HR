@@ -17,11 +17,22 @@ def test_source_lists_exist_and_hold_no_local_only_files() -> None:
 
 def test_handlers_and_their_imports_are_packaged() -> None:
     assert "agent/app.py" in AGENT_SOURCES
-    for handler in ("interceptor", "search_policy", "get_pto_balance"):
+    for handler in (
+        "interceptor",
+        "search_policy",
+        "get_pto_balance",
+        "submit_pto_request",
+        "cancel_pto_request",
+        "get_my_requests",
+    ):
         assert f"tools/{handler}/handler.py" in TOOLS_SOURCES
     for shared in ("auth/pre_token.py", "tools/shared/identity.py", "tools/shared/logs.py"):
         assert shared in AGENT_SOURCES and shared in TOOLS_SOURCES
     assert "ingest/embed.py" in TOOLS_SOURCES
+    for module in ("rules/engine.py", "rules/policy.py", "rules/calendar.py"):
+        assert module in TOOLS_SOURCES
+    for shared in ("tools/shared/requests.py", "tools/shared/audit.py", "tools/shared/hours.py"):
+        assert shared in TOOLS_SOURCES
 
 
 def test_zip_is_reproducible_with_fixed_modes(tmp_path: Path) -> None:

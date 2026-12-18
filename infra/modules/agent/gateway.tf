@@ -155,3 +155,138 @@ resource "aws_bedrockagentcore_gateway_target" "get_pto_balance" {
     }
   }
 }
+
+# Request tools. Their schemas take dates, a leave type and a request id, never
+# a tenant or employee id: whose requests they touch comes from the headers.
+resource "aws_bedrockagentcore_gateway_target" "submit_pto_request" {
+  name               = "submit"
+  description        = "Book time off for the caller."
+  gateway_identifier = aws_bedrockagentcore_gateway.tools.gateway_id
+
+  credential_provider_configuration {
+    gateway_iam_role {}
+  }
+
+  metadata_configuration {
+    allowed_request_headers = local.identity_headers
+  }
+
+  target_configuration {
+    mcp {
+      lambda {
+        lambda_arn = aws_lambda_function.function["submit_pto_request"].arn
+
+        tool_schema {
+          inline_payload {
+            name        = "submit_pto_request"
+            description = "Book time off for the signed-in employee. Checks balance, notice, probation, blackout dates and overlaps, then sends the request to their manager. Only call it after the employee has confirmed the dates and leave type."
+
+            input_schema {
+              type = "object"
+
+              property {
+                name        = "start"
+                type        = "string"
+                description = "First day off, YYYY-MM-DD."
+                required    = true
+              }
+
+              property {
+                name        = "end"
+                type        = "string"
+                description = "Last day off, YYYY-MM-DD. The same as start for one day."
+                required    = true
+              }
+
+              property {
+                name        = "leave_type"
+                type        = "string"
+                description = "VACATION, SICK or PERSONAL."
+                required    = true
+              }
+
+              property {
+                name        = "note"
+                type        = "string"
+                description = "Optional note for the manager, up to 500 characters."
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+resource "aws_bedrockagentcore_gateway_target" "cancel_pto_request" {
+  name               = "cancel"
+  description        = "Cancel one of the caller's pending requests."
+  gateway_identifier = aws_bedrockagentcore_gateway.tools.gateway_id
+
+  credential_provider_configuration {
+    gateway_iam_role {}
+  }
+
+  metadata_configuration {
+    allowed_request_headers = local.identity_headers
+  }
+
+  target_configuration {
+    mcp {
+      lambda {
+        lambda_arn = aws_lambda_function.function["cancel_pto_request"].arn
+
+        tool_schema {
+          inline_payload {
+            name        = "cancel_pto_request"
+            description = "Cancel one of the signed-in employee's pending time off requests and return its hours to their balance. Only call it after the employee has confirmed which request."
+
+            input_schema {
+              type = "object"
+
+              property {
+                name        = "request_id"
+                type        = "string"
+                description = "The request id from get_my_requests or submit_pto_request, for example r_0123456789ab."
+                required    = true
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+resource "aws_bedrockagentcore_gateway_target" "get_my_requests" {
+  name               = "requests"
+  description        = "The caller's own time off requests."
+  gateway_identifier = aws_bedrockagentcore_gateway.tools.gateway_id
+
+  credential_provider_configuration {
+    gateway_iam_role {}
+  }
+
+  metadata_configuration {
+    allowed_request_headers = local.identity_headers
+  }
+
+  target_configuration {
+    mcp {
+      lambda {
+        lambda_arn = aws_lambda_function.function["get_my_requests"].arn
+
+        tool_schema {
+          inline_payload {
+            name        = "get_my_requests"
+            description = "List the signed-in employee's own time off requests with their ids, dates, hours and status, newest first. Takes no arguments."
+
+            input_schema {
+              type = "object"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -150,7 +150,13 @@ run "gateway_sets_identity_with_the_interceptor" {
 run "targets_receive_exactly_the_identity_headers" {
   assert {
     condition = alltrue([
-      for t in [aws_bedrockagentcore_gateway_target.search_policy, aws_bedrockagentcore_gateway_target.get_pto_balance] :
+      for t in [
+        aws_bedrockagentcore_gateway_target.search_policy,
+        aws_bedrockagentcore_gateway_target.get_pto_balance,
+        aws_bedrockagentcore_gateway_target.submit_pto_request,
+        aws_bedrockagentcore_gateway_target.cancel_pto_request,
+        aws_bedrockagentcore_gateway_target.get_my_requests,
+      ] :
       t.metadata_configuration[0].allowed_request_headers == toset(["x-tenant-id", "x-employee-id", "x-role"])
     ])
     error_message = "Each tool target must allowlist exactly x-tenant-id, x-employee-id and x-role."
@@ -240,5 +246,65 @@ run "artifacts_bucket_is_private_and_encrypted" {
   assert {
     condition     = aws_s3_bucket_versioning.artifacts.versioning_configuration[0].status == "Enabled"
     error_message = "Versioning gives each zip its own version id for the runtime."
+  }
+}
+
+run "request_tools_take_no_ids" {
+  assert {
+    condition = join(",", sort([
+      for p in aws_bedrockagentcore_gateway_target.submit_pto_request.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload[0].input_schema[0].property : p.name
+    ])) == "end,leave_type,note,start"
+    error_message = "submit_pto_request takes dates, a leave type and a note: no tenant or employee ids."
+  }
+
+  assert {
+    condition = [
+      for p in aws_bedrockagentcore_gateway_target.cancel_pto_request.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload[0].input_schema[0].property : p.name
+    ] == ["request_id"]
+    error_message = "cancel_pto_request takes only a request id."
+  }
+
+  assert {
+    condition     = length(aws_bedrockagentcore_gateway_target.get_my_requests.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload[0].input_schema[0].property) == 0
+    error_message = "get_my_requests takes no arguments."
+  }
+}
+
+run "request_tools_have_only_their_table_actions" {
+  assert {
+    condition = flatten([
+      for s in jsondecode(aws_iam_role_policy.function["get_my_requests"].policy).Statement : s.Action if s.Sid == "UseTable"
+    ]) == ["dynamodb:Query"]
+    error_message = "get_my_requests may only query."
+  }
+
+  assert {
+    condition = join(",", sort(flatten([
+      for s in jsondecode(aws_iam_role_policy.function["submit_pto_request"].policy).Statement : s.Action if s.Sid == "UseTable"
+    ]))) == "dynamodb:ConditionCheckItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
+    error_message = "submit_pto_request reads, and writes in one transaction; it never deletes or scans."
+  }
+
+  assert {
+    condition = join(",", sort(flatten([
+      for s in jsondecode(aws_iam_role_policy.function["cancel_pto_request"].policy).Statement : s.Action if s.Sid == "UseTable"
+    ]))) == "dynamodb:ConditionCheckItem,dynamodb:DeleteItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
+    error_message = "cancel_pto_request also deletes the submit's idempotency record; it never scans."
+  }
+
+  assert {
+    condition = alltrue([
+      for f in ["submit_pto_request", "cancel_pto_request", "get_my_requests"] :
+      alltrue([for s in jsondecode(aws_iam_role_policy.function[f].policy).Statement : s.Resource == var.table_arn if s.Sid == "UseTable"])
+    ])
+    error_message = "Request tools may only use the application table, not its indexes."
+  }
+
+  assert {
+    condition = alltrue([
+      for f in ["submit_pto_request", "cancel_pto_request", "get_my_requests"] :
+      aws_lambda_function.function[f].environment[0].variables["TABLE_NAME"] == var.table_name
+    ])
+    error_message = "Request tools need the table name."
   }
 }

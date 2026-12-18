@@ -59,6 +59,7 @@ class Tenant:
     created_at: str
     policy_index: str
     email_domain: str
+    top_approver_id: str  # approves requests from the person with no manager
     as_of: date
     policy: Policy
 
@@ -124,6 +125,7 @@ def _tenant(raw: dict[str, Any]) -> Tenant:
         created_at=raw["created_at"],
         policy_index=raw["policy_index"],
         email_domain=raw["email_domain"],
+        top_approver_id=raw["top_approver_id"],
         as_of=date.fromisoformat(raw["as_of"]),
         policy=policy,
     )
@@ -209,6 +211,7 @@ def validate(seed: SeedData) -> None:
         _validate_balances(tenant, e)
 
     _validate_reporting(by_id)
+    _validate_top_approver(tenant, by_id)
 
 
 def _validate_balances(tenant: Tenant, e: Employee) -> None:
@@ -267,6 +270,7 @@ def build_items(seed: SeedData) -> list[dict[str, Any]]:
             "plan": tenant.plan,
             "created_at": tenant.created_at,
             "policy_index": tenant.policy_index,
+            "top_approver_id": tenant.top_approver_id,
             "policy": policy_to_dict(tenant.policy),
         }
     ]
@@ -299,3 +303,11 @@ def build_items(seed: SeedData) -> list[dict[str, Any]]:
                 }
             )
     return items
+
+
+def _validate_top_approver(tenant: Tenant, by_id: Mapping[str, Employee]) -> None:
+    approver = by_id.get(tenant.top_approver_id)
+    if approver is None:
+        raise SeedError(f"top_approver_id {tenant.top_approver_id} does not exist")
+    if approver.role != "hr":
+        raise SeedError(f"top_approver_id {tenant.top_approver_id} must have the hr role")

@@ -25,6 +25,55 @@ locals {
       timeout = 10
       env     = { TABLE_NAME = var.table_name }
     }
+    submit_pto_request = {
+      handler = "tools.submit_pto_request.handler.handler"
+      memory  = 256
+      timeout = 10
+      env     = { TABLE_NAME = var.table_name }
+    }
+    cancel_pto_request = {
+      handler = "tools.cancel_pto_request.handler.handler"
+      memory  = 256
+      timeout = 10
+      env     = { TABLE_NAME = var.table_name }
+    }
+    get_my_requests = {
+      handler = "tools.get_my_requests.handler.handler"
+      memory  = 256
+      timeout = 10
+      env     = { TABLE_NAME = var.table_name }
+    }
+  }
+
+  # Table actions for the request tools. A transaction needs no action of its
+  # own: each item in it is checked as Put, Update, Delete or ConditionCheck.
+  # Writes to a table with a customer managed key need GenerateDataKey too.
+  request_tool_actions = {
+    submit_pto_request = [
+      "dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem",
+      "dynamodb:ConditionCheckItem",
+    ]
+    cancel_pto_request = [
+      "dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem",
+    ]
+    get_my_requests = ["dynamodb:Query"]
+  }
+  request_tool_permissions = {
+    for name, actions in local.request_tool_actions : name => [
+      {
+        Sid      = "UseTable"
+        Effect   = "Allow"
+        Action   = actions
+        Resource = var.table_arn
+      },
+      {
+        Sid      = "UseDataKey"
+        Effect   = "Allow"
+        Action   = name == "get_my_requests" ? ["kms:Decrypt"] : ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource = var.kms_key_arn
+      },
+    ]
   }
 
   # What each function may do besides writing its own logs.
@@ -105,7 +154,7 @@ resource "aws_iam_role_policy" "function" {
           Resource = "${aws_cloudwatch_log_group.function[each.key].arn}:*"
         },
       ],
-      local.function_permissions[each.key],
+      merge(local.function_permissions, local.request_tool_permissions)[each.key],
     )
   })
 }

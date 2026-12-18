@@ -58,3 +58,32 @@ def test_prompt_keeps_the_existing_rules(rule: str) -> None:
 )
 def test_prompt_has_no_tenant_specific_content(tenant_specific: str) -> None:
     assert not re.search(tenant_specific, PROMPT)
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        # bookings and cancellations: restate, then wait for a yes
+        "before calling submit_pto_request or cancel_pto_request",
+        "ask the employee to confirm",
+        "only call it after they say yes",
+        # dates are sent in one form
+        "yyyy-mm-dd",
+        # refusals come from the tool, explained with the handbook
+        "explain each reason the tool gave",
+        "never say a request was booked or cancelled unless the tool said so",
+        "get_my_requests",
+    ],
+)
+def test_prompt_has_the_request_rules(rule: str) -> None:
+    assert rule in PROMPT
+
+
+def test_system_prompt_adds_todays_date() -> None:
+    from datetime import date
+
+    from agent.prompt import system_prompt
+
+    prompt = system_prompt(date(2027, 3, 1))
+    assert prompt.startswith(SYSTEM_PROMPT)
+    assert prompt.endswith("Today's date is Monday 2027-03-01 (UTC).\n")

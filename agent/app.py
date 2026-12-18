@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any, Final
 
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
@@ -29,7 +30,7 @@ from strands.tools.mcp import MCPClient
 from strands.tools.mcp.mcp_client import ToolFilters
 from strands.types.content import Messages
 
-from agent.prompt import SYSTEM_PROMPT
+from agent.prompt import system_prompt
 from agent.tools_by_role import is_allowed
 from auth.pre_token import InvalidIdentityError
 from tools.shared.identity import bearer_claims, header, identity_from_claims
@@ -60,7 +61,7 @@ def make_agent(tools: list[Any], messages: Messages) -> Any:
     return Agent(
         model=model,
         tools=tools,
-        system_prompt=SYSTEM_PROMPT,
+        system_prompt=system_prompt(datetime.now(UTC).date()),
         messages=messages,
         callback_handler=None,
     )

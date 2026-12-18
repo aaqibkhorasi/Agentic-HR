@@ -27,7 +27,7 @@ module "agent" {
   name_prefix = local.name_prefix
   issuer_url  = module.auth.issuer_url
   client_id   = module.auth.client_id
-  model_id    = "us.amazon.nova-2-lite-v1:0"
+  model_id    = "us.amazon.nova-pro-v1:0"
 
   table_name         = module.data.table_name
   table_arn          = module.data.table_arn
