@@ -48,7 +48,7 @@ Every component is serverless and defined in Terraform, so an idle demo costs cl
 
 ## Agent tools and permissions
 
-Each tool takes `tenant_id`, `employee_id` and `role` from the verified token context, never from model arguments: tool schemas have no id arguments at all. A tool the role cannot use is not even offered to the agent for that session.
+Each tool takes `tenant_id`, `employee_id` and `role` from the verified token context, never from model arguments: tool schemas have no id arguments at all. The agent also sends its runtime session id as `x-session-id`. It is a correlation id for audit records, never used for access. The interceptor and the tools both check its format (letters, digits, `.`, `_`, `:`, `-`, up to 128 characters), so an invalid value never reaches a record. A tool the role cannot use is not even offered to the agent for that session.
 
 | Tool | Who can use it | What it does | Side effects |
 | --- | --- | --- | --- |
@@ -62,11 +62,14 @@ Each tool takes `tenant_id`, `employee_id` and `role` from the verified token co
 | `decide_request(request_id, decision, reason)` | Manager or HR approver (only the named approver, never their own request) | Approves or rejects; a rejection frees the dates to book again; resumes workflow | Writes status and balance, sends task token |
 | `escalate_to_hr(topic)` | Everyone | Opens an HR ticket for things the agent should not answer | Writes ticket |
 
+**Rules every tool follows**
+
+- Writes one audit record per call: who, role, tool, inputs, result, timestamp, agent session id. Read tools audit too, with summaries only (counts, ids, text lengths), never what the user typed or the data returned. A replayed idempotent call is audited as its own call. If the audit write fails, the call fails.
+
 **Rules every write tool follows**
 
 - Uses an idempotency key derived from the request (tenant, employee, leave type and dates; for a cancel, the employee and request id), never one the model invents, so a retried call never creates a second request.
 - Checks ownership in code (for example, a manager can only decide requests from their direct reports, never their own).
-- Writes one audit record: who, tool, inputs, result, timestamp, agent session id.
 
 ## PTO request flow
 
@@ -112,7 +115,7 @@ One DynamoDB table, `hr-agent`, with every partition key starting with `TENANT#<
 | Policy document | `TENANT#acme` | `DOC#handbook` | doc\_id, doc\_version, chunk\_count, embedding\_model, ingested\_at |
 | PTO balance | `TENANT#acme#EMP#123` | `BAL#VACATION`, `BAL#SICK`, `BAL#PERSONAL` | leave\_type, hours\_available, hours\_pending, accrual\_rate (hours x 100 per year), version |
 | PTO request | `TENANT#acme#EMP#123` | `REQ#2027-01-10#r_8f2` | start, end, type, hours, status, approver\_id, task\_token (set while the approval workflow waits, never returned by a tool), execution\_id (the workflow run that owns the request), escalated\_at (set when the workflow escalates), idempotency\_key, GSI1PK, GSI1SK |
-| Audit event | `TENANT#acme#AUDIT#2026-12-14` | `TS#<iso>#<event_id>` | actor\_id, tool, inputs, result, session\_id |
+| Audit event | `TENANT#acme#AUDIT#2026-12-14` | `TS#<iso>#<event_id>` | actor\_id, role, tool, inputs, result, session\_id (only when valid), replay (true when an idempotent call was replayed), created\_at |
 | Usage | `TENANT#acme#USAGE#2026-12` | `DAY#14` | input\_tokens, output\_tokens, requests, est\_cost\_usd |
 | Idempotency record | `TENANT#acme#IDEM#<idempotency_key>` | `IDEM` | request\_id, result, expires\_at (TTL, 7 days) |
 
@@ -273,7 +276,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 - [x] Step Functions approval with task token, SNS or Slack notice, 48-hour escalation
 - [x] Manager tools
 - [ ] Manager inbox page
-- [ ] Audit log on every tool call
+- [x] Audit log on every tool call
 
 **Week 3: Multi-tenant and safety**
 
