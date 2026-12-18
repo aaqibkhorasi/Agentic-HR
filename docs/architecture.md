@@ -111,7 +111,7 @@ One DynamoDB table, `hr-agent`, with every partition key starting with `TENANT#<
 | Employee | `TENANT#acme` | `EMP#123` | name, email, role, manager\_id, start\_date, department, title |
 | Policy document | `TENANT#acme` | `DOC#handbook` | doc\_id, doc\_version, chunk\_count, embedding\_model, ingested\_at |
 | PTO balance | `TENANT#acme#EMP#123` | `BAL#VACATION`, `BAL#SICK`, `BAL#PERSONAL` | leave\_type, hours\_available, hours\_pending, accrual\_rate (hours x 100 per year), version |
-| PTO request | `TENANT#acme#EMP#123` | `REQ#2027-01-10#r_8f2` | start, end, type, hours, status, approver\_id, task\_token (set while the approval workflow waits, never returned by a tool), escalated\_at (set when the workflow escalates), idempotency\_key, GSI1PK, GSI1SK |
+| PTO request | `TENANT#acme#EMP#123` | `REQ#2027-01-10#r_8f2` | start, end, type, hours, status, approver\_id, task\_token (set while the approval workflow waits, never returned by a tool), execution\_id (the workflow run that owns the request), escalated\_at (set when the workflow escalates), idempotency\_key, GSI1PK, GSI1SK |
 | Audit event | `TENANT#acme#AUDIT#2026-12-14` | `TS#<iso>#<event_id>` | actor\_id, tool, inputs, result, session\_id |
 | Usage | `TENANT#acme#USAGE#2026-12` | `DAY#14` | input\_tokens, output\_tokens, requests, est\_cost\_usd |
 | Idempotency record | `TENANT#acme#IDEM#<idempotency_key>` | `IDEM` | request\_id, result, expires\_at (TTL, 7 days) |
@@ -131,7 +131,7 @@ The tenant's `policy` facts (vacation tiers, carryover cap, probation, notice, b
 - The `version` attribute gives optimistic locking on balance updates.
 - Every write tool puts an idempotency record with `attribute_not_exists(PK)` in the same `TransactWriteItems` call as its write. A retry with the same key fails that condition and returns the stored result, so a request is never created twice. Records expire through DynamoDB TTL on `expires_at`. Cancelling a request deletes its submit record in the same transaction, so the same dates can be booked again.
 - Tenant guard patterns allow `TENANT#<id>` exactly and `TENANT#<id>#*`, never `TENANT#<id>*`, which would also match another tenant whose id starts with the same letters. `tenant_id` can never contain `#`.
-- The approval workflow never writes balances or status. It only stores `task_token` and `escalated_at` on the request and sends notices. The submit, cancel and (later) manager tools own every status change.
+- The approval workflow never writes balances or status. It only stores `task_token`, `execution_id` and `escalated_at` on the request and sends notices. The submit, cancel and (later) manager tools own every status change.
 - The workflow starts from the table stream: an EventBridge Pipe passes only INSERT events for new `REQ#` items with status `PENDING` to the state machine. Pipes hands the state machine a one-element array, which the first state unwraps. The hold step records the execution id on the request, so a repeated start finds another execution already holds it and closes itself. The submit tool does not start the workflow, so a request cannot be left without one.
 - Cancel resumes the workflow after its transaction commits: a separate update removes `task_token`, and if one was there it calls `SendTaskSuccess` once. If that call fails, the workflow keeps waiting until the 48 hour timeout. The escalated hold step then sees the request is no longer `PENDING` and closes the task, so no execution is left waiting forever.
 - Hours are stored as integers (hours x 100), never floats.
