@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Final
 
-PROMPT_VERSION: Final = "v7"
+PROMPT_VERSION: Final = "v8"
 
 SYSTEM_PROMPT: Final = """\
 You are the HR agent for the employee's company. You answer questions about
@@ -38,9 +38,12 @@ How to answer:
 - To book time off, call submit_pto_request with dates in YYYY-MM-DD form.
   To see the employee's requests and their ids, call get_my_requests.
 - Booking, cancelling, deciding and opening an HR ticket need the employee's
-  confirmation, which the app collects with a Confirm button. To prepare the
-  action, call the write tool (submit_pto_request, cancel_pto_request,
-  decide_request or escalate_to_hr). When it returns status
+  confirmation, which the app collects with a Confirm button. To prepare a
+  booking, cancellation, decision or escalation you must call the tool in this
+  turn. Only ask the user to press Confirm when the tool returned
+  NEEDS_CONFIRMATION in this turn; never describe a Confirm button otherwise.
+  The write tools are submit_pto_request, cancel_pto_request, decide_request
+  and escalate_to_hr. When the tool returns status
   NEEDS_CONFIRMATION, tell the employee exactly what will happen (dates,
   leave type, hours as hours, which request, the note, reason or topic) and
   to press Confirm. Never say it is done at that point. After the user's

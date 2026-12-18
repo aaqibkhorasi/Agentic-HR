@@ -734,3 +734,48 @@ def test_only_write_tools_can_propose_an_action(name: str) -> None:
 def test_prefixed_write_tool_names_are_accepted_and_normalized(tool: str) -> None:
     pending = module.pending_action(_proposal_turn([(f"target___{tool}", "f" * 32, {})]))
     assert pending is not None and pending["tool"] == tool
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["Please press Confirm to book it.", "Click the confirm button.", "You can TAP CONFIRM now."],
+)
+def test_a_confirm_prompt_without_a_proposal_is_logged_and_noted(
+    monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(module, "log_event", lambda event, **f: events.append((event, f)))
+
+    class Claiming(FakeAgent):
+        def __call__(self, prompt: str) -> str:
+            super().__call__(prompt)
+            return answer
+
+    rec = Recorder()
+    rec.agent = lambda tools, messages: Claiming(tools, messages)  # type: ignore[method-assign]
+    result = ask(rec, "book Monday")
+    assert (
+        result["answer"] == f"{answer} Nothing is ready to confirm yet. Ask me again to prepare it."
+    )
+    assert "pending_action" not in result
+    logged = [f for event, f in events if event == "confirm_without_action"]
+    assert len(logged) == 1
+    assert set(logged[0]) == {"tenant_id", "role", "session_id"}
+
+
+def test_a_confirm_prompt_with_a_proposal_is_not_logged_or_changed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    monkeypatch.setattr(module, "log_event", lambda event, **f: events.append(event))
+
+    class Proposing(FakeAgent):
+        def __call__(self, prompt: str) -> str:
+            super().__call__(prompt)
+            self.messages = _proposal_turn([("pto___submit_pto_request", "c" * 32, {"hours": 800})])
+            return "Press Confirm to book it."
+
+    rec = Recorder()
+    rec.agent = lambda tools, messages: Proposing(tools, messages)  # type: ignore[method-assign]
+    assert ask(rec, "book Monday")["answer"] == "Press Confirm to book it."
+    assert "confirm_without_action" not in events

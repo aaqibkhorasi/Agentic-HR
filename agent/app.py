@@ -59,6 +59,8 @@ THINKING_TAG: Final = re.compile(r"</?thinking\s*>", re.IGNORECASE)
 QUOTED_SECTION: Final = re.compile(r'\\?"section\\?"\s*:\s*\\?"(\d+\.\d+)\\?"')
 SEARCH_TOOL: Final = "search_policy"
 NEEDS_CONFIRMATION: Final = "NEEDS_CONFIRMATION"
+CONFIRM_MENTION: Final = re.compile(r"\b(press|click|tap)\w*\s+(the\s+)?confirm", re.IGNORECASE)
+NO_ACTION_NOTE: Final = "Nothing is ready to confirm yet. Ask me again to prepare it."
 WRITE_TOOLS: Final = frozenset(
     {"submit_pto_request", "cancel_pto_request", "decide_request", "escalate_to_hr"}
 )
@@ -380,6 +382,16 @@ def answer(
     pending = pending_action(list(agent.messages))
     if pending:
         response["pending_action"] = pending
+    elif CONFIRM_MENTION.search(text):
+        # The answer tells the user to press Confirm but no write tool proposed anything, so
+        # there is no button. Logged without any user or answer text.
+        log_event(
+            "confirm_without_action",
+            tenant_id=identity.tenant_id,
+            role=identity.role,
+            session_id=session_id,
+        )
+        response["answer"] = f"{text} {NO_ACTION_NOTE}"
     return response
 
 

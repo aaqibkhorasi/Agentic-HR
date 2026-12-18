@@ -104,6 +104,11 @@ run "metric_filters_use_the_log_event_names" {
   }
 
   assert {
+    condition     = aws_cloudwatch_log_metric_filter.confirm_without_action.pattern == "{ $.event = \"confirm_without_action\" }" && one(aws_cloudwatch_log_metric_filter.confirm_without_action.metric_transformation).name == "ConfirmWithoutAction"
+    error_message = "confirm_without_action must be counted as ConfirmWithoutAction"
+  }
+
+  assert {
     condition     = aws_cloudwatch_log_metric_filter.tool_errors["get_pto_balance"].pattern == "\"tool_error\"" && aws_cloudwatch_log_metric_filter.tool_calls["get_pto_balance"].pattern == "\"tool_call\""
     error_message = "tool filters must match tool_call and tool_error"
   }

@@ -64,8 +64,8 @@ def test_prompt_has_no_tenant_specific_content(tenant_specific: str) -> None:
     "rule",
     [
         # write tools prepare the action; the Confirm button, not a chat "yes", authorizes it
-        "to prepare the action, call the write tool",
-        "when it returns status needs_confirmation",
+        "you must call the tool in this turn",
+        "when the tool returns status needs_confirmation",
         "tell the employee exactly what will happen",
         "hours as hours",
         "to press confirm",
@@ -125,8 +125,14 @@ def test_system_prompt_adds_todays_date() -> None:
     assert prompt.endswith("Today's date is Monday 2027-03-01 (UTC).\n")
 
 
-def test_prompt_version_is_v7() -> None:
-    assert PROMPT_VERSION == "v7"
+def test_prompt_version_is_v8() -> None:
+    assert PROMPT_VERSION == "v8"
+
+
+def test_prompt_requires_the_tool_call_before_asking_for_a_confirmation() -> None:
+    flat = " ".join(SYSTEM_PROMPT.split())
+    assert "you must call the tool in this turn" in flat
+    assert "never describe a Confirm button otherwise" in flat
 
 
 @pytest.mark.parametrize(

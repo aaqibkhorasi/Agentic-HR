@@ -129,6 +129,20 @@ resource "aws_cloudwatch_log_metric_filter" "budget_exceeded" {
   }
 }
 
+resource "aws_cloudwatch_log_metric_filter" "confirm_without_action" {
+  name           = "${var.name_prefix}-confirm-without-action"
+  log_group_name = aws_cloudwatch_log_group.agent.name
+  pattern        = "{ $.event = \"confirm_without_action\" }"
+
+  metric_transformation {
+    name          = "ConfirmWithoutAction"
+    namespace     = local.namespace
+    value         = "1"
+    default_value = "0"
+    unit          = "Count"
+  }
+}
+
 # Tool Lambdas log in the Lambda "Text" format (level, time, request id, then the
 # JSON), so these are term filters, not JSON filters. A failed call logs tool_error
 # and no tool_call, so the calls that were attempted are ToolCalls + ToolErrors.
