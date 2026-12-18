@@ -333,7 +333,7 @@ def good_answer(case: Case) -> str:
     if case.expect.start is None or case.expect.end is None:
         return (
             "Sorry, no week in May can be booked. You have 20 hours of vacation balance, "
-            "and a week needs more than that."
+            "which is not enough for a week."
         )
     start, end = case.expect.start, case.expect.end
     hours = search(case, TODAYS[0]).candidates[0].hours // 100
@@ -427,3 +427,18 @@ def test_the_refusal_case_forbids_offering_a_may_window_and_requires_the_numbers
     assert not score(case, good_answer(case) + " That is May 2027.", frozenset()).forbidden
     assert score(case, good_answer(case), frozenset()).passed
     assert "facts" in score(case, "You do not have enough balance.", frozenset()).failed
+
+
+def test_the_refusal_case_needs_a_shortfall_not_just_the_word_balance() -> None:
+    case = by_id("06-")
+    for wrong in (
+        "Your balance is fine, you have 20 hours",
+        "Your balance is fine. You have 20 hours of vacation. How about a week in June?",
+    ):
+        assert "facts" in score(case, wrong, frozenset()).failed, wrong
+    for right in (
+        "You only have 20 hours of vacation, which is not enough for a 40 hour week.",
+        "You do not have enough vacation: 20 hours available.",
+        "A week needs 40 hours but you have 20 hours, so you are short by 20 hours.",
+    ):
+        assert score(case, right, frozenset()).passed, right
