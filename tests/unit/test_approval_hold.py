@@ -368,3 +368,25 @@ def test_escalation_without_a_top_approver_raises_and_writes_no_token(
 
     assert "task_token" not in stored(table, item)
     assert messages(sqs, url) == []
+
+
+@pytest.mark.parametrize("decided", ["APPROVED", "REJECTED"])
+def test_a_request_decided_before_the_hold_closes_with_that_outcome(
+    table: Any, sns_topic: Any, decided: str
+) -> None:
+    sns, sqs, _, url = sns_topic
+    item = pending(table)
+    table.update_item(
+        Key={"PK": item["PK"], "SK": item["SK"]},
+        UpdateExpression="SET #s = :d",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":d": decided},
+    )
+    sfn = FakeSfn()
+
+    result = hold.hold(table, sns, sfn, event(item), NOW)
+
+    assert result["held"] is False
+    assert sfn.calls == [{"token": "tok-1", "output": {"outcome": decided, "status": decided}}]
+    assert messages(sqs, url) == []
+    assert "task_token" not in stored(table, item)

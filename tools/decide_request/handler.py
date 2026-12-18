@@ -35,6 +35,7 @@ from tools.shared.requests import (
     REJECTED,
     failed_conditions,
     idempotency_item,
+    idempotency_key_item,
     new_event_id,
     pending_for_approver,
     stored_result,
@@ -74,7 +75,9 @@ def decide(
     decision = args.get("decision")
     if not isinstance(decision, str) or decision not in _OUTCOMES:
         return _invalid("decision must be APPROVE or REJECT")
-    reason = args.get("reason") or ""
+    reason = args.get("reason")
+    if reason is None:
+        reason = ""
     if not isinstance(reason, str):
         return _invalid("reason must be text")
     if len(reason) > MAX_REASON:
@@ -118,7 +121,7 @@ def decide(
         "start": item["start"],
         "end": item["end"],
         "hours": hours(held),
-        "message": f"{verb}. {name} has been told.",
+        "message": f"{verb}. {name} will be told.",
     }
     stamp = now.isoformat(timespec="milliseconds")
     set_parts = ["#s = :outcome", "decided_at = :now", "decided_by = :me"]
@@ -135,6 +138,18 @@ def decide(
     if outcome == REJECTED:
         balance_update += ", hours_available = hours_available + :h"
     table_name = table.name
+    release: list[dict[str, Any]] = []
+    if outcome == REJECTED and item.get("idempotency_key"):
+        # Free the dates: the employee's submit reply must not be replayed.
+        release.append(
+            {
+                "Delete": {
+                    "TableName": table_name,
+                    "Key": idempotency_key_item(identity, str(item["idempotency_key"])),
+                }
+            }
+        )
+    idem_index = 2 + len(release)
     try:
         table.meta.client.transact_write_items(
             TransactItems=[
@@ -157,6 +172,7 @@ def decide(
                         "ExpressionAttributeValues": {":h": held, ":one": 1},
                     }
                 },
+                *release,
                 {
                     "Put": {
                         "TableName": table_name,
@@ -174,7 +190,7 @@ def decide(
         )
     except ClientError as exc:
         failed = failed_conditions(exc)
-        if len(failed) > 2 and failed[2]:
+        if len(failed) > idem_index and failed[idem_index]:
             return stored_result(table, identity, key) or result
         if failed and failed[0]:
             # Cancelled or decided after we read it.

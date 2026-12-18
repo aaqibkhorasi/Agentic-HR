@@ -85,7 +85,7 @@ def test_approve_keeps_available_and_clears_pending(table: Any) -> None:
         "start": "2027-04-05",
         "end": "2027-04-09",
         "hours": "40.00",
-        "message": "Approved. Liam Chen has been told.",
+        "message": "Approved. Liam Chen will be told.",
     }
     assert balance(table, LIAM) == (20000, 0)
     [item] = requests_of(table, LIAM)
@@ -344,3 +344,56 @@ def test_queue_entry_is_gone_after_a_decision(table: Any) -> None:
         IndexName="GSI1", KeyConditionExpression=Key("GSI1PK").eq("TENANT#acme#APPROVER#e004")
     )["Items"]
     assert [i for i in queue if i["request_id"] == request_id] == []
+
+
+def test_a_rejected_request_frees_its_dates_for_a_new_submit(table: Any) -> None:
+    request_id = book(table)
+    decide(SOFIA, args(request_id, "REJECT"), table, NOW)
+    assert balance(table, LIAM) == (24000, 0)
+
+    again = submit(LIAM, WEEK, table, NOW)
+
+    assert again["status"] == "PENDING"
+    assert again["request_id"] != request_id
+    assert balance(table, LIAM) == (20000, 4000)
+
+
+def test_an_approved_request_keeps_its_submit_record(table: Any) -> None:
+    request_id = book(table)
+    decide(SOFIA, args(request_id), table, NOW)
+    assert submit(LIAM, WEEK, table, NOW)["request_id"] == request_id
+
+
+def test_a_lost_idempotency_race_on_reject_returns_the_stored_result(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request_id = book(table)
+    real = module.pending_for_approver
+
+    def read_then_decide(*a: Any) -> Any:
+        items = real(*a)
+        table.put_item(
+            Item={
+                "PK": f"TENANT#acme#IDEM#decide-e004-{request_id}",
+                "SK": "IDEM",
+                "result": {"status": "REJECTED", "request_id": request_id},
+            }
+        )
+        return items
+
+    monkeypatch.setattr(module, "pending_for_approver", read_then_decide)
+    result = decide(SOFIA, args(request_id, "REJECT"), table, NOW)
+    assert result == {"status": "REJECTED", "request_id": request_id}
+    assert balance(table, LIAM) == (20000, 4000)
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_an_empty_reason_is_no_reason(table: Any, value: Any) -> None:
+    request_id = book(table)
+    assert decide(SOFIA, args(request_id, reason=value), table, NOW)["status"] == "APPROVED"
+
+
+@pytest.mark.parametrize("value", [0, False, [], {}])
+def test_a_falsy_non_text_reason_is_invalid(table: Any, value: Any) -> None:
+    request_id = book(table)
+    assert decide(SOFIA, args(request_id, reason=value), table, NOW)["status"] == "INVALID_INPUT"

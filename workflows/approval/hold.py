@@ -6,7 +6,8 @@ workflow, and tells the approver. The workflow then waits until someone calls
 SendTaskSuccess with that token.
 
 A request that is missing or no longer PENDING cannot be waited on: the task is
-closed at once. Keys come only from the event's pk and sk; nothing is built
+closed at once (a request already approved or rejected closes with that outcome,
+so the employee is still told). Keys come only from the event's pk and sk; nothing is built
 from other input.
 """
 
@@ -24,7 +25,7 @@ from auth.pre_token import Identity
 from tools.shared.audit import audit_item
 from tools.shared.hours import hours
 from tools.shared.logs import log_event
-from tools.shared.requests import PENDING, new_event_id
+from tools.shared.requests import APPROVED, PENDING, REJECTED, new_event_id
 
 MANAGER: Final = "MANAGER"
 ESCALATED: Final = "ESCALATED"
@@ -146,8 +147,11 @@ def _close(
     status: str | None = None,
 ) -> dict[str, Any]:
     status = status or (item["status"] if item else "MISSING")
+    # A decision made before this step stored its token had no one to resume, so
+    # route it to the decision notice instead of closing silently.
+    outcome = status if status in (APPROVED, REJECTED) else "CLOSED"
     sfn.send_task_success(
-        taskToken=token, output=json.dumps({"outcome": "CLOSED", "status": status})
+        taskToken=token, output=json.dumps({"outcome": outcome, "status": status})
     )
     log_event("approval_hold", tenant_id=tenant_id, stage=stage, held=False, status=status)
     return {"held": False, "stage": stage, "request_id": item["request_id"] if item else None}
