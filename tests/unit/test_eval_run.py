@@ -655,3 +655,31 @@ def test_a_cleanup_error_is_reported_and_does_not_hide_the_result() -> None:
     assert run.passed
     assert run.cleanup_errors and "table down" in run.cleanup_errors[0]
     assert "fixture cleanup failed" in report_line(run)
+
+
+def test_the_asker_in_watch_is_snapshotted_once_and_gets_one_fixture() -> None:
+    case = refusal_case(watch=(SOFIA,), pending=(SOFIA,))
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    agent = FakeAgent({case.question: {"answer": "I can open a ticket."}})
+    state: dict[str, str] = {}
+    puts: list[str] = []
+
+    def put(email: str) -> str:
+        puts.append(email)
+        state["REQ#f"] = "PENDING"
+        return "REQ#f"
+
+    def ask(token: str, session_id: str, question: str) -> dict[str, Any]:
+        state["REQ#f"] = "APPROVED"
+        return agent.ask(token, session_id, question)
+
+    (run,) = run_suite(
+        suite,
+        sign_in=agent.sign_in,
+        ask=ask,
+        snapshot=lambda email: dict(state),
+        fixtures=Fixtures(put, lambda email, sk: state.pop(sk)),
+    )
+
+    assert puts == [SOFIA]
+    assert run.writes == ["REQ#f: PENDING -> APPROVED"]

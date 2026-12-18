@@ -101,6 +101,8 @@ def _snapshot_all(snapshot: SnapshotFn, case: Case) -> dict[str, str]:
     """The asker's requests, plus every watched user's with the user's email in front."""
     found = dict(snapshot(case.user))
     for email in case.watch:
+        if email == case.user:
+            continue  # the asker is already in
         found.update({f"{email} {sk}": status for sk, status in snapshot(email).items()})
     return found
 
