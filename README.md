@@ -4,7 +4,7 @@ A multi-tenant HR agent on AWS that answers policy questions with citations and 
 
 Permissions, rules and approvals are enforced in code and IAM, not in the prompt.
 
-![Architecture](docs/diagrams/architecture.png)
+![Architecture](docs/diagrams/architecture.drawio.png)
 
 ## Status
 

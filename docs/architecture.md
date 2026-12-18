@@ -20,7 +20,7 @@ A multi-tenant HR agent on AWS that answers policy questions with citations and 
 
 ## Architecture
 
-![Architecture](diagrams/architecture.png)
+![Architecture](diagrams/architecture.drawio.png)
 
 Identity flows from Cognito through API Gateway into every tool call. Submitting PTO starts the Step Functions approval, which notifies the manager; the manager's decision comes back through the same tools and resumes the workflow.
 

@@ -1,0 +1,82 @@
+flowchart TB
+    subgraph client["Client + API"]
+        direction TB
+        web["Web app<br/>CloudFront + private S3 site"]
+        api["API Gateway HTTP API<br/>JWT authorizer, throttling"]
+        inbox["Inbox Lambda<br/>list and decide requests"]
+    end
+
+    subgraph identity["Identity"]
+        direction TB
+        cog["Cognito user pool<br/>hosted sign-in, code + PKCE"]
+        pre["Pre-token Lambda<br/>adds tenant, employee, role claims"]
+    end
+
+    subgraph agent["Agent"]
+        direction TB
+        rt["AgentCore Runtime<br/>Strands agent, JWT check"]
+        bed["Bedrock<br/>Nova Pro + Guardrails"]
+    end
+
+    subgraph tools["Tools"]
+        direction TB
+        gw["AgentCore Gateway<br/>JWT check, request interceptor"]
+        icp["Interceptor Lambda<br/>sets x-tenant-id, x-employee-id, x-role"]
+        tl["9 tool Lambdas<br/>balance, requests, calendar, policy,<br/>submit, cancel, approvals, decide, escalate"]
+        droles["Per-tenant data roles<br/>session policy: dynamodb:LeadingKeys"]
+    end
+
+    subgraph workflows["Workflows"]
+        direction TB
+        onb["Onboarding state machine<br/>six steps (make onboard)"]
+        bundle[("S3 bundle bucket<br/>KMS")]
+        pipe["EventBridge Pipe<br/>from the table stream"]
+        appr["Approval state machine<br/>48 h escalation"]
+        hold["Hold-for-decision Lambda<br/>task token"]
+        notices["SNS notices topic<br/>approver, employee, HR"]
+    end
+
+    subgraph data["Data"]
+        direction TB
+        ddb[("DynamoDB single table<br/>TENANT# keys, KMS")]
+        s3v[("S3 Vectors<br/>handbook index")]
+    end
+
+    subgraph obs["Observability"]
+        direction TB
+        cw["CloudWatch<br/>logs, metric filters, dashboard"]
+        alarms["Alarms"]
+        sns["SNS alarms topic"]
+    end
+
+    web -->|"sign in"| cog
+    cog --> pre
+    web -->|"chat, inbox"| api
+    api -->|"POST /chat"| rt
+    api -->|"inbox routes"| inbox
+    rt -->|"model + guardrail"| bed
+    rt -->|"tool call + token"| gw
+    gw --> icp
+    gw --> tl
+    tl --> droles
+    droles --> ddb
+    tl -->|"search_policy"| s3v
+    rt -->|"usage, budget"| ddb
+    inbox --> ddb
+    inbox -->|"resume with decision"| appr
+
+    ddb -->|"stream: new PENDING"| pipe
+    pipe --> appr
+    appr --> hold
+    hold -->|"notices"| notices
+    hold -->|"task token"| ddb
+
+    bundle --> onb
+    onb -->|"users"| cog
+    onb -->|"records, index, budget"| data
+
+    agent -.-> cw
+    tools -.-> cw
+    workflows -.-> cw
+    cw -->|"metric filters"| alarms
+    alarms --> sns
