@@ -24,6 +24,9 @@ def test_handlers_and_their_imports_are_packaged() -> None:
         "submit_pto_request",
         "cancel_pto_request",
         "get_my_requests",
+        "list_pending_approvals",
+        "decide_request",
+        "get_team_calendar",
     ):
         assert f"tools/{handler}/handler.py" in TOOLS_SOURCES
     for shared in ("auth/pre_token.py", "tools/shared/identity.py", "tools/shared/logs.py"):
@@ -34,7 +37,12 @@ def test_handlers_and_their_imports_are_packaged() -> None:
     for module in ("workflows/__init__.py", "workflows/approval/__init__.py"):
         assert module in TOOLS_SOURCES
     assert "workflows/approval/hold.py" in TOOLS_SOURCES
-    for shared in ("tools/shared/requests.py", "tools/shared/audit.py", "tools/shared/hours.py"):
+    for shared in (
+        "tools/shared/requests.py",
+        "tools/shared/audit.py",
+        "tools/shared/hours.py",
+        "tools/shared/workflow.py",
+    ):
         assert shared in TOOLS_SOURCES
 
 

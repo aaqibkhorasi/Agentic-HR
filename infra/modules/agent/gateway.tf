@@ -290,3 +290,140 @@ resource "aws_bedrockagentcore_gateway_target" "get_my_requests" {
     }
   }
 }
+
+# Manager tools. Only managers and HR are offered them (agent/tools_by_role.py),
+# and each tool checks the request's approver itself. Like the request tools,
+# their schemas carry no tenant or employee ids.
+
+resource "aws_bedrockagentcore_gateway_target" "list_pending_approvals" {
+  name               = "approvals"
+  description        = "Requests waiting for the caller's approval."
+  gateway_identifier = aws_bedrockagentcore_gateway.tools.gateway_id
+
+  credential_provider_configuration {
+    gateway_iam_role {}
+  }
+
+  metadata_configuration {
+    allowed_request_headers = local.identity_headers
+  }
+
+  target_configuration {
+    mcp {
+      lambda {
+        lambda_arn = aws_lambda_function.function["list_pending_approvals"].arn
+
+        tool_schema {
+          inline_payload {
+            name        = "list_pending_approvals"
+            description = "List the time off requests waiting for the signed-in manager's approval, oldest first, with their ids, employee names, dates, hours and notes. Takes no arguments."
+
+            input_schema {
+              type = "object"
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+resource "aws_bedrockagentcore_gateway_target" "decide_request" {
+  name               = "decide"
+  description        = "Approve or reject a request waiting on the caller."
+  gateway_identifier = aws_bedrockagentcore_gateway.tools.gateway_id
+
+  credential_provider_configuration {
+    gateway_iam_role {}
+  }
+
+  metadata_configuration {
+    allowed_request_headers = local.identity_headers
+  }
+
+  target_configuration {
+    mcp {
+      lambda {
+        lambda_arn = aws_lambda_function.function["decide_request"].arn
+
+        tool_schema {
+          inline_payload {
+            name        = "decide_request"
+            description = "Approve or reject one time off request that is waiting for the signed-in manager. Only call it after the manager has confirmed which request and the decision."
+
+            input_schema {
+              type = "object"
+
+              property {
+                name        = "request_id"
+                type        = "string"
+                description = "The request id from list_pending_approvals, for example r_0123456789ab."
+                required    = true
+              }
+
+              property {
+                name        = "decision"
+                type        = "string"
+                description = "APPROVE or REJECT."
+                required    = true
+              }
+
+              property {
+                name        = "reason"
+                type        = "string"
+                description = "Optional reason, up to 500 characters."
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+resource "aws_bedrockagentcore_gateway_target" "get_team_calendar" {
+  name               = "calendar"
+  description        = "Approved time off of the caller's direct reports."
+  gateway_identifier = aws_bedrockagentcore_gateway.tools.gateway_id
+
+  credential_provider_configuration {
+    gateway_iam_role {}
+  }
+
+  metadata_configuration {
+    allowed_request_headers = local.identity_headers
+  }
+
+  target_configuration {
+    mcp {
+      lambda {
+        lambda_arn = aws_lambda_function.function["get_team_calendar"].arn
+
+        tool_schema {
+          inline_payload {
+            name        = "get_team_calendar"
+            description = "Show the approved time off of the signed-in manager's direct reports that overlaps a date range of up to 92 days, sorted by start date."
+
+            input_schema {
+              type = "object"
+
+              property {
+                name        = "start"
+                type        = "string"
+                description = "First day of the range, YYYY-MM-DD."
+                required    = true
+              }
+
+              property {
+                name        = "end"
+                type        = "string"
+                description = "Last day of the range, YYYY-MM-DD."
+                required    = true
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

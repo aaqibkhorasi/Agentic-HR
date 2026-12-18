@@ -43,6 +43,24 @@ locals {
       timeout = 10
       env     = { TABLE_NAME = var.table_name }
     }
+    list_pending_approvals = {
+      handler = "tools.list_pending_approvals.handler.handler"
+      memory  = 256
+      timeout = 10
+      env     = { TABLE_NAME = var.table_name }
+    }
+    decide_request = {
+      handler = "tools.decide_request.handler.handler"
+      memory  = 256
+      timeout = 15
+      env     = { TABLE_NAME = var.table_name }
+    }
+    get_team_calendar = {
+      handler = "tools.get_team_calendar.handler.handler"
+      memory  = 256
+      timeout = 10
+      env     = { TABLE_NAME = var.table_name }
+    }
   }
 
   # Table actions for the request tools. A transaction needs no action of its
@@ -58,23 +76,32 @@ locals {
       "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem",
     ]
     get_my_requests = ["dynamodb:Query"]
+    # Manager tools. The queue is read through GSI1; names come from GetItem.
+    list_pending_approvals = ["dynamodb:GetItem", "dynamodb:Query"]
+    get_team_calendar      = ["dynamodb:Query"]
+    decide_request = [
+      "dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem",
+    ]
   }
+  # Tools that query the pending queue need the GSI1 index ARN as well.
+  tools_using_approver_index = ["list_pending_approvals", "decide_request"]
   request_tool_permissions = {
     for name, actions in local.request_tool_actions : name => concat([
       {
         Sid      = "UseTable"
         Effect   = "Allow"
         Action   = actions
-        Resource = var.table_arn
+        Resource = concat([var.table_arn], contains(local.tools_using_approver_index, name) ? ["${var.table_arn}/index/GSI1"] : [])
       },
       {
         Sid      = "UseDataKey"
         Effect   = "Allow"
-        Action   = name == "get_my_requests" ? ["kms:Decrypt"] : ["kms:Decrypt", "kms:GenerateDataKey"]
+        Action   = contains(["get_my_requests", "list_pending_approvals", "get_team_calendar"], name) ? ["kms:Decrypt"] : ["kms:Decrypt", "kms:GenerateDataKey"]
         Resource = var.kms_key_arn
       },
       ],
-      # A cancel resumes the approval workflow waiting on the request.
+      # A cancel or a decision resumes the approval workflow waiting on the request.
       # states:SendTaskSuccess has no resource types in the AWS Service
       # Authorization Reference (the task token authorises the call), so "*"
       # is the only value IAM accepts. state_machine_arn only switches it on.
@@ -84,7 +111,7 @@ locals {
           Effect   = "Allow"
           Action   = "states:SendTaskSuccess"
           Resource = "*"
-        } if name == "cancel_pto_request" && var.state_machine_arn != ""
+        } if contains(["cancel_pto_request", "decide_request"], name) && var.state_machine_arn != ""
     ])
   }
 

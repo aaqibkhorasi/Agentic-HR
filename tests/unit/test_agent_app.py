@@ -89,7 +89,8 @@ def test_token_goes_to_the_transport_and_the_prompt_is_untouched() -> None:
     assert rec.agents[0].prompts == ["What is my vacation balance?"]
     for text in ("acme", "e004", "manager", TOKEN):
         assert text not in rec.agents[0].prompts[0]
-        assert text not in SYSTEM_PROMPT
+        # The prompt names the manager role in its rules, but never the caller's own values.
+        assert text == "manager" or text not in SYSTEM_PROMPT
 
 
 def test_history_is_kept_per_user_and_session() -> None:
@@ -177,6 +178,15 @@ def test_tools_by_role() -> None:
         assert is_allowed("pto___get_pto_balance", role)
     assert not is_allowed("pto___get_pto_balance", "admin")
     assert not is_allowed("x___delete_everything", "hr")
+
+
+def test_manager_tools_are_offered_to_managers_and_hr_only() -> None:
+    for tool in ("approvals___list_pending_approvals", "decide___decide_request"):
+        assert is_allowed(tool, "manager") and is_allowed(tool, "hr")
+        assert not is_allowed(tool, "employee")
+    assert is_allowed("calendar___get_team_calendar", "manager")
+    assert is_allowed("calendar___get_team_calendar", "hr")
+    assert not is_allowed("calendar___get_team_calendar", "employee")
 
 
 def test_system_prompt_rules() -> None:

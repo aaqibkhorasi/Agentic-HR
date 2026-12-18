@@ -156,6 +156,9 @@ run "targets_receive_exactly_the_identity_headers" {
         aws_bedrockagentcore_gateway_target.submit_pto_request,
         aws_bedrockagentcore_gateway_target.cancel_pto_request,
         aws_bedrockagentcore_gateway_target.get_my_requests,
+        aws_bedrockagentcore_gateway_target.list_pending_approvals,
+        aws_bedrockagentcore_gateway_target.decide_request,
+        aws_bedrockagentcore_gateway_target.get_team_calendar,
       ] :
       t.metadata_configuration[0].allowed_request_headers == toset(["x-tenant-id", "x-employee-id", "x-role"])
     ])
@@ -295,7 +298,7 @@ run "request_tools_have_only_their_table_actions" {
   assert {
     condition = alltrue([
       for f in ["submit_pto_request", "cancel_pto_request", "get_my_requests"] :
-      alltrue([for s in jsondecode(aws_iam_role_policy.function[f].policy).Statement : s.Resource == var.table_arn if s.Sid == "UseTable"])
+      alltrue([for s in jsondecode(aws_iam_role_policy.function[f].policy).Statement : s.Resource == [var.table_arn] if s.Sid == "UseTable"])
     ])
     error_message = "Request tools may only use the application table, not its indexes."
   }
@@ -306,6 +309,78 @@ run "request_tools_have_only_their_table_actions" {
       aws_lambda_function.function[f].environment[0].variables["TABLE_NAME"] == var.table_name
     ])
     error_message = "Request tools need the table name."
+  }
+}
+
+run "manager_tools_take_no_ids" {
+  assert {
+    condition     = length(aws_bedrockagentcore_gateway_target.list_pending_approvals.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload[0].input_schema[0].property) == 0
+    error_message = "list_pending_approvals takes no arguments."
+  }
+
+  assert {
+    condition = join(",", sort([
+      for p in aws_bedrockagentcore_gateway_target.decide_request.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload[0].input_schema[0].property : p.name
+    ])) == "decision,reason,request_id"
+    error_message = "decide_request takes a request id, a decision and a reason: no tenant or employee ids."
+  }
+
+  assert {
+    condition = join(",", sort([
+      for p in aws_bedrockagentcore_gateway_target.decide_request.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload[0].input_schema[0].property : p.name if p.required
+    ])) == "decision,request_id"
+    error_message = "The reason is optional; the request id and decision are required."
+  }
+
+  assert {
+    condition = join(",", sort([
+      for p in aws_bedrockagentcore_gateway_target.get_team_calendar.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload[0].input_schema[0].property : p.name
+    ])) == "end,start"
+    error_message = "get_team_calendar takes only a date range."
+  }
+}
+
+run "manager_tools_have_only_their_table_actions" {
+  assert {
+    condition = join(",", sort(flatten([
+      for s in jsondecode(aws_iam_role_policy.function["list_pending_approvals"].policy).Statement : s.Action if s.Sid == "UseTable"
+    ]))) == "dynamodb:GetItem,dynamodb:Query"
+    error_message = "list_pending_approvals only reads."
+  }
+
+  assert {
+    condition = flatten([
+      for s in jsondecode(aws_iam_role_policy.function["get_team_calendar"].policy).Statement : s.Action if s.Sid == "UseTable"
+    ]) == ["dynamodb:Query"]
+    error_message = "get_team_calendar may only query."
+  }
+
+  assert {
+    condition = join(",", sort(flatten([
+      for s in jsondecode(aws_iam_role_policy.function["decide_request"].policy).Statement : s.Action if s.Sid == "UseTable"
+    ]))) == "dynamodb:ConditionCheckItem,dynamodb:DeleteItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
+    error_message = "decide_request reads and writes in one transaction; it also frees the idempotency record of a rejection; it never scans."
+  }
+
+  assert {
+    condition = alltrue([
+      for f in ["list_pending_approvals", "decide_request"] :
+      flatten([for s in jsondecode(aws_iam_role_policy.function[f].policy).Statement : s.Resource if s.Sid == "UseTable"]) == [var.table_arn, "${var.table_arn}/index/GSI1"]
+    ])
+    error_message = "Tools that read the approver queue may use the table and its GSI1 index only."
+  }
+
+  assert {
+    condition     = flatten([for s in jsondecode(aws_iam_role_policy.function["get_team_calendar"].policy).Statement : s.Resource if s.Sid == "UseTable"]) == [var.table_arn]
+    error_message = "get_team_calendar may only use the table."
+  }
+
+  assert {
+    condition = alltrue([
+      for f in ["list_pending_approvals", "decide_request", "get_team_calendar"] :
+      aws_lambda_function.function[f].environment[0].variables["TABLE_NAME"] == var.table_name
+    ])
+    error_message = "Manager tools need the table name."
   }
 }
 
@@ -332,10 +407,17 @@ run "cancel_resumes_the_workflow" {
   }
 
   assert {
+    condition = flatten([
+      for s in jsondecode(aws_iam_role_policy.function["decide_request"].policy).Statement : s.Action if s.Sid == "ResumeWorkflow"
+    ]) == ["states:SendTaskSuccess"]
+    error_message = "The decide tool may send task success, and nothing else on Step Functions."
+  }
+
+  assert {
     condition = alltrue([
       for f in keys(aws_iam_role_policy.function) :
-      f == "cancel_pto_request" || !strcontains(aws_iam_role_policy.function[f].policy, "states:")
+      contains(["cancel_pto_request", "decide_request"], f) || !strcontains(aws_iam_role_policy.function[f].policy, "states:")
     ])
-    error_message = "Only the cancel tool may call Step Functions."
+    error_message = "Only the cancel and decide tools may call Step Functions."
   }
 }

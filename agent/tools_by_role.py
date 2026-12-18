@@ -13,6 +13,8 @@ from typing import Final
 from auth.pre_token import ROLES
 
 EVERYONE: Final = frozenset(ROLES)
+# hr is included because the tenant's top approver approves people with no manager.
+MANAGERS: Final = frozenset({"manager", "hr"})
 
 TOOL_ROLES: Final[Mapping[str, frozenset[str]]] = {
     "search_policy": EVERYONE,
@@ -21,6 +23,10 @@ TOOL_ROLES: Final[Mapping[str, frozenset[str]]] = {
     "submit_pto_request": EVERYONE,
     "cancel_pto_request": EVERYONE,
     "get_my_requests": EVERYONE,
+    # Approvers only; decide_request also checks the request is waiting on the caller.
+    "list_pending_approvals": MANAGERS,
+    "decide_request": MANAGERS,
+    "get_team_calendar": MANAGERS,
 }
 
 

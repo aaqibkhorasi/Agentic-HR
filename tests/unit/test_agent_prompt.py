@@ -79,6 +79,19 @@ def test_prompt_has_the_request_rules(rule: str) -> None:
     assert rule in PROMPT
 
 
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "call list_pending_approvals",
+        "before calling decide_request, say exactly which request and which decision",
+        "ask the manager to confirm",
+        "never approve or reject unless the manager named the request",
+    ],
+)
+def test_prompt_has_the_approver_rules(rule: str) -> None:
+    assert rule in PROMPT
+
+
 def test_system_prompt_adds_todays_date() -> None:
     from datetime import date
 
