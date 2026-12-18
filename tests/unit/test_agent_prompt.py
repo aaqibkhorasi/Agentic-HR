@@ -125,8 +125,8 @@ def test_system_prompt_adds_todays_date() -> None:
     assert prompt.endswith("Today's date is Monday 2027-03-01 (UTC).\n")
 
 
-def test_prompt_version_is_v8() -> None:
-    assert PROMPT_VERSION == "v8"
+def test_prompt_version_is_v9() -> None:
+    assert PROMPT_VERSION == "v9"
 
 
 def test_prompt_requires_the_tool_call_before_asking_for_a_confirmation() -> None:
@@ -150,3 +150,32 @@ def test_the_ask_then_call_rule_is_gone(old_rule: str) -> None:
 def test_every_write_tool_is_named_in_the_confirm_rule() -> None:
     for tool in ("submit_pto_request", "cancel_pto_request", "decide_request", "escalate_to_hr"):
         assert tool in PROMPT
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "call find_candidate_dates",
+        "the month as yyyy-mm",
+        "the number of days as a number",
+        "the leave type if the employee named one",
+        "top two options with the tool's reasons",
+        "the tool's hours divided by 100",
+        "never invent, rank or adjust dates yourself",
+        "say the team is too small to compare",
+        "do not make numbers up",
+        "if it returns no allowed windows, explain each refusal reason it gave",
+        "book it with submit_pto_request, which needs their confirmation",
+    ],
+)
+def test_prompt_has_the_goal_rule(rule: str) -> None:
+    assert rule in PROMPT
+
+
+def test_the_goal_rule_comes_before_the_confirm_rule_it_points_to() -> None:
+    assert PROMPT.index("call find_candidate_dates") < PROMPT.index("need the employee's")
+
+
+def test_the_goal_rule_names_no_tenant_dates() -> None:
+    rule = PROMPT[PROMPT.index("for a goal such as") : PROMPT.index("booking, cancelling")]
+    assert not re.search(r"\b20\d\d\b|§", rule)
