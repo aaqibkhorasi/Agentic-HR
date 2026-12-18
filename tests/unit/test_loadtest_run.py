@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import threading
+import time
 import urllib.error
+from datetime import UTC, datetime
 from typing import Any
 
+import boto3
 import pytest
+from moto import mock_aws
 
-from agent.usage import BUDGET_MESSAGE
+from agent.usage import BUDGET_MESSAGE, usage_key
 from loadtest.run import (
+    SETTLE_INTERVAL,
     Gate,
     Plan,
     Record,
@@ -19,9 +24,12 @@ from loadtest.run import (
     latency_stats,
     per_request,
     percentile,
+    read_totals,
     run_load,
     schedule,
+    settle,
     summarize,
+    usage_days,
 )
 
 
@@ -58,7 +66,6 @@ def test_summary_groups_by_kind_and_outcome() -> None:
         Record("load03", "requests", "timeout", 9.0),
         Record("load03", "requests", "error", 0.3),
     ]
-    summary = summarize(records)
     records.append(Record("load03", "policy", "gateway_timeout", 30.0))
     records.append(Record("load03", "policy", "gateway_timeout", 31.0))
     summary = summarize(records)
@@ -213,7 +220,7 @@ def test_run_load_with_a_fake_ask() -> None:
     assert (started, skipped) == (6, 0)
     assert len(set(sessions)) == 6  # a fresh session per request
     outcomes = sorted(r.outcome for r in records)
-    assert outcomes == ["error"] * 0 + ["ok"] * 4 + ["throttle", "timeout"]
+    assert outcomes == ["ok"] * 4 + ["throttle", "timeout"]
 
 
 def test_build_plan_is_seeded_and_uses_load_users() -> None:
@@ -222,3 +229,140 @@ def test_build_plan_is_seeded_and_uses_load_users() -> None:
     assert first != build_plan(40, seed=4, tenant_count=5)
     assert all(p.email.endswith(f"@{p.tenant}.example") for p in first)
     assert {p.kind for p in first} <= {"policy", "balance", "requests"}
+
+
+def test_classify_matches_the_status_code_not_a_substring() -> None:
+    assert classify({"error": "HTTP 1503"}, None)[0] == "error"
+    assert classify({"error": "HTTP 5030"}, None)[0] == "error"
+    assert classify({"error": "request id 429 failed"}, None)[0] == "error"
+    assert classify({"error": "HTTP 429"}, None)[0] == "throttle"
+
+
+def test_classify_non_dict_bodies_are_errors() -> None:
+    assert classify(["a"], None) == ("error", "unexpected list body")
+    assert classify("text", None)[0] == "error"
+
+
+def test_every_started_turn_leaves_a_record() -> None:
+    clock = FakeClock()
+    plan = [Plan("load01", "a@load01.example", "policy")] * 4
+    bodies: list[Any] = [["list"], RuntimeError("boom"), {"answer": "ok"}, {"error": "HTTP 503"}]
+
+    def fake_ask(url: str, token: str, session_id: str, prompt: str) -> Any:
+        body = bodies.pop(0)
+        if isinstance(body, Exception):
+            raise body
+        return body
+
+    records, started, _, _ = run_load(
+        plan=plan,
+        rate=2.0,
+        cap=1,
+        url="u",
+        tokens={"a@load01.example": "t"},
+        ask_fn=fake_ask,
+        now=clock.now,
+        sleep=lambda s: time.sleep(0.01),
+    )
+    assert started == 4
+    assert sorted(r.outcome for r in records) == ["error", "error", "gateway_timeout", "ok"]
+
+
+def test_in_flight_cap_is_respected_with_real_threads() -> None:
+    release = threading.Event()
+    lock = threading.Lock()
+    current = peak = 0
+
+    def blocking_ask(url: str, token: str, session_id: str, prompt: str) -> dict[str, Any]:
+        nonlocal current, peak
+        with lock:
+            current += 1
+            peak = max(peak, current)
+        release.wait(5)
+        with lock:
+            current -= 1
+        return {"answer": "fine"}
+
+    plan = [Plan("load01", "a@load01.example", "policy")] * 12
+    timer = threading.Timer(0.5, release.set)  # frees the blocked turns after the arrivals
+    timer.start()
+    records, started, skipped, _ = run_load(
+        plan=plan,
+        rate=100.0,
+        cap=3,
+        url="u",
+        tokens={"a@load01.example": "t"},
+        ask_fn=blocking_ask,
+    )
+    timer.join()
+    assert peak <= 3
+    assert started >= 3 and started + skipped == 12
+    assert skipped >= 1
+    assert len(records) == started
+
+
+def test_settle_waits_until_two_reads_agree() -> None:
+    reads = iter([Totals(requests=1), Totals(requests=2), Totals(requests=3), Totals(requests=3)])
+    slept: list[float] = []
+    totals, waited, settled = settle(
+        lambda: next(reads), sleep=slept.append, interval=15, max_wait=300
+    )
+    assert totals == Totals(requests=3)
+    assert settled and waited == 45
+    assert slept == [15, 15, 15]
+
+
+def test_settle_gives_up_when_usage_never_stops_changing() -> None:
+    counter = iter(range(1000))
+    totals, waited, settled = settle(
+        lambda: Totals(requests=next(counter)), sleep=lambda s: None, interval=15, max_wait=60
+    )
+    assert not settled
+    assert waited == 60
+    assert totals.requests == 4
+
+
+def test_settle_default_interval() -> None:
+    assert SETTLE_INTERVAL == 15.0
+
+
+def test_usage_window_spans_a_utc_midnight(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    with mock_aws():
+        table = boto3.resource("dynamodb").create_table(
+            TableName="hr-agent",
+            KeySchema=[
+                {"AttributeName": "PK", "KeyType": "HASH"},
+                {"AttributeName": "SK", "KeyType": "RANGE"},
+            ],
+            AttributeDefinitions=[
+                {"AttributeName": "PK", "AttributeType": "S"},
+                {"AttributeName": "SK", "AttributeType": "S"},
+            ],
+            BillingMode="PAY_PER_REQUEST",
+        )
+        start = datetime(2026, 12, 31, 23, 58, tzinfo=UTC)
+        day1, day2 = usage_days(start)
+        assert usage_key("load01", day1) == {"PK": "TENANT#load01#USAGE#2026-12", "SK": "DAY#31"}
+        assert usage_key("load01", day2) == {"PK": "TENANT#load01#USAGE#2027-01", "SK": "DAY#01"}
+
+        def put(tenant: str, day: datetime, n: int) -> None:
+            table.put_item(
+                Item={
+                    **usage_key(tenant, day),
+                    "input_tokens": 100 * n,
+                    "output_tokens": 10 * n,
+                    "requests": n,
+                    "est_cost_micro_usd": 7 * n,
+                }
+            )
+
+        put("load01", day1, 1)
+        put("load01", day2, 2)
+        put("load02", day2, 3)
+        put("acme", day1, 50)
+        put("acme", day2, 60)
+        totals = read_totals(table, ["load01", "load02"], [day1, day2])
+        assert totals == Totals(600, 60, 6, 42)

@@ -19,6 +19,7 @@ import json
 import math
 import os
 import random
+import re
 import sys
 import threading
 import time
@@ -45,7 +46,9 @@ QUESTIONS: Final[dict[str, str]] = {
 KINDS: Final = tuple(QUESTIONS)
 OUTCOMES: Final = ("ok", "budget", "throttle", "gateway_timeout", "error", "timeout")
 RESULTS_DIR: Final = Path(__file__).parent / "results"
-SETTLE_SECONDS: Final = 5  # the agent writes usage after it answers
+SETTLE_INTERVAL: Final = 15.0  # seconds between two reads of the usage totals
+SETTLE_MAX: Final = 300.0  # the agent writes usage after it answers, even after a gateway timeout
+_STATUS: Final = re.compile(r"\bHTTP (\d{3})\b")
 
 
 # ---------------------------------------------------------------- statistics
@@ -79,22 +82,27 @@ class Record:
     detail: str = ""
 
 
-def classify(result: dict[str, Any] | None, exc: BaseException | None) -> tuple[str, str]:
+def classify(result: Any, exc: BaseException | None) -> tuple[str, str]:
     """(outcome, detail) of one response or exception."""
     if exc is not None:
         timed_out = isinstance(exc, TimeoutError) or (
             isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError)
         )
         return ("timeout" if timed_out else "error"), type(exc).__name__
-    if result is None:
-        return "error", "no result"
+    if not isinstance(result, dict):
+        return (
+            "error",
+            "no result" if result is None else f"unexpected {type(result).__name__} body",
+        )
     answer = result.get("answer")
     if isinstance(answer, str) and answer:
         return ("budget" if answer == BUDGET_MESSAGE else "ok"), ""
     error = str(result.get("error", "no answer"))
-    if "429" in error or "hrottl" in error:
+    match = _STATUS.search(error)
+    status = int(match.group(1)) if match else 0
+    if status == 429 or "hrottl" in error:
         return "throttle", error
-    if "503" in error or "504" in error:
+    if status in (503, 504):
         return "gateway_timeout", error
     return "error", error
 
@@ -147,6 +155,11 @@ def per_request(delta: Totals) -> dict[str, int | None]:
     }
 
 
+def usage_days(now: datetime) -> list[datetime]:
+    """The UTC days whose Usage items a run starting at `now` can touch (it never lasts a day)."""
+    return [now, now + timedelta(days=1)]
+
+
 def read_totals(table: Any, tenants: Sequence[str], days: Sequence[datetime]) -> Totals:
     total = Totals()
     for tenant in tenants:
@@ -160,6 +173,26 @@ def read_totals(table: Any, tenants: Sequence[str], days: Sequence[datetime]) ->
                     total.cost_micro_usd + int(item.get("est_cost_micro_usd", 0)),
                 )
     return total
+
+
+def settle(
+    read: Callable[[], Totals],
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+    interval: float = SETTLE_INTERVAL,
+    max_wait: float = SETTLE_MAX,
+) -> tuple[Totals, float, bool]:
+    """Read the totals until two reads `interval` apart agree. Returns (totals, waited, settled)."""
+    last = read()
+    waited = 0.0
+    while waited < max_wait:
+        sleep(interval)
+        waited += interval
+        current = read()
+        if current == last:
+            return current, waited, True
+        last = current
+    return last, waited, False
 
 
 # ---------------------------------------------------------------- scheduler
@@ -251,7 +284,10 @@ def run_load(
                 result = ask_fn(url, tokens[item.email], new_session_id(), QUESTIONS[item.kind])
             except Exception as exc:  # noqa: BLE001 - every failure is a result
                 error = exc
-            outcome, detail = classify(result, error)
+            try:
+                outcome, detail = classify(result, error)
+            except Exception as exc:  # noqa: BLE001 - a record is written whatever happens
+                outcome, detail = "error", type(exc).__name__
             with lock:
                 records.append(Record(item.tenant, item.kind, outcome, now() - start, detail))
 
@@ -286,6 +322,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--duration", type=float, default=300.0, help="seconds")
     parser.add_argument("--max-in-flight", type=int, default=20)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--settle-interval", type=float, default=SETTLE_INTERVAL)
+    parser.add_argument("--settle-max", type=float, default=SETTLE_MAX)
     args = parser.parse_args(argv)
     for name in ("api_url", "user_pool_id", "client_id", "table"):
         if not getattr(args, name):
@@ -297,7 +335,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"load: set {PASSWORD_ENV}", file=sys.stderr)
         return 2
 
-    plan = build_plan(int(args.rate * args.duration), args.seed)
+    plan = build_plan(round(args.rate * args.duration), args.seed)
     tenants = sorted({p.tenant for p in plan} | {t.tenant_id for t in build_tenants()})
     table = boto3.resource("dynamodb").Table(args.table)
     emails = sorted({p.email for p in plan})
@@ -305,15 +343,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     tokens = sign_in_all(args.user_pool_id, args.client_id, password, emails)
 
     first_day = datetime.now(UTC)
-    days = [first_day, first_day + timedelta(days=1)]  # a run never lasts a day
+    days = usage_days(first_day)
     before = read_totals(table, tenants, days)
     started_at = datetime.now(UTC)
     print(f"sending {len(plan)} turns at {args.rate}/s, max {args.max_in_flight} in flight")
     records, started, skipped, elapsed = run_load(
         plan=plan, rate=args.rate, cap=args.max_in_flight, url=args.api_url, tokens=tokens
     )
-    time.sleep(SETTLE_SECONDS)
-    after = read_totals(table, tenants, days)
+    after, settle_waited, usage_settled = settle(
+        lambda: read_totals(table, tenants, days),
+        interval=args.settle_interval,
+        max_wait=args.settle_max,
+    )
     delta = after.minus(before)
 
     summary = summarize(records)
@@ -331,18 +372,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         "started": started,
         "skipped_concurrency_cap": skipped,
         "schedule_seconds": round(elapsed, 3),
-        "achieved_rate": round(started / elapsed, 3) if elapsed > 0 else None,
+        # started turns over the scheduled window (turns / rate), not the last arrival time
+        "achieved_rate": round(started / (len(plan) / args.rate), 3),
         **summary,
         "usage_delta": asdict(delta),
         # Per metered turn: a turn the API gave up on (gateway_timeout) still runs and costs money.
         "per_metered_turn": per_request(delta),
         "metered_turns": delta.requests,
+        "settle_seconds": settle_waited,
+        "usage_settled": usage_settled,
+        # Turns still running after the wait would add to these, so they are a lower bound.
+        "cost_is_lower_bound": not usage_settled,
         "ok_answers": summary["outcomes"]["ok"],
         "errors": Counter(r.detail for r in records if r.outcome in ("error", "timeout")),
     }
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     path = RESULTS_DIR / f"{started_at:%Y%m%dT%H%M%SZ}.json"
     path.write_text(json.dumps(report, indent=2, default=dict) + "\n")
+    if not usage_settled:
+        print("warning: usage was still changing; cost figures are a lower bound")
     print(json.dumps(report, indent=2, default=dict))
     print(f"results: {path}")
     return 0
