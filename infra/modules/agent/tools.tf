@@ -60,7 +60,7 @@ locals {
     get_my_requests = ["dynamodb:Query"]
   }
   request_tool_permissions = {
-    for name, actions in local.request_tool_actions : name => [
+    for name, actions in local.request_tool_actions : name => concat([
       {
         Sid      = "UseTable"
         Effect   = "Allow"
@@ -73,7 +73,19 @@ locals {
         Action   = name == "get_my_requests" ? ["kms:Decrypt"] : ["kms:Decrypt", "kms:GenerateDataKey"]
         Resource = var.kms_key_arn
       },
-    ]
+      ],
+      # A cancel resumes the approval workflow waiting on the request.
+      # states:SendTaskSuccess has no resource types in the AWS Service
+      # Authorization Reference (the task token authorises the call), so "*"
+      # is the only value IAM accepts. state_machine_arn only switches it on.
+      [
+        for s in [1] : {
+          Sid      = "ResumeWorkflow"
+          Effect   = "Allow"
+          Action   = "states:SendTaskSuccess"
+          Resource = "*"
+        } if name == "cancel_pto_request" && var.state_machine_arn != ""
+    ])
   }
 
   # What each function may do besides writing its own logs.

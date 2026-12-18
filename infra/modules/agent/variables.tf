@@ -75,3 +75,9 @@ variable "log_retention_days" {
   type        = number
   default     = 14
 }
+
+variable "state_machine_arn" {
+  description = "ARN of the approval state machine. When set, the cancel tool may resume its waiting executions (states:SendTaskSuccess); empty means no permission."
+  type        = string
+  default     = ""
+}

@@ -21,6 +21,19 @@ module "data" {
   vectors_force_destroy    = true
 }
 
+module "workflows" {
+  source = "../../modules/workflows"
+
+  name_prefix      = local.name_prefix
+  table_name       = module.data.table_name
+  table_arn        = module.data.table_arn
+  table_stream_arn = module.data.table_stream_arn
+  kms_key_arn      = module.data.kms_key_arn
+
+  # Built by make build.
+  tools_zip_path = "${path.root}/../../../dist/tools.zip"
+}
+
 module "agent" {
   source = "../../modules/agent"
 
@@ -35,6 +48,7 @@ module "agent" {
   vector_bucket_name = module.data.vector_bucket_name
   policy_index_name  = module.data.policy_index_name
   policy_index_arn   = module.data.policy_index_arn
+  state_machine_arn  = module.workflows.state_machine_arn
 
   # Built by make build.
   agent_zip_path          = "${path.root}/../../../dist/agent.zip"

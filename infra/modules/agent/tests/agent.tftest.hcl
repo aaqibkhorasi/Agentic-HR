@@ -308,3 +308,34 @@ run "request_tools_have_only_their_table_actions" {
     error_message = "Request tools need the table name."
   }
 }
+
+run "cancel_cannot_resume_workflows_by_default" {
+  assert {
+    condition = alltrue([
+      for f in keys(aws_iam_role_policy.function) :
+      !strcontains(aws_iam_role_policy.function[f].policy, "states:")
+    ])
+    error_message = "No function may call Step Functions until a state machine is passed."
+  }
+}
+
+run "cancel_resumes_the_workflow" {
+  variables {
+    state_machine_arn = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-approval"
+  }
+
+  assert {
+    condition = flatten([
+      for s in jsondecode(aws_iam_role_policy.function["cancel_pto_request"].policy).Statement : s.Action if s.Sid == "ResumeWorkflow"
+    ]) == ["states:SendTaskSuccess"]
+    error_message = "The cancel tool may send task success, and nothing else on Step Functions."
+  }
+
+  assert {
+    condition = alltrue([
+      for f in keys(aws_iam_role_policy.function) :
+      f == "cancel_pto_request" || !strcontains(aws_iam_role_policy.function[f].policy, "states:")
+    ])
+    error_message = "Only the cancel tool may call Step Functions."
+  }
+}

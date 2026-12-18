@@ -1,0 +1,128 @@
+{
+  "Comment": "PTO approval: wait for a decision, escalate after a timeout, notify the employee.",
+  "StartAt": "WaitForManager",
+  "States": {
+    "WaitForManager": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Parameters": {
+        "FunctionName": "${hold_function_arn}",
+        "Payload": {
+          "pk.$": "$.pk",
+          "sk.$": "$.sk",
+          "stage": "MANAGER",
+          "task_token.$": "$$.Task.Token"
+        }
+      },
+      "ResultPath": "$.outcome",
+      "TimeoutSeconds": ${escalation_seconds},
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.Timeout"],
+          "ResultPath": "$.timeout",
+          "Next": "WaitAfterEscalation"
+        }
+      ],
+      "Next": "Outcome"
+    },
+    "WaitAfterEscalation": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Parameters": {
+        "FunctionName": "${hold_function_arn}",
+        "Payload": {
+          "pk.$": "$.pk",
+          "sk.$": "$.sk",
+          "stage": "ESCALATED",
+          "task_token.$": "$$.Task.Token"
+        }
+      },
+      "ResultPath": "$.outcome",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Next": "Outcome"
+    },
+    "Outcome": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Or": [
+            { "Variable": "$.outcome.outcome", "StringEquals": "APPROVED" },
+            { "Variable": "$.outcome.outcome", "StringEquals": "REJECTED" }
+          ],
+          "Next": "BuildNotice"
+        },
+        {
+          "Or": [
+            { "Variable": "$.outcome.outcome", "StringEquals": "CANCELLED" },
+            { "Variable": "$.outcome.outcome", "StringEquals": "CLOSED" }
+          ],
+          "Next": "Done"
+        }
+      ],
+      "Default": "UnknownOutcome"
+    },
+    "BuildNotice": {
+      "Type": "Pass",
+      "Parameters": {
+        "request_id.$": "$.request_id",
+        "outcome.$": "$.outcome.outcome"
+      },
+      "ResultPath": "$.notice",
+      "Next": "NotifyDecision"
+    },
+    "NotifyDecision": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${topic_arn}",
+        "Message.$": "States.JsonToString($.notice)",
+        "MessageAttributes": {
+          "kind": { "DataType": "String", "StringValue": "DECIDED" },
+          "tenant_id": {
+            "DataType": "String",
+            "StringValue.$": "States.ArrayGetItem(States.StringSplit($.pk, '#'), 1)"
+          },
+          "recipient_id": {
+            "DataType": "String",
+            "StringValue.$": "States.ArrayGetItem(States.StringSplit($.pk, '#'), 3)"
+          }
+        }
+      },
+      "ResultPath": null,
+      "Next": "Done"
+    },
+    "UnknownOutcome": {
+      "Type": "Fail",
+      "Error": "UnknownOutcome",
+      "Cause": "The workflow was resumed with an outcome it does not know."
+    },
+    "Done": {
+      "Type": "Succeed"
+    }
+  }
+}

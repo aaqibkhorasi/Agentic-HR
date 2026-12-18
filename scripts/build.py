@@ -70,6 +70,9 @@ TOOLS_SOURCES: Final = (
     "rules/calendar.py",
     "rules/engine.py",
     "rules/policy.py",
+    "workflows/__init__.py",
+    "workflows/approval/__init__.py",
+    "workflows/approval/hold.py",
 )
 AGENT_MAIN: Final = b'from agent.app import app\n\nif __name__ == "__main__":\n    app.run()\n'
 

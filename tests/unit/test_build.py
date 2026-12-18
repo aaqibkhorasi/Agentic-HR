@@ -31,6 +31,9 @@ def test_handlers_and_their_imports_are_packaged() -> None:
     assert "ingest/embed.py" in TOOLS_SOURCES
     for module in ("rules/engine.py", "rules/policy.py", "rules/calendar.py"):
         assert module in TOOLS_SOURCES
+    for module in ("workflows/__init__.py", "workflows/approval/__init__.py"):
+        assert module in TOOLS_SOURCES
+    assert "workflows/approval/hold.py" in TOOLS_SOURCES
     for shared in ("tools/shared/requests.py", "tools/shared/audit.py", "tools/shared/hours.py"):
         assert shared in TOOLS_SOURCES
 

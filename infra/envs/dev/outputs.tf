@@ -62,3 +62,13 @@ output "api_access_log_group" {
   description = "CloudWatch log group with the API access logs."
   value       = module.api.access_log_group
 }
+
+output "approval_state_machine_arn" {
+  description = "Approval workflow state machine."
+  value       = module.workflows.state_machine_arn
+}
+
+output "notices_topic_arn" {
+  description = "SNS topic for approval notices."
+  value       = module.workflows.notices_topic_arn
+}

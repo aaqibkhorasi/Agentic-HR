@@ -8,7 +8,8 @@ mock_provider "aws" {
 
   mock_resource "aws_dynamodb_table" {
     defaults = {
-      arn = "arn:aws:dynamodb:us-east-1:111111111111:table/agentic-hr-test-hr-agent"
+      arn        = "arn:aws:dynamodb:us-east-1:111111111111:table/agentic-hr-test-hr-agent"
+      stream_arn = "arn:aws:dynamodb:us-east-1:111111111111:table/agentic-hr-test-hr-agent/stream/2026-01-01T00:00:00.000"
     }
   }
 
@@ -241,5 +242,17 @@ run "vector_outputs" {
   assert {
     condition     = output.policy_index_name == "policy-chunks" && output.policy_index_arn == aws_s3vectors_index.policy.index_arn
     error_message = "Outputs must give the policy index name and ARN."
+  }
+}
+
+run "stream_carries_new_images" {
+  assert {
+    condition     = aws_dynamodb_table.main.stream_enabled && aws_dynamodb_table.main.stream_view_type == "NEW_IMAGE"
+    error_message = "The table stream must be on and carry new images."
+  }
+
+  assert {
+    condition     = output.table_stream_arn == aws_dynamodb_table.main.stream_arn
+    error_message = "The stream ARN must be an output."
   }
 }

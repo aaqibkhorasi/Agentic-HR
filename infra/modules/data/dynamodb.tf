@@ -13,6 +13,11 @@ resource "aws_dynamodb_table" "main" {
   range_key                   = "SK"
   deletion_protection_enabled = var.deletion_protection
 
+  # New items start the approval workflow through an EventBridge Pipe, so a
+  # request cannot be saved without a workflow following.
+  stream_enabled   = true
+  stream_view_type = "NEW_IMAGE"
+
   attribute {
     name = "PK"
     type = "S"
