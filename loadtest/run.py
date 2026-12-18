@@ -284,10 +284,7 @@ def run_load(
                 result = ask_fn(url, tokens[item.email], new_session_id(), QUESTIONS[item.kind])
             except Exception as exc:  # noqa: BLE001 - every failure is a result
                 error = exc
-            try:
-                outcome, detail = classify(result, error)
-            except Exception as exc:  # noqa: BLE001 - a record is written whatever happens
-                outcome, detail = "error", type(exc).__name__
+            outcome, detail = classify(result, error)
             with lock:
                 records.append(Record(item.tenant, item.kind, outcome, now() - start, detail))
 
@@ -335,7 +332,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"load: set {PASSWORD_ENV}", file=sys.stderr)
         return 2
 
-    plan = build_plan(round(args.rate * args.duration), args.seed)
+    turns = round(args.rate * args.duration)
+    if turns < 1:
+        parser.error("rate x duration rounds to zero turns; raise --rate or --duration")
+    plan = build_plan(turns, args.seed)
     tenants = sorted({p.tenant for p in plan} | {t.tenant_id for t in build_tenants()})
     table = boto3.resource("dynamodb").Table(args.table)
     emails = sorted({p.email for p in plan})

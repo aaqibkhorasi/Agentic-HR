@@ -22,6 +22,7 @@ from loadtest.run import (
     build_plan,
     classify,
     latency_stats,
+    main,
     per_request,
     percentile,
     read_totals,
@@ -257,7 +258,7 @@ def test_every_started_turn_leaves_a_record() -> None:
     records, started, _, _ = run_load(
         plan=plan,
         rate=2.0,
-        cap=1,
+        cap=4,
         url="u",
         tokens={"a@load01.example": "t"},
         ask_fn=fake_ask,
@@ -366,3 +367,11 @@ def test_usage_window_spans_a_utc_midnight(monkeypatch: pytest.MonkeyPatch) -> N
         put("acme", day2, 60)
         totals = read_totals(table, ["load01", "load02"], [day1, day2])
         assert totals == Totals(600, 60, 6, 42)
+
+
+def test_main_refuses_an_empty_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENTIC_HR_DEMO_PASSWORD", "x")
+    argv = ["--api-url", "u", "--user-pool-id", "p", "--client-id", "c", "--table", "t"]
+    with pytest.raises(SystemExit) as exc:
+        main([*argv, "--rate", "0.1", "--duration", "4"])
+    assert exc.value.code == 2
