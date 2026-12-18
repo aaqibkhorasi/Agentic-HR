@@ -43,6 +43,7 @@ __all__ = [
 ]
 
 TENANTS_DIR: Final = Path(__file__).parent / "tenants"
+DEFAULT_DAILY_TOKENS: Final = 200_000
 _MANAGER_ROLES: Final = frozenset({"manager", "hr"})
 _TENANT_DIR_NAME: Final = re.compile(r"[a-z0-9-]{1,64}")
 
@@ -62,6 +63,7 @@ class Tenant:
     top_approver_id: str  # approves requests from the person with no manager
     as_of: date
     policy: Policy
+    budget_daily_tokens: int = DEFAULT_DAILY_TOKENS  # written as the BUDGET item by onboarding
 
 
 @dataclass(frozen=True)
@@ -97,9 +99,14 @@ def tenant_dir(tenant: str) -> Path:
 
 def load_seed(tenant: str) -> SeedData:
     path = tenant_dir(tenant)
+    return parse_seed((path / "tenant.json").read_text(), (path / "employees.json").read_text())
+
+
+def parse_seed(tenant_json: str, employees_json: str) -> SeedData:
+    """Parse and validate a tenant bundle's tenant.json and employees.json text."""
     try:
-        raw_tenant = json.loads((path / "tenant.json").read_text())
-        raw_employees = json.loads((path / "employees.json").read_text())
+        raw_tenant = json.loads(tenant_json)
+        raw_employees = json.loads(employees_json)
         seed = SeedData(
             tenant=_tenant(raw_tenant),
             employees=tuple(_employee(e) for e in raw_employees),
@@ -107,13 +114,23 @@ def load_seed(tenant: str) -> SeedData:
     except (KeyError, TypeError, ValueError) as exc:
         if isinstance(exc, SeedError):
             raise
-        raise SeedError(f"{tenant}: malformed seed data ({exc!r})") from exc
+        raise SeedError(f"malformed seed data ({exc!r})") from exc
     validate(seed)
     return seed
 
 
 def load_handbook(tenant: str) -> str:
     return (tenant_dir(tenant) / "handbook.md").read_text()
+
+
+def _budget(raw: dict[str, Any]) -> int:
+    budget = raw.get("budget")
+    if budget is None:
+        return DEFAULT_DAILY_TOKENS
+    tokens = budget["daily_tokens"] if isinstance(budget, dict) else None
+    if type(tokens) is not int or tokens <= 0:
+        raise SeedError("budget.daily_tokens must be a positive integer")
+    return tokens
 
 
 def _tenant(raw: dict[str, Any]) -> Tenant:
@@ -128,6 +145,7 @@ def _tenant(raw: dict[str, Any]) -> Tenant:
         top_approver_id=raw["top_approver_id"],
         as_of=date.fromisoformat(raw["as_of"]),
         policy=policy,
+        budget_daily_tokens=_budget(raw),
     )
 
 

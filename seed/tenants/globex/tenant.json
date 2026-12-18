@@ -1,0 +1,42 @@
+{
+  "tenant_id": "globex",
+  "name": "Globex Industries",
+  "plan": "standard",
+  "created_at": "2026-12-10T00:00:00Z",
+  "policy_index": "policy-chunks",
+  "email_domain": "globex.example",
+  "top_approver_id": "e003",
+  "as_of": "2026-12-15",
+  "budget": { "daily_tokens": 200000 },
+  "policy": {
+    "hours_per_day": 8,
+    "vacation_tiers": [
+      { "min_years": 0, "days": 18 },
+      { "min_years": 2, "days": 22 },
+      { "min_years": 6, "days": 26 }
+    ],
+    "carryover_cap_days": 3,
+    "probation_days": 60,
+    "sick_days": 8,
+    "personal_days": 3,
+    "notice": {
+      "long_leave_min_days": 4,
+      "long_leave_days": 10,
+      "short_leave_business_days": 3
+    },
+    "blackout_windows": [
+      {
+        "department": "Engineering",
+        "start": "06-24",
+        "end": "07-07",
+        "leave_types": ["VACATION"],
+        "reason": "mid-year release freeze"
+      }
+    ],
+    "holidays": [
+      "2027-01-01", "2027-03-26", "2027-03-29", "2027-05-03",
+      "2027-05-31", "2027-08-30", "2027-12-24", "2027-12-27",
+      "2027-12-28"
+    ]
+  }
+}
