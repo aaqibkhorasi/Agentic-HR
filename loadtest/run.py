@@ -43,7 +43,7 @@ QUESTIONS: Final[dict[str, str]] = {
     "requests": "Show me my time off requests.",
 }
 KINDS: Final = tuple(QUESTIONS)
-OUTCOMES: Final = ("ok", "budget", "throttle", "error", "timeout")
+OUTCOMES: Final = ("ok", "budget", "throttle", "gateway_timeout", "error", "timeout")
 RESULTS_DIR: Final = Path(__file__).parent / "results"
 SETTLE_SECONDS: Final = 5  # the agent writes usage after it answers
 
@@ -94,8 +94,8 @@ def classify(result: dict[str, Any] | None, exc: BaseException | None) -> tuple[
     error = str(result.get("error", "no answer"))
     if "429" in error or "hrottl" in error:
         return "throttle", error
-    if "504" in error:
-        return "timeout", error
+    if "503" in error or "504" in error:
+        return "gateway_timeout", error
     return "error", error
 
 
@@ -110,6 +110,9 @@ def summarize(records: Sequence[Record]) -> dict[str, Any]:
             kind: latency_stats([r.latency for r in ok if r.kind == kind]) for kind in KINDS
         },
         "latency_all": latency_stats([r.latency for r in records]),
+        "gateway_timeout": latency_stats(
+            [r.latency for r in records if r.outcome == "gateway_timeout"]
+        ),
     }
 
 
@@ -331,7 +334,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "achieved_rate": round(started / elapsed, 3) if elapsed > 0 else None,
         **summary,
         "usage_delta": asdict(delta),
-        "per_request": per_request(delta),
+        # Per metered turn: a turn the API gave up on (gateway_timeout) still runs and costs money.
+        "per_metered_turn": per_request(delta),
+        "metered_turns": delta.requests,
+        "ok_answers": summary["outcomes"]["ok"],
         "errors": Counter(r.detail for r in records if r.outcome in ("error", "timeout")),
     }
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)

@@ -59,14 +59,26 @@ def test_summary_groups_by_kind_and_outcome() -> None:
         Record("load03", "requests", "error", 0.3),
     ]
     summary = summarize(records)
-    assert summary["outcomes"] == {"ok": 3, "budget": 1, "throttle": 1, "error": 1, "timeout": 1}
+    records.append(Record("load03", "policy", "gateway_timeout", 30.0))
+    records.append(Record("load03", "policy", "gateway_timeout", 31.0))
+    summary = summarize(records)
+    assert summary["outcomes"] == {
+        "ok": 3,
+        "budget": 1,
+        "throttle": 1,
+        "gateway_timeout": 2,
+        "error": 1,
+        "timeout": 1,
+    }
+    assert summary["gateway_timeout"]["count"] == 2
+    assert summary["gateway_timeout"]["p50"] == 30.0
     assert summary["latency_ok"]["count"] == 3
     assert summary["latency_ok"]["p50"] == 2.0
     by_kind = summary["latency_ok_by_kind"]
     assert by_kind["policy"]["count"] == 2 and by_kind["policy"]["max"] == 3.0
     assert by_kind["balance"]["count"] == 1
     assert by_kind["requests"]["count"] == 0 and by_kind["requests"]["p50"] is None
-    assert summary["latency_all"]["count"] == 7
+    assert summary["latency_all"]["count"] == 9
 
 
 def test_cost_per_request_uses_integer_deltas() -> None:
@@ -92,7 +104,8 @@ def test_classify_answers_and_errors() -> None:
     assert classify({"answer": BUDGET_MESSAGE}, None) == ("budget", "")
     assert classify({"error": "HTTP 429"}, None) == ("throttle", "HTTP 429")
     assert classify({"error": "ThrottlingException"}, None)[0] == "throttle"
-    assert classify({"error": "HTTP 504"}, None)[0] == "timeout"
+    assert classify({"error": "HTTP 504"}, None) == ("gateway_timeout", "HTTP 504")
+    assert classify({"error": "HTTP 503"}, None) == ("gateway_timeout", "HTTP 503")
     assert classify({"error": "HTTP 500"}, None) == ("error", "HTTP 500")
     assert classify({}, None)[0] == "error"
     assert classify({"answer": ""}, None)[0] == "error"
