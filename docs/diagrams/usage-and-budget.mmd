@@ -1,0 +1,26 @@
+flowchart TB
+    turn(["Chat turn reaches the agent<br/>verified tenant and employee from the token"])
+    role["Agent data role (per tenant session policy)<br/>GetItem BUDGET (daily_tokens only), GetItem and UpdateItem Usage items"]
+    check{"Budget check, once per turn<br/>BUDGET daily_tokens (default 200,000)<br/>vs today's Usage input + output tokens<br/>consistent reads"}
+    failopen["Read failed: log budget_check_failed<br/>with the AWS error code, turn runs (fail open)"]
+    refuse["Over budget: fixed reply, no model call<br/>log budget_exceeded (tenant only)"]
+    run["Model and tools<br/>a turn that starts under budget may finish over it"]
+    meter["finally: metering, one UpdateItem ADD<br/>input_tokens, output_tokens, requests, est_cost_micro_usd<br/>on TENANT#t#USAGE#yyyy-mm / DAY#dd (UTC)<br/>also when the turn raises; a failure logs usage_write_failed"]
+    log["agent_turn log<br/>tenant_id, session_id, tokens_in, tokens_out, latency_ms"]
+    filters["Log metric filters<br/>TurnLatencyMs, Turns, BudgetExceeded<br/>tool logs: ToolCalls, ToolErrors, Escalations"]
+    dash["Dashboard hr-agent<br/>latency p50 and p95, tool error rate, approvals waiting,<br/>escalations, turns; Logs Insights: tokens and cost per tenant per day"]
+    alarms["Alarms<br/>tool error rate, failed workflows,<br/>Lambda errors, budget exceeded"]
+    sns["SNS topic alarms<br/>own KMS key, optional email"]
+
+    turn --> check
+    role -.-> check
+    check -- "read fails" --> failopen --> run
+    check -- "at or over budget" --> refuse
+    check -- "under budget" --> run
+    run --> meter
+    role -.-> meter
+    meter --> log
+    refuse --> filters
+    log --> filters
+    filters --> dash
+    filters --> alarms --> sns
