@@ -103,3 +103,25 @@ run "config_example_is_not_uploaded" {
     error_message = "HTML must have a content type."
   }
 }
+
+run "config_json_is_written_by_the_root_only" {
+  command = apply
+
+  variables {
+    site_dir = "tests/site_with_config"
+  }
+
+  assert {
+    condition     = !contains(keys(aws_s3_object.file), "config.json") && contains(keys(aws_s3_object.file), "index.html")
+    error_message = "The module must not upload config.json from site_dir."
+  }
+}
+
+run "pages_and_scripts_revalidate" {
+  command = apply
+
+  assert {
+    condition     = aws_s3_object.file["index.html"].cache_control == "no-cache"
+    error_message = "html must be served with Cache-Control no-cache."
+  }
+}

@@ -30,7 +30,7 @@ Every component is serverless and defined in Terraform, so an idle demo costs cl
 
 | Layer | AWS service | Role |
 | --- | --- | --- |
-| Front end | S3 + CloudFront | Simple chat UI and manager inbox |
+| Front end | S3 + CloudFront | Plain HTML and JS chat page and manager inbox. Private bucket behind CloudFront (origin access control), strict CSP. Signs in on the Cognito hosted page (authorization code with PKCE); tokens stay in `sessionStorage` |
 | Auth | Cognito user pools | Login; JWT carries `tenant_id`, `employee_id`, `role` |
 | API | API Gateway (HTTP API) + JWT authorizer | Checks the token, passes identity to the backend |
 | Agent | Bedrock AgentCore Runtime + Strands Agents | Runs the agent loop, picks tools, keeps session memory; deployed as a Python zip from S3 |
@@ -157,7 +157,7 @@ The app uses the pool model (shared tables, every row tagged by tenant) with two
 
 1. **Identity from the token.** Cognito puts `custom:tenant_id`, `employee_id` and `role` in the JWT. Users cannot edit these claims. A pre token generation trigger copies them into the access token as `tenant_id`, `employee_id` and `role`, and refuses sign-in if any is missing or invalid.
 2. **Context, not arguments.** The flow is drawn in [docs/diagrams/agent-identity-flow.drawio.png](diagrams/agent-identity-flow.drawio.png).
-   - **API Gateway:** `POST /chat` on an HTTP API. Its JWT authorizer checks the access token (our user pool, our app client) and forwards the request unchanged to the runtime, including the runtime's session header. It is the front door, not the security boundary: the runtime endpoint is a public AWS URL that a valid token can call directly, so every check that matters (identity, and later the per-tenant token budget) also runs behind it. Making the runtime IAM-only behind a proxy would close that door, but changes how the agent trusts identity; it is a later option.
+   - **API Gateway:** `POST /chat`, `GET /inbox` and `POST /inbox/{request_id}/decision` on an HTTP API, all behind the same JWT authorizer (the inbox routes call the inbox Lambda, which reuses the `list_pending_approvals` and `decide_request` code and reads identity only from the verified claims; the flow is drawn in [docs/diagrams/web-sign-in-and-inbox.drawio.png](diagrams/web-sign-in-and-inbox.drawio.png)). For `/chat` the authorizer checks the access token (our user pool, our app client) and forwards the request unchanged to the runtime, including the runtime's session header. It is the front door, not the security boundary: the runtime endpoint is a public AWS URL that a valid token can call directly, so every check that matters (identity, and later the per-tenant token budget) also runs behind it. Making the runtime IAM-only behind a proxy would close that door, but changes how the agent trusts identity; it is a later option.
    - **Agent Runtime:** its JWT authorizer verifies the access token, accepting only our app client. The agent forwards the same token to AgentCore Gateway as a transport header, which the model never sees.
    - **Gateway:** it verifies the token again. Its REQUEST interceptor reads the claims, checks them with the same rules as sign-in, and sets `x-tenant-id`, `x-employee-id` and `x-role` on every call. Headers from the interceptor override headers the caller sent, so forged identity headers never reach a tool.
    - **Tool targets:** each allowlists exactly those three headers. Each tool Lambda reads identity only from them; a call without them is refused.
@@ -275,7 +275,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 - [x] `submit_pto_request`, `cancel_pto_request`, `get_my_requests` with idempotency
 - [x] Step Functions approval with task token, SNS or Slack notice, 48-hour escalation
 - [x] Manager tools
-- [ ] Manager inbox page
+- [x] Manager inbox page
 - [x] Audit log on every tool call
 
 **Week 3: Multi-tenant and safety**

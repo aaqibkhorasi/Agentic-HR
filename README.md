@@ -32,6 +32,16 @@ make tf-validate   # validate infra/bootstrap and infra/envs/* (no backend, no A
 make tf-test       # Terraform module tests on a mock provider
 ```
 
+## Web app
+
+The chat page and the manager inbox are hosted on CloudFront. Open the site, then sign in on the hosted page as a seeded demo user (for example `sofia.marquez@acme.example`, a manager, to see the inbox). The demo password is the one in `.env.demo` (see `make seed`).
+
+```sh
+terraform -chdir=infra/envs/dev output -raw site_url
+```
+
+How sign-in and the inbox work: [web sign-in and inbox flow](docs/diagrams/web-sign-in-and-inbox.drawio.png).
+
 Terraform state lives in S3. Set it up once per AWS account, then once per environment:
 
 ```sh

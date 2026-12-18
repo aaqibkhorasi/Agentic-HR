@@ -1,0 +1,27 @@
+sequenceDiagram
+    autonumber
+    actor B as Browser (manager)
+    participant CF as CloudFront (S3 site)
+    participant H as Cognito hosted UI
+    participant G as API Gateway (JWT authorizer)
+    participant L as Inbox Lambda
+    participant D as DynamoDB (one table)
+    participant S as Step Functions
+
+    B->>CF: Open the site (HTML, JS, config.json)
+    B->>B: Make PKCE verifier and challenge, keep verifier in sessionStorage
+    B->>H: /oauth2/authorize (response_type=code, code_challenge)
+    H->>B: Sign-in page, then redirect back with a code
+    B->>H: /oauth2/token (code, code_verifier)
+    H->>B: Access token with tenant_id, employee_id, role
+    B->>G: GET /inbox with the access token
+    G->>G: Check signature, issuer, expiry and app client
+    G->>L: Event with the verified claims
+    L->>D: list_pending_approvals (keys start with TENANT#id)
+    L->>D: One audit record
+    L->>B: Pending requests (403 if the role cannot approve)
+    B->>G: POST /inbox/{request_id}/decision (APPROVE or REJECT)
+    G->>L: Event with the verified claims
+    L->>D: Transaction: update the request and balance, write audit
+    L->>S: Resume the waiting execution with the decision
+    L->>B: Decision result

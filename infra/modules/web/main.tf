@@ -10,7 +10,8 @@
 data "aws_region" "current" {}
 
 locals {
-  excluded = ["config.example.json"]
+  # The root module writes config.json (it needs auth outputs), so never upload one from site_dir.
+  excluded = ["config.example.json", "config.json"]
   files    = toset([for f in fileset(var.site_dir, "**") : f if !contains(local.excluded, f)])
   content_types = {
     html = "text/html; charset=utf-8"
@@ -184,4 +185,8 @@ resource "aws_s3_object" "file" {
   source       = "${var.site_dir}/${each.value}"
   etag         = filemd5("${var.site_dir}/${each.value}")
   content_type = lookup(local.content_types, reverse(split(".", each.value))[0], "application/octet-stream")
+  # no-cache means "store, but revalidate before use": the managed policy's minimum TTL
+  # is 1 second, so CloudFront asks S3 (a cheap etag check) and html, js and css never
+  # drift out of step after a re-apply, without needing an invalidation.
+  cache_control = contains(["html", "js", "mjs", "css"], reverse(split(".", each.value))[0]) ? "no-cache" : null
 }
