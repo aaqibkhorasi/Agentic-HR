@@ -46,6 +46,8 @@ def test_lists_only_the_callers_queue_oldest_first(table: Any) -> None:
         "note": "family trip",
         "created_at": "2027-03-01T09:31:00.000+00:00",
         "escalated": False,
+        "briefing_lines": [],
+        "briefing_protected": False,
     }
     assert "message" not in result
 
@@ -134,3 +136,51 @@ def test_an_employee_is_refused_and_nothing_is_read(table: Any) -> None:
     headers = {"x-tenant-id": "acme", "x-employee-id": "e005", "x-role": "employee"}
     result = handler({}, tool_context(headers, "approvals___list_pending_approvals"))
     assert result["status"] == "NOT_ALLOWED"
+
+
+FACTS = {
+    "facts": {
+        "request": {"business_days": 5},
+        "team_overlap": {"peers_off_max": 1, "team_size": 4, "days_with_peers_off": 2},
+        "balance_after": "80.00",
+        "notice": None,
+        "team_events": ["Offsite"],
+    },
+    "flags": [{"code": "TEAM_EVENT", "text": "Team event: Offsite."}],
+    "summary": "One teammate is off.",
+    "summary_status": "ok",
+    "model_id": "m",
+}
+
+
+def store_briefing(table: Any, sent: dict[str, Any], briefing: Any) -> None:
+    table.update_item(
+        Key={"PK": "TENANT#acme#EMP#e005", "SK": f"REQ#2027-04-05#{sent['request_id']}"},
+        UpdateExpression="SET briefing = :b",
+        ExpressionAttributeValues={":b": briefing},
+    )
+
+
+def test_briefing_lines_are_returned_without_the_raw_map(table: Any) -> None:
+    store_briefing(table, book(LIAM, "2027-04-05", "2027-04-09", table), FACTS)
+    [req] = list_pending(SOFIA, table)["requests"]
+    assert req["briefing_protected"] is False
+    assert req["briefing_lines"][-1] == "One teammate is off."
+    assert "Balance after this request: 80.00 hours." in req["briefing_lines"]
+    assert not {"briefing", "model_id", "summary_status"} & set(req)
+
+
+def test_protected_briefing_is_only_the_label(table: Any) -> None:
+    protected = {"label": "approve per policy", "summary_status": "protected"}
+    store_briefing(table, book(LIAM, "2027-04-05", "2027-04-09", table), protected)
+    [req] = list_pending(SOFIA, table)["requests"]
+    assert req["briefing_lines"] == ["approve per policy"]
+    assert req["briefing_protected"] is True
+
+
+@pytest.mark.parametrize("bad", ["text", {"facts": {"team_overlap": {}}}, ["x"]])
+def test_malformed_briefing_omits_lines_and_the_call_succeeds(table: Any, bad: Any) -> None:
+    store_briefing(table, book(LIAM, "2027-04-05", "2027-04-09", table), bad)
+    [req] = list_pending(SOFIA, table)["requests"]
+    assert req["briefing_lines"] == []
+    assert req["briefing_protected"] is False

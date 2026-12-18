@@ -16,6 +16,31 @@ function say(text) {
   status.textContent = text;
 }
 
+function briefing(req) {
+  const lines = Array.isArray(req.briefing_lines) ? req.briefing_lines.filter((l) => typeof l === "string") : [];
+  if (!lines.length) return null;
+  const box = document.createElement("div");
+  box.className = "briefing";
+  const heading = document.createElement("h3");
+  heading.textContent = "Briefing";
+  box.append(heading);
+  if (req.briefing_protected) {
+    const tag = document.createElement("span");
+    tag.className = "briefing-label";
+    tag.textContent = "approve per policy";
+    box.append(tag);
+    return box;
+  }
+  const ul = document.createElement("ul");
+  for (const line of lines) {
+    const li = document.createElement("li");
+    li.textContent = line;
+    ul.append(li);
+  }
+  box.append(ul);
+  return box;
+}
+
 function card(config, req) {
   const item = document.createElement("li");
   const title = document.createElement("h2");
@@ -38,7 +63,10 @@ function card(config, req) {
     button.addEventListener("click", () => decide(config, req.request_id, decision, reason.value, actions));
     actions.append(button);
   }
-  item.append(title, detail, note, label, actions);
+  item.append(title, detail, note);
+  const brief = briefing(req);
+  if (brief) item.append(brief);
+  item.append(label, actions);
   return item;
 }
 

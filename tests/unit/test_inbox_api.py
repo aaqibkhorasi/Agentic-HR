@@ -103,8 +103,28 @@ def test_list_returns_the_queue_and_audits_once(table: Any) -> None:
     [queued] = json.loads(response["body"])["requests"]
     assert queued["request_id"] == request_id
     assert queued["employee"]
+    assert queued["briefing_lines"] == []
     records = [r for r in audit_items(table) if r["tool"] == "list_pending_approvals"]
     assert len(records) == 1
+
+
+def test_list_returns_briefing_lines_and_audit_stays_summary_only(table: Any) -> None:
+    request_id = book(table)
+    [item] = [
+        i for i in table.scan()["Items"] if str(i.get("request_id")) == request_id and "start" in i
+    ]
+    briefing = {"label": "approve per policy", "summary_status": "protected"}
+    table.update_item(
+        Key={"PK": item["PK"], "SK": item["SK"]},
+        UpdateExpression="SET briefing = :b",
+        ExpressionAttributeValues={":b": briefing},
+    )
+    response = handler(event("GET", "/inbox", SOFIA), None)
+    [queued] = json.loads(response["body"])["requests"]
+    assert queued["briefing_lines"] == ["approve per policy"]
+    assert queued["briefing_protected"] is True
+    [record] = [r for r in audit_items(table) if r["tool"] == "list_pending_approvals"]
+    assert "approve per policy" not in json.dumps(record, default=str)
 
 
 def test_non_approver_gets_403_on_both_routes(table: Any, sfn: FakeSfn) -> None:

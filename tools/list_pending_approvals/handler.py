@@ -2,7 +2,8 @@
 
 Takes no arguments. Only managers and HR may call it. The queue is the caller's own
 (GSI1 partition of their employee id, taken from the identity headers only), oldest
-first. The note is included because the employee wrote it for the approver. The task token and
+first. The note is included because the employee wrote it for the approver.
+The stored manager briefing is returned as display lines only. The task token and
 execution id of the approval workflow are never returned.
 """
 
@@ -14,6 +15,7 @@ from datetime import UTC, datetime
 from typing import Any, Final
 
 from auth.pre_token import Identity
+from rules.briefing import stored_lines
 from tools.shared.audit import put_audit
 from tools.shared.errors import guarded
 from tools.shared.hours import hours
@@ -41,6 +43,17 @@ def _employee_id(item: dict[str, Any]) -> str:
     return str(item["PK"]).rsplit("#EMP#", 1)[1]
 
 
+def _briefing_view(item: dict[str, Any]) -> dict[str, Any]:
+    """Display lines of the stored briefing; never raises, never returns the raw map."""
+    stored = item.get("briefing")
+    protected = isinstance(stored, dict) and stored.get("summary_status") == "protected"
+    try:
+        lines = stored_lines(stored) if stored is not None else []
+    except (KeyError, TypeError, ValueError):
+        lines = []
+    return {"briefing_lines": lines, "briefing_protected": protected}
+
+
 def list_pending(identity: Identity, table: Any) -> dict[str, Any]:
     if identity.role not in APPROVER_ROLES:
         return not_allowed()
@@ -59,6 +72,7 @@ def list_pending(identity: Identity, table: Any) -> dict[str, Any]:
             "note": i.get("note", ""),
             "created_at": i["created_at"],
             "escalated": "escalated_at" in i,
+            **_briefing_view(i),
         }
         for i in items[:MAX_PENDING]
     ]
