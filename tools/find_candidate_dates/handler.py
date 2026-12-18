@@ -228,8 +228,6 @@ def find_dates(
         # Own balance only: how many hours the cheapest window needs against what is available.
         available = int(bal["hours_available"])
         result["balance"] = {
-            "available_hours": available,
-            "needed_hours": search.needed_hours,
             "available_hours_display": hours(available),
             "needed_hours_display": hours(search.needed_hours),
             "short_by_hours_display": hours(max(search.needed_hours - available, 0)),

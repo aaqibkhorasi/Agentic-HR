@@ -254,12 +254,11 @@ def test_balance_net_of_pending_limits_the_windows(table: Any) -> None:
     assert result["refusals"]["INSUFFICIENT_BALANCE"] == result["considered"]
     assert "message" in result
     assert result["balance"] == {
-        "available_hours": 400,
-        "needed_hours": 4000,
         "available_hours_display": "4.00",
         "needed_hours_display": "40.00",
         "short_by_hours_display": "36.00",
     }
+    assert not any(isinstance(v, int) for v in result["balance"].values())
 
 
 def test_no_balance_field_when_a_window_fits(table: Any) -> None:

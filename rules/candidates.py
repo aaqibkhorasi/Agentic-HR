@@ -97,7 +97,9 @@ def find_candidates(
         )
         if not decision.allowed:
             refusals.update(v.code for v in decision.violations)
-            if any(v.code == "INSUFFICIENT_BALANCE" for v in decision.violations):
+            if [v.code for v in decision.violations] == ["INSUFFICIENT_BALANCE"]:
+                # Short on balance only: a window that is also refused for another reason
+                # would not be bookable with more hours, so its cost says nothing useful.
                 short_hours.append(decision.hours)
             continue
         allowed.append(_candidate(policy, window, start, end, decision.hours, team_load, events))

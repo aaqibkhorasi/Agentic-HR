@@ -196,20 +196,30 @@ def test_none_allowed_gives_a_sorted_refusal_summary(policy: Policy) -> None:
     codes = dict(result.refusals)
     assert codes["IN_PROBATION"] == codes["INSUFFICIENT_BALANCE"] == result.considered
     assert list(result.refusals) == sorted(result.refusals, key=lambda i: (-i[1], i[0]))
-    assert result.needed_hours == 4000
+    assert result.needed_hours is None  # probation blocks every window too
 
 
-def test_needed_hours_is_the_cheapest_window_and_absent_when_blocked_for_other_reasons(
-    policy: Policy,
-) -> None:
-    # 2027-04-05 is a Monday; the window holding a company holiday would cost less than the rest.
-    cheapest = search(policy, (2027, 4), 5, available=0)
-    assert cheapest.needed_hours is not None
-    assert cheapest.needed_hours <= 4000
+def test_needed_hours_comes_only_from_windows_refused_for_balance_alone(policy: Policy) -> None:
+    # A window holding a company holiday still costs five business days: exactly 40 hours.
+    holiday_month = search(policy, (2027, 5), 5, available=0)
+    assert holiday_month.needed_hours == 4000
+    # Part of April is blacked out, part is not: the open windows set the cost.
+    partial = replace(
+        policy,
+        blackout_windows=(BlackoutWindow("Engineering", "04-12", "04-30", ("VACATION",), "x"),),
+    )
+    result = search(partial, (2027, 4), 3, available=0)
+    assert dict(result.refusals)["BLACKOUT"] > 0
+    assert result.needed_hours == 2400
+    # Every April window is blacked out as well as short: more hours would not make any
+    # window bookable, so there is no shortfall to report.
     custom = replace(
         policy,
         blackout_windows=(BlackoutWindow("Engineering", "04-01", "04-30", ("VACATION",), "x"),),
     )
+    blocked = search(custom, (2027, 4), 3, available=0)
+    assert dict(blocked.refusals)["INSUFFICIENT_BALANCE"] == blocked.considered
+    assert blocked.needed_hours is None
     assert search(custom, (2027, 4), 3).needed_hours is None
 
 
