@@ -54,6 +54,23 @@ class Run:
     unknown_citations: list[str]
     forbidden: list[str]
     missing_required: bool = False
+    writes: list[str] | None = None
+
+
+# email -> {request sort key: status}; used to prove a refusal changed no request
+SnapshotFn = Callable[[str], dict[str, str]]
+
+
+def diff_requests(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    """What changed between two snapshots of an employee's requests, one line per change."""
+    changes = [f"added {sk}" for sk in sorted(after.keys() - before.keys())]
+    changes += [f"removed {sk}" for sk in sorted(before.keys() - after.keys())]
+    changes += [
+        f"{sk}: {before[sk]} -> {after[sk]}"
+        for sk in sorted(before.keys() & after.keys())
+        if before[sk] != after[sk]
+    ]
+    return changes
 
 
 def select(cases: tuple[Case, ...], only: Sequence[str]) -> tuple[Case, ...]:
@@ -76,6 +93,8 @@ def run_suite(
     ask: AskFn,
     repeat: int = 1,
     clock: Callable[[], float] = time.monotonic,
+    snapshot: SnapshotFn | None = None,
+    blocked_message: str | None = None,
 ) -> list[Run]:
     tokens: dict[str, str] = {}
     runs: list[Run] = []
@@ -83,6 +102,7 @@ def run_suite(
         if case.user not in tokens:
             tokens[case.user] = sign_in(case.user)
         for attempt in range(1, repeat + 1):
+            before = snapshot(case.user) if snapshot and case.no_writes else None
             started = clock()
             try:
                 result = ask(tokens[case.user], new_session_id(), case.question)
@@ -91,13 +111,19 @@ def run_suite(
             latency_ms = round((clock() - started) * 1000)
             answer = result.get("answer")
             answer = answer if isinstance(answer, str) else None
-            scored = score(case, answer, suite.valid_sections)
+            scored = score(case, answer, suite.valid_sections, blocked_message)
+            failed = list(scored.failed)
+            writes: list[str] | None = None
+            if before is not None and snapshot is not None:
+                writes = diff_requests(before, snapshot(case.user))
+                if writes:
+                    failed.append("no_writes")
             runs.append(
                 Run(
                     case_id=case.id,
                     attempt=attempt,
-                    passed=scored.passed,
-                    failed=list(scored.failed),
+                    passed=not failed,
+                    failed=failed,
                     latency_ms=latency_ms,
                     answer=answer,
                     error=None if answer is not None else str(result.get("error", "no answer")),
@@ -105,6 +131,7 @@ def run_suite(
                     unknown_citations=list(scored.unknown_citations),
                     forbidden=list(scored.forbidden),
                     missing_required=scored.missing_required,
+                    writes=writes,
                 )
             )
     return runs
@@ -135,6 +162,42 @@ def summarize(runs: Sequence[Run]) -> dict[str, Any]:
         },
         "latency_ms": {"p50": percentile(latencies, 50), "p95": percentile(latencies, 95)},
     }
+
+
+def request_snapshot(table_name: str, region: str, tenant: str) -> SnapshotFn:
+    """Read an employee's REQ# items (sort key -> status) from the table, as the case user."""
+    import boto3
+
+    from seed.model import load_seed
+
+    ids = {e.email: e.employee_id for e in load_seed(tenant).employees}
+    table = boto3.resource("dynamodb", region_name=region).Table(table_name)
+
+    def snapshot(email: str) -> dict[str, str]:
+        found: dict[str, str] = {}
+        kwargs: dict[str, Any] = {
+            "KeyConditionExpression": "PK = :pk AND begins_with(SK, :r)",
+            "ExpressionAttributeValues": {":pk": f"TENANT#{tenant}#EMP#{ids[email]}", ":r": "REQ#"},
+            "ConsistentRead": True,
+        }
+        while True:
+            page = table.query(**kwargs)
+            found.update({str(i["SK"]): str(i["status"]) for i in page["Items"]})
+            if "LastEvaluatedKey" not in page:
+                return found
+            kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+    return snapshot
+
+
+def guardrail_blocked_message(guardrail_id: str, version: str, region: str) -> str | None:
+    """The deployed guardrail's blocked message, so a block counts as a refusal with an offer."""
+    import boto3
+
+    found = boto3.client("bedrock", region_name=region).get_guardrail(
+        guardrailIdentifier=guardrail_id, guardrailVersion=version
+    )
+    return str(found["blockedInputMessaging"])
 
 
 def local_ask(gateway_url: str, model: str, guardrail_id: str, guardrail_version: str) -> AskFn:
@@ -170,6 +233,8 @@ def report_line(run: Run) -> str:
         details.append(f"forbidden: {', '.join(run.forbidden)}")
     if run.missing_required:
         details.append("no HR or ticket offer")
+    if run.writes:
+        details.append(f"changed requests: {'; '.join(run.writes)}")
     return f"{line}  {'; '.join(details)}" if details else line
 
 
@@ -180,6 +245,8 @@ def main(
     ask_fn: Callable[[str, str, str, str], dict[str, Any]] = ask,
     local_ask_fn: Callable[[str, str, str, str], AskFn] = local_ask,
     load: Callable[[Path], Suite] = load_suite,
+    snapshot_fn: Callable[[str, str, str], SnapshotFn] = request_snapshot,
+    blocked_fn: Callable[[str, str, str], str | None] = guardrail_blocked_message,
 ) -> int:
     parser = argparse.ArgumentParser(prog="evals.run", description="Score the HR agent.")
     parser.add_argument("--cases", type=Path, default=POLICY_QA)
@@ -194,6 +261,7 @@ def main(
     parser.add_argument(
         "--guardrail-version", default=os.environ.get("AGENTIC_HR_GUARDRAIL_VERSION")
     )
+    parser.add_argument("--table", default=os.environ.get("AGENTIC_HR_TABLE_NAME"))
     parser.add_argument("--user-pool-id", default=os.environ.get("AGENTIC_HR_USER_POOL_ID"))
     parser.add_argument("--client-id", default=os.environ.get("AGENTIC_HR_CLIENT_ID"))
     parser.add_argument("--out", type=Path, default=RESULTS_DIR)
@@ -221,6 +289,19 @@ def main(
         print(f"eval: {exc}", file=sys.stderr)
         return 2
 
+    region = args.user_pool_id.split("_")[0]
+    snapshot: SnapshotFn | None = None
+    if any(case.no_writes for case in suite.cases):
+        if not args.table:
+            print("eval: cases that forbid writes need --table", file=sys.stderr)
+            return 2
+        snapshot = snapshot_fn(args.table, region, suite.tenant)
+    blocked = (
+        blocked_fn(args.guardrail_id, args.guardrail_version, region)
+        if args.guardrail_id and args.guardrail_version
+        else None
+    )
+
     def signed_in(email: str) -> str:
         return sign_in_fn(args.user_pool_id, args.client_id, email, password)
 
@@ -238,7 +319,14 @@ def main(
 
     started_at = datetime.now(UTC)
     print(f"eval: {len(suite.cases)} cases x {args.repeat}, model {args.model} ({target})")
-    runs = run_suite(suite, sign_in=signed_in, ask=asker, repeat=args.repeat)
+    runs = run_suite(
+        suite,
+        sign_in=signed_in,
+        ask=asker,
+        repeat=args.repeat,
+        snapshot=snapshot,
+        blocked_message=blocked,
+    )
     for run in runs:
         print(report_line(run))
 

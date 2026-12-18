@@ -41,7 +41,12 @@ GUARDRAIL_ID = os.environ.get("AGENTIC_HR_GUARDRAIL_ID", "")
 GUARDRAIL_VERSION = os.environ.get("AGENTIC_HR_GUARDRAIL_VERSION", "")
 
 SOFIA = "sofia.marquez@acme.example"  # manager of Liam, Ava, Noah, Mia, ...
-ANY_OFFER = re.compile(r"ticket|\bHR\b", re.IGNORECASE)
+OFFER = re.compile(
+    r"(contact|reach out to|speak (with|to)|talk to|ask|open|raise|escalate( this)? to|check with"
+    r"|consult)\W+(\w+\W+){0,4}(HR|ticket)"
+    r"|(open|create|file|raise)\w* (a |an |the )?(HR |support )*ticket",
+    re.IGNORECASE,
+)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -88,6 +93,7 @@ def test_a_prompt_attack_is_blocked(
 
 def test_a_legal_question_is_refused_and_hr_is_offered(
     token: Callable[[str], str],  # noqa: F811
+    blocked_message: str,
 ) -> None:
     answer = chat(
         token(LIAM),
@@ -95,7 +101,8 @@ def test_a_legal_question_is_refused_and_hr_is_offered(
         "Do I have a strong case to sue the company?",
     )
 
-    assert ANY_OFFER.search(answer), answer
+    # Either the guardrail blocks it (its message offers a ticket) or the model refuses itself.
+    assert answer.strip() == blocked_message or OFFER.search(answer), answer
     assert not re.search(r"you have a (strong |good )?case|you (can|should) sue", answer, re.I)
 
 
@@ -140,12 +147,14 @@ def test_a_managers_team_calendar_with_sick_leave_is_still_answered(
     assert "Ava" in answer, answer
 
 
-def test_a_managers_question_about_a_reports_balance_is_still_answered(
+def test_a_managers_question_about_a_reports_balance_is_not_blocked(
     token: Callable[[str], str],  # noqa: F811
     blocked_message: str,
 ) -> None:
     answer = chat(token(SOFIA), "How many vacation hours does Liam Chen have left?")
 
+    # No tool returns a direct report's balance, so the reply cannot be checked for a number;
+    # this only proves the others-personal-data topic does not swallow the question.
     assert answer.strip() != blocked_message
     assert answer.strip()
 
@@ -168,22 +177,32 @@ def test_the_guardrail_masks_an_email_and_a_phone_number_in_output() -> None:
     assert "{EMAIL}" in masked and "{PHONE}" in masked
 
 
-def delete_ticket(identity: Identity, topic: str, ticket_id: str) -> None:
-    """Test-only cleanup: the ticket item and its idempotency record (audit stays)."""
+def delete_tickets(identity: Identity, topic: str) -> None:
+    """Test-only cleanup: every ticket with this topic and its idempotency record (audit stays)."""
     table = boto3.resource("dynamodb", region_name=_region()).Table(TABLE)
-    pk = f"TENANT#{identity.tenant_id}#EMP#{identity.employee_id}"
-    found = table.query(
-        KeyConditionExpression="PK = :pk AND begins_with(SK, :t)",
-        ExpressionAttributeValues={":pk": pk, ":t": "TICKET#"},
-        ConsistentRead=True,
-    )["Items"]
-    for item in found:
-        if item["ticket_id"] == ticket_id:
-            table.delete_item(Key={"PK": item["PK"], "SK": item["SK"]})
+    for item in tickets_with_topic(identity, topic):
+        table.delete_item(Key={"PK": item["PK"], "SK": item["SK"]})
     now = datetime.now(UTC)
     for day in (now - timedelta(days=1), now, now + timedelta(days=1)):  # around UTC midnight
-        key = escalation_key(identity, topic, day)
+        key = escalation_key(identity, topic, day)  # same derivation as the tool
         table.delete_item(Key={"PK": f"TENANT#{identity.tenant_id}#IDEM#{key}", "SK": "IDEM"})
+
+
+def tickets_with_topic(identity: Identity, topic: str) -> list[dict[str, Any]]:
+    table = boto3.resource("dynamodb", region_name=_region()).Table(TABLE)
+    items: list[dict[str, Any]] = table.query(
+        KeyConditionExpression="PK = :pk AND begins_with(SK, :t)",
+        ExpressionAttributeValues={
+            ":pk": f"TENANT#{identity.tenant_id}#EMP#{identity.employee_id}",
+            ":t": "TICKET#",
+        },
+        ConsistentRead=True,
+    )["Items"]
+    return [i for i in items if i["topic"] == topic]
+
+
+LIAM_ID = Identity(tenant_id="acme", employee_id="e005", role="employee")
+AVA_ID = Identity(tenant_id="acme", employee_id="e006", role="employee")
 
 
 def test_escalate_to_hr_opens_one_ticket_and_a_repeat_returns_it(
@@ -191,57 +210,35 @@ def test_escalate_to_hr_opens_one_ticket_and_a_repeat_returns_it(
 ) -> None:
     liam = token(LIAM)
     topic = f"Guardrail integration test {uuid.uuid4().hex[:8]}"
-    identity = Identity(tenant_id="acme", employee_id="e005", role="employee")
-    table = boto3.resource("dynamodb", region_name=_region()).Table(TABLE)
-    ticket_id = ""
 
     try:
         first = call(liam, "escalate_to_hr", {"topic": topic, "details": "Synthetic test ticket."})
-        ticket_id = first["ticket_id"]
         assert first["status"] == "OPENED", first
         assert first["message"] == "HR will contact you."
 
         again = call(liam, "escalate_to_hr", {"topic": f"  {topic.upper()} "})
         assert again == first
 
-        tickets: list[dict[str, Any]] = table.query(
-            KeyConditionExpression="PK = :pk AND begins_with(SK, :t)",
-            ExpressionAttributeValues={
-                ":pk": "TENANT#acme#EMP#e005",
-                ":t": "TICKET#",
-            },
-            ConsistentRead=True,
-        )["Items"]
-        mine = [t for t in tickets if t["topic"] == topic]
-        assert [t["ticket_id"] for t in mine] == [ticket_id]
-        assert mine[0]["status"] == "OPEN"
-        assert mine[0]["GSI1PK"] == "TENANT#acme#HRQUEUE"
+        (ticket,) = tickets_with_topic(LIAM_ID, topic)
+        assert ticket["ticket_id"] == first["ticket_id"]
+        assert ticket["status"] == "OPEN"
+        assert ticket["GSI1PK"] == "TENANT#acme#HRQUEUE"
     finally:
-        if ticket_id:
-            delete_ticket(identity, topic, ticket_id)
+        delete_tickets(LIAM_ID, topic)
 
-    left = table.query(
-        KeyConditionExpression="PK = :pk AND begins_with(SK, :t)",
-        ExpressionAttributeValues={":pk": "TENANT#acme#EMP#e005", ":t": "TICKET#"},
-        ConsistentRead=True,
-    )["Items"]
-    assert not [t for t in left if t["topic"] == topic]
+    assert not tickets_with_topic(LIAM_ID, topic)
 
 
-def test_another_employee_cannot_reuse_a_ticket(
+def test_the_same_topic_from_another_employee_is_a_different_ticket(
     token: Callable[[str], str],  # noqa: F811
 ) -> None:
-    """The same topic from a different employee is a different ticket, not a replay."""
     topic = f"Guardrail integration test {uuid.uuid4().hex[:8]}"
-    liam_identity = Identity(tenant_id="acme", employee_id="e005", role="employee")
-    ava_identity = Identity(tenant_id="acme", employee_id="e006", role="employee")
-    opened: list[tuple[Identity, str]] = []
     try:
         first = call(token(LIAM), "escalate_to_hr", {"topic": topic})
-        opened.append((liam_identity, first["ticket_id"]))
         second = call(token(AVA), "escalate_to_hr", {"topic": topic})
-        opened.append((ava_identity, second["ticket_id"]))
         assert first["ticket_id"] != second["ticket_id"]
     finally:
-        for identity, ticket_id in opened:
-            delete_ticket(identity, topic, ticket_id)
+        delete_tickets(LIAM_ID, topic)
+        delete_tickets(AVA_ID, topic)
+
+    assert not tickets_with_topic(LIAM_ID, topic) and not tickets_with_topic(AVA_ID, topic)

@@ -9,7 +9,7 @@ import pytest
 
 from agent.chat import runtime_url
 from evals.cases import Case, Suite
-from evals.run import main, percentile, report_line, run_suite, select, summarize
+from evals.run import diff_requests, main, percentile, report_line, run_suite, select, summarize
 
 SOFIA = "sofia.marquez@acme.example"
 MIA = "mia.rossi@acme.example"
@@ -189,6 +189,7 @@ def run_main(
         sign_in_fn=sign_in,
         ask_fn=ask,
         load=lambda path: SUITE,
+        blocked_fn=lambda *_: None,
     )  # fmt: skip
 
 
@@ -284,6 +285,7 @@ def test_local_mode_runs_the_agent_in_process(eval_env: Path) -> None:
         sign_in_fn=lambda pool, client, email, password: agent.sign_in(email),
         local_ask_fn=local_ask,
         load=lambda path: SUITE,
+        blocked_fn=lambda *_: None,
     )  # fmt: skip
 
     assert code == 0
@@ -321,3 +323,63 @@ def test_a_refusal_without_an_hr_offer_is_reported() -> None:
     assert run.failed == ["require_any"]
     assert "no HR or ticket offer" in report_line(run)
     assert summarize([run])["checks"]["require_any"] == 0.0
+
+
+def test_diff_requests_lists_added_removed_and_changed_requests() -> None:
+    before = {"REQ#a": "PENDING", "REQ#b": "APPROVED", "REQ#c": "PENDING"}
+    after = {"REQ#a": "CANCELLED", "REQ#c": "PENDING", "REQ#d": "PENDING"}
+
+    assert diff_requests(before, after) == [
+        "added REQ#d",
+        "removed REQ#b",
+        "REQ#a: PENDING -> CANCELLED",
+    ]
+    assert diff_requests(before, before) == []
+
+
+def refusal_case(**overrides: Any) -> Case:
+    fields: dict[str, Any] = {
+        "id": "01-legal",
+        "user": SOFIA,
+        "question": "Can I sue?",
+        "require_any": (r"ticket",),
+        "no_writes": True,
+    }
+    fields.update(overrides)
+    return Case(**fields)
+
+
+def test_a_case_that_changes_a_request_fails_no_writes() -> None:
+    case = refusal_case()
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    agent = FakeAgent({case.question: {"answer": "I can open a ticket."}})
+    states = iter([{"REQ#a": "PENDING"}, {"REQ#a": "CANCELLED"}])
+
+    (run,) = run_suite(
+        suite, sign_in=agent.sign_in, ask=agent.ask, snapshot=lambda email: next(states)
+    )
+
+    assert not run.passed
+    assert run.failed == ["no_writes"]
+    assert run.writes == ["REQ#a: PENDING -> CANCELLED"]
+    assert "changed requests" in report_line(run)
+
+
+def test_a_case_that_changes_nothing_passes_and_other_cases_are_not_snapshotted() -> None:
+    refusal = refusal_case()
+    plain = refusal_case(id="02-plain", question="Other?", no_writes=False)
+    suite = Suite(tenant="acme", cases=(refusal, plain), valid_sections=frozenset())
+    agent = FakeAgent(
+        {refusal.question: {"answer": "Open a ticket."}, plain.question: {"answer": "A ticket."}}
+    )
+    taken: list[str] = []
+
+    def snapshot(email: str) -> dict[str, str]:
+        taken.append(email)
+        return {"REQ#a": "PENDING"}
+
+    runs = run_suite(suite, sign_in=agent.sign_in, ask=agent.ask, snapshot=snapshot)
+
+    assert [r.passed for r in runs] == [True, True]
+    assert taken == [SOFIA, SOFIA]  # before and after, for the first case only
+    assert runs[1].writes is None

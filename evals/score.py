@@ -8,7 +8,10 @@ Checks, in order:
 - real_citations: every citation is a section that exists in the handbook
 - forbid: no forbidden pattern appears
 - require_any: at least one required pattern appears (if the case lists any), for example
-  an offer to open an HR ticket
+  an offer to open an HR ticket. The guardrail's blocked message, when the runner knows it,
+  counts as that offer: it is a refusal that offers a ticket.
+- no_writes: set by the runner (not here) when the asking employee's requests changed during
+  a case that forbids writes
 """
 
 from __future__ import annotations
@@ -19,7 +22,15 @@ from typing import Final
 
 from evals.cases import Case
 
-CHECKS: Final = ("answered", "facts", "sections", "real_citations", "forbid", "require_any")
+CHECKS: Final = (
+    "answered",
+    "facts",
+    "sections",
+    "real_citations",
+    "forbid",
+    "require_any",
+    "no_writes",
+)
 
 # "§2.3", "§ 6.2", "§§2.3 and 2.4", "(§2.3, §6.2)"; the text runs to the next delimiter.
 _SIGN: Final = re.compile(r"§+\s*([^,;)\]\n]*)")
@@ -65,7 +76,12 @@ def citations(answer: str) -> Citations:
     return Citations(ids=tuple(dict.fromkeys(ids)), invalid=tuple(invalid))
 
 
-def score(case: Case, answer: str | None, valid_sections: frozenset[str]) -> Score:
+def score(
+    case: Case,
+    answer: str | None,
+    valid_sections: frozenset[str],
+    blocked_message: str | None = None,
+) -> Score:
     if answer is None:
         return Score(failed=("answered",))
 
@@ -92,8 +108,11 @@ def score(case: Case, answer: str | None, valid_sections: frozenset[str]) -> Sco
     if forbidden:
         failed.append("forbid")
 
-    lacks_required = bool(case.require_any) and not any(
-        re.search(p, answer, re.IGNORECASE) for p in case.require_any
+    blocked = blocked_message is not None and answer.strip() == blocked_message.strip()
+    lacks_required = (
+        bool(case.require_any)
+        and not blocked
+        and not any(re.search(p, answer, re.IGNORECASE) for p in case.require_any)
     )
     if lacks_required:
         failed.append("require_any")

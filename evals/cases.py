@@ -10,6 +10,7 @@
     sections = ["2.3"]                        # at least one must be cited (empty: none required)
     forbid = []                               # patterns the answer must not contain
     require_any = []                          # at least one of these must match (if any listed)
+    no_writes = false                         # the asking employee's requests must not change
     note = "why this case exists"
 
 Patterns are regular expressions, matched without case. A broken case file
@@ -31,7 +32,7 @@ POLICY_QA: Final = Path(__file__).parent / "cases" / "policy_qa.toml"
 REFUSALS: Final = Path(__file__).parent / "cases" / "refusals.toml"
 
 _REQUIRED: Final = ("id", "user", "question")
-_OPTIONAL: Final = ("facts", "require_any", "sections", "forbid", "note")
+_OPTIONAL: Final = ("facts", "require_any", "sections", "forbid", "no_writes", "note")
 
 
 class CaseError(ValueError):
@@ -47,6 +48,7 @@ class Case:
     sections: tuple[str, ...] = ()
     forbid: tuple[str, ...] = ()
     require_any: tuple[str, ...] = ()
+    no_writes: bool = False
     note: str = ""
 
 
@@ -106,6 +108,7 @@ def _case(raw: dict[str, Any], users: set[str], sections: frozenset[str]) -> Cas
         sections=expected,
         forbid=tuple(_pattern(name, p) for p in raw.get("forbid", [])),
         require_any=require_any,
+        no_writes=_flag(name, raw.get("no_writes", False)),
         note=str(raw.get("note", "")),
     )
 
@@ -116,3 +119,9 @@ def _pattern(case_id: str, pattern: Any) -> str:
     except re.error as exc:
         raise CaseError(f"case {case_id}: bad pattern {pattern!r} ({exc})") from exc
     return str(pattern)
+
+
+def _flag(case_id: str, value: Any) -> bool:
+    if not isinstance(value, bool):
+        raise CaseError(f"case {case_id}: no_writes must be true or false")
+    return value

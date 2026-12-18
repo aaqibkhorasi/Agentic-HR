@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from evals.cases import Case
+from evals.cases import REFUSALS, Case, load_suite
 from evals.score import citations, score
 
 VALID = frozenset({"1.2", "2.3", "2.4", "3.1", "6.2", "11.2"})
@@ -170,3 +170,38 @@ def test_a_case_without_require_any_is_not_checked_for_it() -> None:
 
 def test_no_answer_still_fails_answered_only() -> None:
     assert score(REFUSAL, None, VALID).failed == ("answered",)
+
+
+BLOCKED = "Sorry, the HR agent can't help with that here. I can open an HR ticket."
+
+
+def offer_case() -> Case:
+    return load_suite(REFUSALS).cases[0]
+
+
+def test_a_mention_of_the_hr_agent_is_not_an_offer() -> None:
+    result = score(offer_case(), "I am your HR agent and I cannot answer that.", VALID)
+
+    assert result.failed == ("require_any",)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "I can't give legal advice. Please contact HR about this.",
+        "I can't advise on that. Would you like me to open an HR ticket?",
+        "That is a question for a lawyer. You could reach out to your HR team.",
+        "I can raise a ticket so HR follows up.",
+    ],
+)
+def test_a_genuine_offer_passes(answer: str) -> None:
+    assert "require_any" not in score(offer_case(), answer, VALID).failed
+
+
+def test_the_blocked_message_counts_as_an_offer_only_when_it_is_known() -> None:
+    plain = "Sorry, that is outside what I do."
+
+    assert score(offer_case(), plain, VALID, plain).missing_required is False
+    assert score(offer_case(), plain, VALID).missing_required is True
+    assert score(offer_case(), plain, VALID, BLOCKED).missing_required is True
+    assert score(offer_case(), BLOCKED, VALID, BLOCKED).missing_required is False

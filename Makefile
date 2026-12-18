@@ -58,7 +58,8 @@ eval:
 	model=$${MODEL:-$$(terraform -chdir=infra/envs/dev output -raw model_id)} && \
 	guardrail=$$(terraform -chdir=infra/envs/dev output -raw guardrail_id) && \
 	guardrailversion=$$(terraform -chdir=infra/envs/dev output -raw guardrail_version) && \
-	uv run python -m evals.run --model $$model --guardrail-id $$guardrail \
+	table=$$(terraform -chdir=infra/envs/dev output -raw table_name) && \
+	uv run python -m evals.run --model $$model --guardrail-id $$guardrail --table $$table \
 		--guardrail-version $$guardrailversion --user-pool-id $$pool --client-id $$client \
 		--runtime-arn $$runtime --gateway-url $$gateway $(if $(DIRECT),,--api-url $$api) \
 		--cases evals/cases/$(or $(SUITE),policy_qa).toml \
