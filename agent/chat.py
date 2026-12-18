@@ -6,8 +6,11 @@ Signs in with Cognito (password from AGENTIC_HR_DEMO_PASSWORD) and posts the
 question with the access token to the chat API (--api-url), or straight to the
 AgentCore Runtime (--runtime-arn) when no API URL is given. Both take the same
 request: the runtime's session header passes through API Gateway unchanged.
-Pass --session to continue a conversation. Never prints the token or the
-password.
+Pass --session to continue a conversation. When the agent has prepared an
+action (a booking, a cancellation, a decision or an HR ticket) the action is
+printed and you are asked to confirm it; --yes confirms without asking. A yes
+calls the API's confirm route with the same token, then sends "Confirmed." in
+the same session. Never prints the token or the password.
 """
 
 from __future__ import annotations
@@ -78,16 +81,85 @@ def ask(url: str, token: str, session_id: str, prompt: str) -> dict[str, Any]:
         return {"error": f"HTTP {exc.code}"}
 
 
+def confirm_action(api_url: str, token: str, action_id: str) -> int:
+    """Press Confirm: POST the action id to the API's confirm route; return the HTTP status."""
+    base = api_url.rstrip("/").removesuffix("/chat")
+    request = urllib.request.Request(
+        f"{base}/actions/{urllib.parse.quote(action_id, safe='')}/confirm",
+        data=b"{}",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            status: int = response.status
+            return status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+
+
+def describe_action(pending: dict[str, Any]) -> str:
+    """The prepared action as lines for a person: hours shown as hours (stored x 100)."""
+    lines = [f"Action: {str(pending.get('tool', 'action')).replace('_', ' ')}"]
+    action = pending.get("action")
+    for key, value in (action if isinstance(action, dict) else {}).items():
+        if key == "hours" and isinstance(value, int) and not isinstance(value, bool):
+            value = f"{value / 100:g}"
+        lines.append(f"  {key.replace('_', ' ')}: {value}")
+    return "\n".join(lines)
+
+
+def confirm_pending(
+    result: dict[str, Any],
+    *,
+    api_url: str | None,
+    token: str,
+    session_id: str,
+    auto_yes: bool,
+    ask_fn: Callable[[str, str, str, str], dict[str, Any]],
+    ask_url: str,
+    confirm_fn: Callable[[str, str, str], int],
+    input_fn: Callable[[str], str],
+) -> dict[str, Any] | None:
+    """Show a pending action, confirm it on a yes, and return the reply to "Confirmed."
+
+    Returns None when there is nothing to confirm or the action was not confirmed.
+    """
+    pending = result.get("pending_action")
+    if not isinstance(pending, dict):
+        return None
+    print(describe_action(pending))
+    if not api_url:
+        print("Cannot confirm without --api-url; the action was not carried out.")
+        return None
+    if not auto_yes and input_fn("Confirm? [y/N] ").strip().lower() not in ("y", "yes"):
+        print("Not confirmed; nothing was done.")
+        return None
+    status = confirm_fn(api_url, token, str(pending.get("action_id")))
+    if status == 404:
+        print("That action expired or was already used. Ask again to start over.")
+        return None
+    if status != 200:
+        print(f"Could not confirm (HTTP {status}).")
+        return None
+    return ask_fn(ask_url, token, session_id, "Confirmed.")
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
     sign_in_fn: Callable[[str, str, str, str], str] = sign_in,
     ask_fn: Callable[[str, str, str, str], dict[str, Any]] = ask,
+    confirm_fn: Callable[[str, str, str], int] = confirm_action,
+    input_fn: Callable[[str], str] = input,
 ) -> int:
     parser = argparse.ArgumentParser(prog="agent.chat", description="Ask the HR agent.")
     parser.add_argument("email")
     parser.add_argument("prompt")
     parser.add_argument("--session", help="continue a conversation (session id)")
+    parser.add_argument(
+        "--yes", action="store_true", help="confirm prepared actions without asking"
+    )
     parser.add_argument("--api-url", default=os.environ.get("AGENTIC_HR_API_URL"))
     parser.add_argument("--runtime-arn", default=os.environ.get("AGENTIC_HR_RUNTIME_ARN"))
     parser.add_argument("--user-pool-id", default=os.environ.get("AGENTIC_HR_USER_POOL_ID"))
@@ -105,8 +177,25 @@ def main(
 
     token = sign_in_fn(args.user_pool_id, args.client_id, args.email, password)
     session_id = args.session or new_session_id()
-    result = ask_fn(endpoint(args.api_url, args.runtime_arn), token, session_id, args.prompt)
+    url = endpoint(args.api_url, args.runtime_arn)
+    result = ask_fn(url, token, session_id, args.prompt)
     print(result.get("answer") or f"error: {result.get('error', 'no answer')}")
+    if "answer" in result:
+        followup = confirm_pending(
+            result,
+            api_url=args.api_url,
+            token=token,
+            session_id=session_id,
+            auto_yes=args.yes,
+            ask_fn=ask_fn,
+            ask_url=url,
+            confirm_fn=confirm_fn,
+            input_fn=input_fn,
+        )
+        if followup is not None:
+            print(followup.get("answer") or f"error: {followup.get('error', 'no answer')}")
+            if "answer" not in followup:
+                return 1
     print(f"(session {session_id})", file=sys.stderr)
     return 0 if "answer" in result else 1
 

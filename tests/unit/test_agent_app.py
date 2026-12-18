@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -621,3 +622,101 @@ def test_the_guardrail_blocked_message_passes_through_strip_thinking_unchanged()
     )
 
     assert module.strip_thinking(blocked) == blocked
+
+
+def _proposal_turn(
+    results: list[tuple[str, str, dict[str, Any]]], tail: str = "Please press Confirm."
+) -> list[dict[str, Any]]:
+    """One turn where each (tool name, action id, action) came back as NEEDS_CONFIRMATION."""
+    messages: list[dict[str, Any]] = [{"role": "user", "content": [{"text": "book it"}]}]
+    for index, (name, action_id, action) in enumerate(results):
+        use_id = f"u{index}"
+        body = {
+            "status": "NEEDS_CONFIRMATION",
+            "action_id": action_id,
+            "action": action,
+            "expires_in_seconds": 900,
+        }
+        messages.append(
+            {"role": "assistant", "content": [{"toolUse": {"toolUseId": use_id, "name": name}}]}
+        )
+        messages.append(
+            {
+                "role": "user",
+                "content": [
+                    {"toolResult": {"toolUseId": use_id, "content": [{"text": json.dumps(body)}]}}
+                ],
+            }
+        )
+    messages.append({"role": "assistant", "content": [{"text": tail}]})
+    return messages
+
+
+def test_pending_action_comes_from_the_tool_result() -> None:
+    action = {"start": "2026-12-21", "end": "2026-12-22", "hours": 1600, "note": ""}
+    messages = _proposal_turn([("pto___submit_pto_request", "a" * 32, action)])
+    assert module.pending_action(messages) == {
+        "action_id": "a" * 32,
+        "tool": "submit_pto_request",
+        "action": action,
+    }
+
+
+def test_the_last_pending_action_wins() -> None:
+    messages = _proposal_turn(
+        [
+            ("pto___submit_pto_request", "a" * 32, {"hours": 800}),
+            ("pto___cancel_pto_request", "b" * 32, {"request_id": "r1"}),
+        ]
+    )
+    pending = module.pending_action(messages)
+    assert pending is not None
+    assert (pending["action_id"], pending["tool"]) == ("b" * 32, "cancel_pto_request")
+
+
+def test_a_pending_action_from_an_earlier_turn_is_not_returned() -> None:
+    old = _proposal_turn([("pto___submit_pto_request", "a" * 32, {"hours": 800})])
+    messages = [*old, {"role": "user", "content": [{"text": "thanks"}]}]
+    assert module.pending_action(messages) is None
+
+
+def test_other_tool_results_and_malformed_ones_are_not_pending() -> None:
+    messages = _search_turn('{"status": "OK", "results": []}')
+    assert module.pending_action(messages) is None
+    messages = _search_turn("not json at all NEEDS_CONFIRMATION")
+    assert module.pending_action(messages) is None
+    messages = _search_turn('{"status": "NEEDS_CONFIRMATION", "action_id": 5, "action": []}')
+    assert module.pending_action(messages) is None
+
+
+def test_the_response_carries_the_pending_action() -> None:
+    rec = Recorder()
+    action = {"start": "2026-12-21", "end": "2026-12-21", "hours": 800, "note": "trip"}
+
+    class Proposing(FakeAgent):
+        def __call__(self, prompt: str) -> str:
+            super().__call__(prompt)
+            self.messages = _proposal_turn([("pto___submit_pto_request", "c" * 32, action)])
+            return "Press Confirm to book it."
+
+    rec.agent = lambda tools, messages: Proposing(tools, messages)  # type: ignore[method-assign]
+    result = ask(rec, "book Monday")
+    assert result["answer"] == "Press Confirm to book it."
+    assert result["pending_action"] == {
+        "action_id": "c" * 32,
+        "tool": "submit_pto_request",
+        "action": action,
+    }
+
+
+def test_a_model_that_claims_it_booked_with_no_tool_result_has_no_pending_action() -> None:
+    rec = Recorder()
+
+    class Claiming(FakeAgent):
+        def __call__(self, prompt: str) -> str:
+            super().__call__(prompt)
+            return "Done, I booked it. NEEDS_CONFIRMATION action_id " + "d" * 32
+
+    rec.agent = lambda tools, messages: Claiming(tools, messages)  # type: ignore[method-assign]
+    result = ask(rec, "book Monday")
+    assert "pending_action" not in result

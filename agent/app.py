@@ -58,6 +58,7 @@ RESPONSE_TAG: Final = re.compile(r"</?response\s*>", re.IGNORECASE)
 THINKING_TAG: Final = re.compile(r"</?thinking\s*>", re.IGNORECASE)
 QUOTED_SECTION: Final = re.compile(r'\\?"section\\?"\s*:\s*\\?"(\d+\.\d+)\\?"')
 SEARCH_TOOL: Final = "search_policy"
+NEEDS_CONFIRMATION: Final = "NEEDS_CONFIRMATION"
 
 app = BedrockAgentCoreApp()
 history: dict[str, Messages] = {}
@@ -237,6 +238,57 @@ def unverified_citations(text: str, messages: Messages) -> list[str]:
     return [section for section in cited if section not in returned]
 
 
+def tool_payload(content: Any) -> dict[str, Any] | None:
+    """The JSON object a toolResult's content carries (a json part, or a text part of JSON)."""
+    for part in content if isinstance(content, list) else []:
+        data = part.get("json") if isinstance(part, dict) else None
+        raw = part.get("text") if isinstance(part, dict) else None
+        if data is None and isinstance(raw, str):
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def pending_action(messages: Messages) -> dict[str, Any] | None:
+    """The last NEEDS_CONFIRMATION tool result of the current turn, or None.
+
+    Read from tool output only, never from the model's words, so a reply that claims an action
+    was prepared or done shows nothing. When one turn prepares several actions the last one is
+    returned (the earlier ones expire unused). The result is ``{action_id, tool, action}``.
+    """
+    start = 0
+    for index, message in enumerate(messages):
+        content = message.get("content") or []
+        if message.get("role") == "user" and any("text" in part for part in content):
+            start = index
+    names: dict[str, str] = {}
+    pending: dict[str, Any] | None = None
+    for message in messages[start:]:
+        for part in message.get("content") or []:
+            use = part.get("toolUse")
+            if isinstance(use, dict):
+                names[str(use.get("toolUseId"))] = str(use.get("name")).rsplit("___", 1)[-1]
+            found = part.get("toolResult")
+            if not isinstance(found, dict):
+                continue
+            data = tool_payload(found.get("content"))
+            action_id = data.get("action_id") if data else None
+            action = data.get("action") if data else None
+            if (
+                data
+                and data.get("status") == NEEDS_CONFIRMATION
+                and isinstance(action_id, str)
+                and isinstance(action, dict)
+            ):
+                tool = names.get(str(found.get("toolUseId")), "")
+                pending = {"action_id": action_id, "tool": tool, "action": action}
+    return pending
+
+
 def trim_history(messages: Messages, limit: int = MAX_HISTORY_MESSAGES) -> Messages:
     """Keep the last messages, starting at a user's text so tool pairs stay whole."""
     recent = messages[-limit:]
@@ -254,7 +306,7 @@ def answer(
     *,
     mcp_factory: Callable[[str, str, str | None], Any] | None = None,
     agent_factory: Callable[[list[Any], Messages], Any] | None = None,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     started = time.monotonic()
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
         raise ValueError(f"prompt must be text of 1 to {MAX_PROMPT_CHARS} characters")
@@ -318,11 +370,15 @@ def answer(
         tokens_out=tokens_out,
         latency_ms=elapsed_ms(started),
     )
-    return {"answer": text}
+    response: dict[str, Any] = {"answer": text}
+    pending = pending_action(list(agent.messages))
+    if pending:
+        response["pending_action"] = pending
+    return response
 
 
 @app.entrypoint
-def invoke(payload: dict[str, Any], context: Any) -> dict[str, str]:
+def invoke(payload: dict[str, Any], context: Any) -> dict[str, Any]:
     authorization = header(getattr(context, "request_headers", None) or {}, "Authorization")
     try:
         return answer(

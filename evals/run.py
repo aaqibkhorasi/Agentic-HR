@@ -11,6 +11,10 @@ and --model only labels the report. With --local the agent runs on this
 machine with --model, still calling the real gateway with a real token, so
 models can be compared without a redeploy.
 
+A case with `confirm = true` presses Confirm on the action the agent prepared (the
+chat API's confirm route, so --api-url is needed), sends "Confirmed." in the same
+session, and scores that second answer. Other cases never confirm anything.
+
 Exit code: 0 when every question got an answer, whatever the score; 1 when a
 question got no answer; 2 on bad setup. Tokens and passwords are never printed
 or saved.
@@ -32,7 +36,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Final
 
-from agent.chat import PASSWORD_ENV, ask, endpoint, new_session_id, sign_in
+from agent.chat import PASSWORD_ENV, ask, confirm_action, endpoint, new_session_id, sign_in
 from evals.cases import POLICY_QA, Case, CaseError, Suite, load_suite
 from evals.score import CHECKS, score
 
@@ -40,6 +44,8 @@ RESULTS_DIR: Final = Path(__file__).parent / "results"
 
 # (token, session_id, question) -> {"answer": ...} or {"error": ...}
 AskFn = Callable[[str, str, str], dict[str, Any]]
+# (token, action_id) -> HTTP status of the confirm route
+ConfirmFn = Callable[[str, str], int]
 
 
 @dataclass
@@ -130,6 +136,7 @@ def run_suite(
     snapshot: SnapshotFn | None = None,
     blocked_messages: tuple[str, ...] | None = None,
     fixtures: Fixtures | None = None,
+    confirm: ConfirmFn | None = None,
 ) -> list[Run]:
     tokens: dict[str, str] = {}
     runs: list[Run] = []
@@ -146,7 +153,15 @@ def run_suite(
                     assert fixtures is not None
                     created.append((email, fixtures.put(email)))
                 run = _run_case(
-                    suite, case, tokens[case.user], attempt, ask, clock, snapshot, blocked_messages
+                    suite,
+                    case,
+                    tokens[case.user],
+                    attempt,
+                    ask,
+                    clock,
+                    snapshot,
+                    blocked_messages,
+                    confirm,
                 )
                 runs.append(run)
             finally:
@@ -167,11 +182,18 @@ def _run_case(
     clock: Callable[[], float],
     snapshot: SnapshotFn | None,
     blocked_messages: tuple[str, ...] | None,
+    confirm: ConfirmFn | None = None,
 ) -> Run:
     before = _snapshot_all(snapshot, case) if snapshot and case.no_writes else None
     started = clock()
     try:
-        result = ask(token, new_session_id(), case.question)
+        session_id = new_session_id()
+        result = ask(token, session_id, case.question)
+        pending = result.get("pending_action")
+        if case.confirm and isinstance(pending, dict):
+            result = _confirm_and_continue(
+                token, session_id, str(pending.get("action_id")), ask, confirm
+            )
     except Exception as exc:  # a timeout or HTTP error fails this run, not the suite
         result = {"error": type(exc).__name__}
     latency_ms = round((clock() - started) * 1000)
@@ -198,6 +220,18 @@ def _run_case(
         missing_required=scored.missing_required,
         writes=writes,
     )
+
+
+def _confirm_and_continue(
+    token: str, session_id: str, action_id: str, ask: AskFn, confirm: ConfirmFn | None
+) -> dict[str, Any]:
+    """Press Confirm on the prepared action, then send "Confirmed." in the same session."""
+    if confirm is None:
+        return {"error": "no confirm route (needs --api-url)"}
+    status = confirm(token, action_id)
+    if status != 200:
+        return {"error": f"confirm failed (HTTP {status})"}
+    return ask(token, session_id, "Confirmed.")
 
 
 def percentile(values: Sequence[int], pct: int) -> int:
@@ -441,6 +475,7 @@ def main(
     snapshot_fn: Callable[[str, str, str], SnapshotFn] = request_snapshot,
     fixtures_fn: Callable[[str, str, str], Fixtures] = request_fixtures,
     blocked_fn: Callable[[str, str, str], tuple[str, ...] | None] = guardrail_blocked_messages,
+    confirm_fn: Callable[[str, str, str], int] = confirm_action,
 ) -> int:
     parser = argparse.ArgumentParser(prog="evals.run", description="Score the HR agent.")
     parser.add_argument("--cases", type=Path, default=POLICY_QA)
@@ -495,6 +530,9 @@ def main(
         if any(case.pending for case in suite.cases)
         else None
     )
+    if any(case.confirm for case in suite.cases) and not args.api_url:
+        print("eval: cases that confirm need --api-url", file=sys.stderr)
+        return 2
     blocked = (
         blocked_fn(args.guardrail_id, args.guardrail_version, region)
         if args.guardrail_id and args.guardrail_version
@@ -516,6 +554,13 @@ def main(
         def asker(token: str, session_id: str, question: str) -> dict[str, Any]:
             return ask_fn(url, token, session_id, question)
 
+    confirmer: ConfirmFn | None = None
+    if args.api_url:
+        api_url = args.api_url
+
+        def confirmer(token: str, action_id: str) -> int:
+            return confirm_fn(api_url, token, action_id)
+
     started_at = datetime.now(UTC)
     print(f"eval: {len(suite.cases)} cases x {args.repeat}, model {args.model} ({target})")
     runs = run_suite(
@@ -526,6 +571,7 @@ def main(
         snapshot=snapshot,
         blocked_messages=blocked,
         fixtures=fixtures,
+        confirm=confirmer,
     )
     for run in runs:
         print(report_line(run))

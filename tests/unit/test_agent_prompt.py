@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from agent.prompt import SYSTEM_PROMPT
+from agent.prompt import PROMPT_VERSION, SYSTEM_PROMPT
 
 PROMPT = " ".join(SYSTEM_PROMPT.split()).lower()
 
@@ -63,10 +63,14 @@ def test_prompt_has_no_tenant_specific_content(tenant_specific: str) -> None:
 @pytest.mark.parametrize(
     "rule",
     [
-        # bookings and cancellations: restate, then wait for a yes
-        "before calling submit_pto_request or cancel_pto_request",
-        "ask the employee to confirm",
-        "only call it after they say yes",
+        # write tools prepare the action; the Confirm button, not a chat "yes", authorizes it
+        "to prepare the action, call the write tool",
+        "when it returns status needs_confirmation",
+        "tell the employee exactly what will happen",
+        "hours as hours",
+        "to press confirm",
+        "never say it is done at that point",
+        "call the same tool again with exactly the same values",
         # dates are sent in one form
         "yyyy-mm-dd",
         # refusals come from the tool, explained with the handbook
@@ -83,8 +87,7 @@ def test_prompt_has_the_request_rules(rule: str) -> None:
     "rule",
     [
         "call list_pending_approvals",
-        "before calling decide_request, say exactly which request and which decision",
-        "ask the manager to confirm",
+        "prepare a decision with decide_request",
         "never approve or reject unless the manager named the request",
     ],
 )
@@ -117,3 +120,24 @@ def test_system_prompt_adds_todays_date() -> None:
     prompt = system_prompt(date(2027, 3, 1))
     assert prompt.startswith(SYSTEM_PROMPT)
     assert prompt.endswith("Today's date is Monday 2027-03-01 (UTC).\n")
+
+
+def test_prompt_version_is_v7() -> None:
+    assert PROMPT_VERSION == "v7"
+
+
+@pytest.mark.parametrize(
+    "old_rule",
+    [
+        "before calling submit_pto_request or cancel_pto_request",
+        "only call it after they say yes",
+        "ask the manager to confirm",
+    ],
+)
+def test_the_ask_then_call_rule_is_gone(old_rule: str) -> None:
+    assert old_rule not in PROMPT
+
+
+def test_every_write_tool_is_named_in_the_confirm_rule() -> None:
+    for tool in ("submit_pto_request", "cancel_pto_request", "decide_request", "escalate_to_hr"):
+        assert tool in PROMPT

@@ -10,7 +10,16 @@ from typing import Any
 
 import pytest
 
-from agent.chat import SESSION_HEADER, ask, endpoint, main, new_session_id, runtime_url
+from agent.chat import (
+    SESSION_HEADER,
+    ask,
+    confirm_action,
+    describe_action,
+    endpoint,
+    main,
+    new_session_id,
+    runtime_url,
+)
 
 ARN = "arn:aws:bedrock-agentcore:us-east-1:111111111111:runtime/hr_agent-AbC123"
 API_URL = "https://abc123.execute-api.us-east-1.amazonaws.com/chat"
@@ -42,6 +51,8 @@ def test_endpoint_needs_a_target() -> None:
 
 
 class FakeResponse(io.BytesIO):
+    status = 200
+
     def __enter__(self) -> FakeResponse:
         return self
 
@@ -156,3 +167,132 @@ def test_main_needs_the_password(
 
     assert main(["a@acme.example", "hi"], sign_in_fn=lambda *a: "t", ask_fn=lambda *a: {}) == 2
     assert "AGENTIC_HR_DEMO_PASSWORD" in capsys.readouterr().err
+
+
+PENDING = {
+    "action_id": "a" * 32,
+    "tool": "submit_pto_request",
+    "action": {"start": "2026-12-21", "end": "2026-12-22", "hours": 1600, "note": "trip"},
+}
+
+
+class Script:
+    """A fake chat API: a first reply with a pending action, then whatever follows."""
+
+    def __init__(self, confirm_status: int = 200) -> None:
+        self.asked: list[tuple[str, str]] = []
+        self.confirmed: list[tuple[str, str, str]] = []
+        self.confirm_status = confirm_status
+
+    def sign_in(self, pool: str, client: str, email: str, password: str) -> str:
+        return "header.payload.signature"
+
+    def ask(self, url: str, token: str, session: str, prompt: str) -> dict[str, Any]:
+        self.asked.append((session, prompt))
+        if prompt == "Confirmed.":
+            return {"answer": "Booked."}
+        return {"answer": "Press Confirm.", "pending_action": PENDING}
+
+    def confirm(self, api_url: str, token: str, action_id: str) -> int:
+        self.confirmed.append((api_url, token, action_id))
+        return self.confirm_status
+
+
+def run_chat(script: Script, answers: list[str], *extra: str) -> tuple[int, list[str]]:
+    prompts: list[str] = []
+
+    def fake_input(prompt: str) -> str:
+        prompts.append(prompt)
+        return answers.pop(0)
+
+    code = main(
+        ["sofia.marquez@acme.example", "book it", "--api-url", "https://api.example", *extra],
+        sign_in_fn=script.sign_in,
+        ask_fn=script.ask,
+        confirm_fn=script.confirm,
+        input_fn=fake_input,
+    )
+    return code, prompts
+
+
+def test_a_yes_confirms_then_sends_confirmed_in_the_same_session(
+    env: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = Script()
+    code, prompts = run_chat(script, ["y"])
+
+    out = capsys.readouterr()
+    assert code == 0
+    assert prompts == ["Confirm? [y/N] "]
+    assert script.confirmed == [("https://api.example", "header.payload.signature", "a" * 32)]
+    assert [p for _, p in script.asked] == ["book it", "Confirmed."]
+    assert len({s for s, _ in script.asked}) == 1
+    assert "hours: 16" in out.out and "1600" not in out.out
+    assert "Booked." in out.out
+    assert "header.payload.signature" not in out.out + out.err
+
+
+def test_a_no_does_not_confirm(env: None, capsys: pytest.CaptureFixture[str]) -> None:
+    script = Script()
+    code, _ = run_chat(script, [""])
+    assert code == 0
+    assert script.confirmed == []
+    assert [p for _, p in script.asked] == ["book it"]
+    assert "Not confirmed" in capsys.readouterr().out
+
+
+def test_yes_flag_confirms_without_asking(env: None) -> None:
+    script = Script()
+    code, prompts = run_chat(script, [], "--yes")
+    assert code == 0
+    assert prompts == []
+    assert [p for _, p in script.asked] == ["book it", "Confirmed."]
+
+
+def test_a_404_says_the_action_expired(env: None, capsys: pytest.CaptureFixture[str]) -> None:
+    script = Script(confirm_status=404)
+    code, _ = run_chat(script, ["y"])
+    assert code == 0
+    assert [p for _, p in script.asked] == ["book it"]
+    assert "expired or was already used" in capsys.readouterr().out
+
+
+def test_other_confirm_errors_are_reported(env: None, capsys: pytest.CaptureFixture[str]) -> None:
+    run_chat(Script(confirm_status=400), ["y"])
+    assert "Could not confirm (HTTP 400)" in capsys.readouterr().out
+
+
+def test_describe_action_shows_hours_not_hundredths() -> None:
+    text = describe_action(PENDING)
+    assert "submit pto request" in text
+    assert "hours: 16" in text
+    assert "hours: 12.5" in describe_action({"tool": "t", "action": {"hours": 1250}})
+
+
+def test_without_an_api_url_it_cannot_confirm(
+    env: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = Script()
+    code = main(
+        ["sofia.marquez@acme.example", "book it"],
+        sign_in_fn=script.sign_in,
+        ask_fn=script.ask,
+        confirm_fn=script.confirm,
+        input_fn=lambda _: "y",
+    )
+    assert code == 0
+    assert script.confirmed == []
+    assert "Cannot confirm without --api-url" in capsys.readouterr().out
+
+
+def test_confirm_action_posts_to_the_confirm_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[Any] = []
+
+    def fake_urlopen(request: Any, timeout: int) -> FakeResponse:
+        seen.append(request)
+        return FakeResponse(b"{}")
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    assert confirm_action("https://api.example/chat", "tok", "a" * 32) == 200
+    assert seen[0].full_url == f"https://api.example/actions/{'a' * 32}/confirm"
+    assert seen[0].get_header("Authorization") == "Bearer tok"

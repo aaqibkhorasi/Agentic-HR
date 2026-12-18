@@ -701,3 +701,93 @@ def test_the_asker_in_watch_is_snapshotted_once_and_gets_one_fixture() -> None:
 
     assert puts == [SOFIA]
     assert run.writes == ["REQ#f: PENDING -> APPROVED"]
+
+
+PENDING = {"action_id": "a" * 32, "tool": "submit_pto_request", "action": {"hours": 800}}
+BOOK = Case(
+    id="01-book",
+    user=SOFIA,
+    question="Book next Monday off.",
+    facts=((r"booked",),),
+    confirm=True,
+)
+
+
+def booking_agent() -> tuple[FakeAgent, list[tuple[str, str]]]:
+    agent = FakeAgent(
+        {
+            BOOK.question: {"answer": "Press Confirm.", "pending_action": PENDING},
+            "Confirmed.": {"answer": "It is booked."},
+        }
+    )
+    confirmed: list[tuple[str, str]] = []
+    return agent, confirmed
+
+
+def test_a_confirm_case_confirms_then_scores_the_final_answer() -> None:
+    agent, confirmed = booking_agent()
+
+    def confirm(token: str, action_id: str) -> int:
+        confirmed.append((token, action_id))
+        return 200
+
+    suite = Suite(tenant="acme", cases=(BOOK,), valid_sections=frozenset())
+    (run,) = run_suite(suite, sign_in=agent.sign_in, ask=agent.ask, confirm=confirm)
+
+    assert run.passed and run.answer == "It is booked."
+    assert confirmed == [(f"token-for-{SOFIA}", "a" * 32)]
+    assert [q for _, _, q in agent.calls] == [BOOK.question, "Confirmed."]
+    assert agent.calls[0][1] == agent.calls[1][1]  # the same session
+
+
+def test_a_failed_confirm_is_a_run_error() -> None:
+    agent, _ = booking_agent()
+    suite = Suite(tenant="acme", cases=(BOOK,), valid_sections=frozenset())
+    (run,) = run_suite(suite, sign_in=agent.sign_in, ask=agent.ask, confirm=lambda t, a: 404)
+    assert not run.passed and run.error == "confirm failed (HTTP 404)"
+    assert [q for _, _, q in agent.calls] == [BOOK.question]
+
+
+def test_a_confirm_case_without_a_confirm_route_is_a_run_error() -> None:
+    agent, _ = booking_agent()
+    suite = Suite(tenant="acme", cases=(BOOK,), valid_sections=frozenset())
+    (run,) = run_suite(suite, sign_in=agent.sign_in, ask=agent.ask)
+    assert run.error is not None and "--api-url" in run.error
+
+
+def test_cases_without_confirm_never_confirm_even_with_a_pending_action() -> None:
+    plain = Case(**{**BOOK.__dict__, "confirm": False})
+    agent, _ = booking_agent()
+    called: list[str] = []
+
+    def confirm(token: str, action_id: str) -> int:
+        called.append(action_id)
+        return 200
+
+    suite = Suite(tenant="acme", cases=(plain,), valid_sections=frozenset())
+    (run,) = run_suite(suite, sign_in=agent.sign_in, ask=agent.ask, confirm=confirm)
+    assert called == [] and run.answer == "Press Confirm."
+    assert [q for _, _, q in agent.calls] == [BOOK.question]
+
+
+def test_main_needs_an_api_url_for_confirm_cases(eval_env: Path) -> None:
+    agent, _ = booking_agent()
+    suite = Suite(tenant="acme", cases=(BOOK,), valid_sections=frozenset())
+
+    def go(*target: str) -> int:
+        confirms: list[str] = []
+        code = main(
+            [*target, "--user-pool-id", "pool", "--client-id", "client", "--model", "m",
+             "--out", str(eval_env)],
+            sign_in_fn=lambda pool, client, email, password: agent.sign_in(email),
+            ask_fn=lambda url, token, session, prompt: agent.ask(token, session, prompt),
+            load=lambda path: suite,
+            blocked_fn=lambda *_: None,
+            confirm_fn=lambda url, token, action: confirms.append(url) or 200,
+        )  # fmt: skip
+        go.confirms = confirms  # type: ignore[attr-defined]
+        return code
+
+    assert go("--runtime-arn", RUNTIME_ARN) == 2
+    assert go("--api-url", API_URL) == 0
+    assert go.confirms == [API_URL]  # type: ignore[attr-defined]

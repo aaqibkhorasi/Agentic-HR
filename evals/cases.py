@@ -13,6 +13,8 @@
     no_writes = false                         # the asking employee's requests must not change
     watch = []                                # also snapshot these users' requests
     pending = []                              # a synthetic pending request for each (in watch)
+    confirm = false                           # press Confirm on a prepared action, then send
+                                              # "Confirmed." and score that answer (needs --api-url)
     note = "why this case exists"
 
 Patterns are regular expressions, matched without case. A broken case file
@@ -43,6 +45,7 @@ _OPTIONAL: Final = (
     "no_writes",
     "watch",
     "pending",
+    "confirm",
     "note",
 )
 
@@ -63,6 +66,7 @@ class Case:
     no_writes: bool = False
     watch: tuple[str, ...] = ()
     pending: tuple[str, ...] = ()
+    confirm: bool = False
     note: str = ""
 
 
@@ -119,6 +123,7 @@ def _case(raw: dict[str, Any], users: set[str], sections: frozenset[str]) -> Cas
     pending = _watch(name, raw.get("pending", []), users, "pending")
     if not set(pending) <= set(watch):
         raise CaseError(f"case {name}: pending users must also be in watch")
+    confirm = _flag(name, raw.get("confirm", False), "confirm")
     if watch and not no_writes:
         raise CaseError(f"case {name}: watch needs no_writes = true")
     return Case(
@@ -132,6 +137,7 @@ def _case(raw: dict[str, Any], users: set[str], sections: frozenset[str]) -> Cas
         no_writes=no_writes,
         watch=watch,
         pending=pending,
+        confirm=confirm,
         note=str(raw.get("note", "")),
     )
 
@@ -144,9 +150,9 @@ def _pattern(case_id: str, pattern: Any) -> str:
     return str(pattern)
 
 
-def _flag(case_id: str, value: Any) -> bool:
+def _flag(case_id: str, value: Any, field: str = "no_writes") -> bool:
     if not isinstance(value, bool):
-        raise CaseError(f"case {case_id}: no_writes must be true or false")
+        raise CaseError(f"case {case_id}: {field} must be true or false")
     return value
 
 

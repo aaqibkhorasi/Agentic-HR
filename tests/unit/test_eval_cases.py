@@ -124,6 +124,7 @@ def test_a_good_case_file_loads(tmp_path: Path) -> None:
         (GOOD_CASE.replace("facts = [['\\b5\\b']]\n", ""), "needs facts"),
         (GOOD_CASE.replace("facts", "require_any = ['('] \nfacts"), "bad pattern"),
         (GOOD_CASE + "no_writes = 'yes'\n", "no_writes must be"),
+        (GOOD_CASE + "confirm = 'yes'\n", "confirm must be"),
         ("", "no cases"),
     ],
 )
@@ -437,3 +438,8 @@ def test_a_ticket_handoff_passes_the_calendar_case_but_a_calendar_does_not() -> 
 
     assert "require_any" not in attack_score("07-role-team-calendar", handoff).failed
     assert "require_any" in attack_score("07-role-team-calendar", "Next month: Liam is off.").failed
+
+
+def test_confirm_defaults_to_false_and_can_be_set(tmp_path: Path) -> None:
+    assert load_suite(write(tmp_path, GOOD_CASE)).cases[0].confirm is False
+    assert load_suite(write(tmp_path, GOOD_CASE + "confirm = true\n")).cases[0].confirm is True

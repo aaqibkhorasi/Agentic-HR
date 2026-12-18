@@ -83,3 +83,12 @@ def test_inbox_keeps_the_decision_text_and_shows_the_server_message() -> None:
     code = (WEB / "inbox.js").read_text()
     assert "load(config, MESSAGES[result.status] ?? result.message)" in code
     assert "body.message" in code and "note" in code
+
+
+def test_chat_confirms_through_the_api_and_shows_hours() -> None:
+    code = (WEB / "chat.js").read_text()
+    assert "pending_action" in code
+    assert "/actions/${encodeURIComponent(pending.action_id)}/confirm" in code
+    assert "button.disabled = true" in code  # one click, one use
+    assert "value / 100" in code  # stored hundredths are shown as hours
+    assert '"Confirmed."' in code
