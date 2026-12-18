@@ -266,12 +266,11 @@ resource "aws_pipes_pipe" "approval_start" {
   }
 
   target_parameters {
-    input_template = jsonencode({
-      pk          = "<$.dynamodb.NewImage.PK.S>"
-      sk          = "<$.dynamodb.NewImage.SK.S>"
-      request_id  = "<$.dynamodb.NewImage.request_id.S>"
-      approver_id = "<$.dynamodb.NewImage.approver_id.S>"
-    })
+    # A literal string: jsonencode would escape < and >, and Pipes only
+    # substitutes the literal <$.path> tokens.
+    input_template = <<-EOT
+      {"pk": "<$.dynamodb.NewImage.PK.S>", "sk": "<$.dynamodb.NewImage.SK.S>", "request_id": "<$.dynamodb.NewImage.request_id.S>", "approver_id": "<$.dynamodb.NewImage.approver_id.S>"}
+    EOT
 
     step_function_state_machine_parameters {
       invocation_type = "FIRE_AND_FORGET"

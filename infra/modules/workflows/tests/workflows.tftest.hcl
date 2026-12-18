@@ -134,6 +134,21 @@ run "pipe_starts_only_on_new_pending_requests" {
   }
 }
 
+run "pipe_input_placeholders_are_unescaped" {
+  assert {
+    condition = alltrue([
+      for t in ["<$.dynamodb.NewImage.PK.S>", "<$.dynamodb.NewImage.SK.S>", "<$.dynamodb.NewImage.request_id.S>", "<$.dynamodb.NewImage.approver_id.S>"] :
+      strcontains(aws_pipes_pipe.approval_start.target_parameters[0].input_template, t)
+    ])
+    error_message = "The raw input template must hold literal <$.path> tokens; Pipes cannot substitute escaped ones."
+  }
+
+  assert {
+    condition     = !strcontains(aws_pipes_pipe.approval_start.target_parameters[0].input_template, "\\u003c")
+    error_message = "The input template must not be HTML-escaped."
+  }
+}
+
 run "topic_uses_the_data_key" {
   assert {
     condition     = aws_sns_topic.notices.kms_master_key_id == var.kms_key_arn
