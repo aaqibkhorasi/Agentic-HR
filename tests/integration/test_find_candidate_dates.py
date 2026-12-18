@@ -106,8 +106,8 @@ def test_valid_month_returns_candidates_without_other_peoples_data(
     assert 1 <= len(result["candidates"]) <= 2
     assert result["allowed"] <= result["considered"]
     for c in result["candidates"]:
-        assert isinstance(c["hours"], int) and not isinstance(c["hours"], bool)
-        assert c["hours"] == c["business_days"] * 800
+        assert "hours" not in c
+        assert c["hours_display"] == f"{c['business_days'] * 8}.00"
         assert date.fromisoformat(c["start"]) <= date.fromisoformat(c["end"])
         assert isinstance(c["team_load_total"], int) and isinstance(c["team_load_max"], int)
     text = json.dumps(result)
@@ -179,7 +179,7 @@ def test_a_small_team_gets_no_load_fields(token: Callable[[str], str]) -> None: 
     assert result["status"] == "OK" and result["candidates"]
     for c in result["candidates"]:
         assert "team_load_total" not in c and "team_load_max" not in c
-        assert isinstance(c["hours"], int)
+        assert "hours" not in c and isinstance(c["hours_display"], str)
     assert OTHER_PEOPLE.search(json.dumps(result)) is None
 
 

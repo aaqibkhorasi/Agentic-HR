@@ -92,11 +92,11 @@ def test_returns_top_two_with_the_documented_fields(table: Any) -> None:
     assert result["refusals"] == {}
     first = top(result)
     assert set(first) == {
-        "start", "end", "business_days", "hours", "hours_display", "team_load_total",
+        "start", "end", "business_days", "hours_display", "team_load_total",
         "team_load_max", "events", "holidays", "reason",
     }  # fmt: skip
     assert "too small" not in first["reason"]
-    assert first["business_days"] == 5 and first["hours"] == 4000
+    assert first["business_days"] == 5 and "hours" not in first
     assert first["hours_display"] == "40.00"
 
 
@@ -268,7 +268,7 @@ def test_no_balance_field_when_a_window_fits(table: Any) -> None:
 def test_leave_type_is_used(table: Any) -> None:
     result = find(table, days=1, leave_type="personal")
     assert result["leave_type"] == "PERSONAL"
-    assert top(result)["hours"] == 800
+    assert top(result)["hours_display"] == "8.00"
 
 
 def test_never_returns_another_persons_name_id_or_request_id(table: Any) -> None:

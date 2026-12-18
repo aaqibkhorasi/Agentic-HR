@@ -151,7 +151,6 @@ def _view(c: Candidate) -> dict[str, Any]:
         "start": c.start.isoformat(),
         "end": c.end.isoformat(),
         "business_days": c.business_days,
-        "hours": c.hours,
         "hours_display": hours(c.hours),
         **(
             {}
