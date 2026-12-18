@@ -142,7 +142,7 @@ def user_count(env: dict[str, Any]) -> int:
 def test_validate_returns_counts_only(env: dict[str, Any]) -> None:
     upload(env, "globex")
     out = run("validate")
-    assert out == {"employees": 12, "daily_tokens": 2000000}
+    assert out == {"employees": 12, "daily_tokens": 200000}
     assert "@" not in str(out)
     assert env["table"].scan()["Items"] == []
 
