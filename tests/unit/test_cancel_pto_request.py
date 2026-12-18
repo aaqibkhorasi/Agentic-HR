@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import pytest
@@ -220,17 +221,21 @@ def test_cancel_without_a_token_sends_nothing(table: Any, monkeypatch: pytest.Mo
 
 @pytest.mark.parametrize("code", ["TaskTimedOut", "TaskDoesNotExist", "InvalidToken", "Boom"])
 def test_a_failed_send_does_not_change_the_reply(
-    table: Any, monkeypatch: pytest.MonkeyPatch, code: str, capsys: pytest.CaptureFixture[str]
+    table: Any, monkeypatch: pytest.MonkeyPatch, code: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     fake = use_sfn(monkeypatch, FakeSfn(code))
     request_id = book(table)
     hold_token(table)
-    result = cancel(LIAM, {"request_id": request_id}, table, NOW)
+    with caplog.at_level(logging.INFO, logger="agentic_hr"):
+        result = cancel(LIAM, {"request_id": request_id}, table, NOW)
 
     assert result["status"] == "CANCELLED"
     assert len(fake.calls) == 1
     assert balance(table, LIAM) == (24000, 0)
-    assert "tok-secret-123" not in capsys.readouterr().out
+    events = [json.loads(r.getMessage()) for r in caplog.records if r.name == "agentic_hr"]
+    failed = [e for e in events if e["event"] == "workflow_resume_failed"]
+    assert [e["error_code"] for e in failed] == [code]
+    assert "tok-secret-123" not in caplog.text
 
 
 def test_a_stored_retry_does_not_send_again(table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -256,6 +261,42 @@ def test_replies_never_include_the_task_token(table: Any) -> None:
     listed = my_requests(LIAM, table)
     assert "tok-secret-123" not in json.dumps(listed)
     assert "tok-secret-123" not in json.dumps(cancel(LIAM, {"request_id": request_id}, table, NOW))
+
+
+def test_the_submit_reply_never_includes_the_task_token(table: Any) -> None:
+    book(table)
+    hold_token(table)
+    replay = submit(LIAM, WEEK, table, NOW)  # stored reply of the same booking
+    assert replay["status"] == "PENDING"
+    assert "tok-secret-123" not in json.dumps(replay)
+
+
+def test_a_failed_token_removal_does_not_change_the_reply(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = use_sfn(monkeypatch, FakeSfn())
+    request_id = book(table)
+    hold_token(table)
+    real = module.own_requests
+
+    def read_then_break(*args: Any) -> Any:
+        items = real(*args)
+        monkeypatch.setattr(
+            table.meta.client,
+            "update_item",
+            lambda **_: (_ for _ in ()).throw(
+                ClientError(
+                    {"Error": {"Code": "ThrottlingException", "Message": "x"}}, "UpdateItem"
+                )
+            ),
+        )
+        return items
+
+    monkeypatch.setattr(module, "own_requests", read_then_break)
+    result = cancel(LIAM, {"request_id": request_id}, table, NOW)
+
+    assert result["status"] == "CANCELLED"
+    assert fake.calls == []
 
 
 def test_a_token_stored_after_the_read_is_still_sent(
