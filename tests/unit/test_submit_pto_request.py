@@ -185,10 +185,20 @@ def test_every_call_writes_one_audit_record_without_the_note(table: Any) -> None
     assert booked["PK"] == "TENANT#acme#AUDIT#2027-03-01"
 
 
-def test_a_retry_writes_no_second_audit_record(table: Any) -> None:
-    submit(LIAM, WEEK, table, NOW)
-    submit(LIAM, WEEK, table, NOW)
-    assert len(audit_items(table)) == 1
+def test_a_retry_is_audited_once_as_a_replay(table: Any) -> None:
+    submit(LIAM, WEEK, table, NOW, "sess-1")
+    again = submit(LIAM, WEEK, table, NOW, "sess-1")
+    assert again["status"] == "PENDING"
+    records = sorted(audit_items(table), key=lambda r: "replay" in r["result"])
+    assert len(records) == 2
+    assert "replay" not in records[0]["result"]
+    assert records[1]["result"] == {
+        "status": "PENDING",
+        "request_id": again["request_id"],
+        "hours": again["hours"],
+        "replay": True,
+    }
+    assert records[1]["session_id"] == "sess-1"
 
 
 def test_the_handler_reads_identity_from_headers_only(

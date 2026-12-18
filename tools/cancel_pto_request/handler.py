@@ -63,11 +63,10 @@ def cancel(
         return invalid
 
     key = cancel_key(identity, request_id)
+    inputs = {"request_id": request_id}
     previous = stored_result(table, identity, key)
     if previous is not None:
-        return previous
-
-    inputs = {"request_id": request_id}
+        return _replay(table, identity, inputs, previous, now, session_id)
     item = next((i for i in own_requests(table, identity) if i["request_id"] == request_id), None)
     if item is None:
         result = {"status": "NOT_FOUND", "message": "You have no request with that id."}
@@ -138,7 +137,8 @@ def cancel(
     except ClientError as exc:
         failed = failed_conditions(exc)
         if len(failed) > 3 and failed[3]:
-            return stored_result(table, identity, key) or result
+            won = stored_result(table, identity, key) or result
+            return _replay(table, identity, inputs, won, now, session_id)
         if failed and failed[0]:
             # Decided or cancelled after we read it.
             current = next(
@@ -172,8 +172,23 @@ def _audit_item(
     now: datetime,
     session_id: str | None,
 ) -> dict[str, Any]:
-    summary = {k: v for k, v in result.items() if k in ("status", "request_id", "hours_returned")}
+    summary = {
+        k: v for k, v in result.items() if k in ("status", "request_id", "hours_returned", "replay")
+    }
     return audit_item(identity, TOOL, inputs, summary, now, new_event_id(), session_id)
+
+
+def _replay(
+    table: Any,
+    identity: Identity,
+    inputs: Mapping[str, Any],
+    stored: dict[str, Any],
+    now: datetime,
+    session_id: str | None,
+) -> dict[str, Any]:
+    """A repeat of a call that already ran: audit it as its own call, return the stored reply."""
+    _audit(table, identity, inputs, {**stored, "replay": True}, now, session_id)
+    return stored
 
 
 def _audit(

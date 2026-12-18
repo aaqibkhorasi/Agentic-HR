@@ -134,12 +134,29 @@ def test_bad_request_ids_are_refused(table: Any, request_id: Any) -> None:
 def test_cancel_writes_one_audit_record(table: Any) -> None:
     request_id = book(table)
     cancel(LIAM, {"request_id": request_id}, table, NOW)
-    cancel(LIAM, {"request_id": request_id}, table, NOW)  # retry: no new record
     cancel(AVA, {"request_id": request_id}, table, NOW)  # not found: audited
 
     records = [r for r in audit_items(table) if r["tool"] == "cancel_pto_request"]
     assert sorted(str(r["result"]["status"]) for r in records) == ["CANCELLED", "NOT_FOUND"]
     assert all(r["inputs"] == {"request_id": request_id} for r in records)
+
+
+def test_a_retry_is_audited_once_as_a_replay(table: Any) -> None:
+    request_id = book(table)
+    cancel(LIAM, {"request_id": request_id}, table, NOW, "sess-1")
+    again = cancel(LIAM, {"request_id": request_id}, table, NOW, "sess-1")
+
+    assert again["status"] == "CANCELLED"
+    records = [r for r in audit_items(table) if r["tool"] == "cancel_pto_request"]
+    assert len(records) == 2
+    [replay] = [r for r in records if r["result"].get("replay")]
+    assert replay["result"] == {
+        "status": "CANCELLED",
+        "request_id": request_id,
+        "hours_returned": again["hours_returned"],
+        "replay": True,
+    }
+    assert replay["session_id"] == "sess-1"
 
 
 def test_cancel_records_its_own_idempotency_and_deletes_the_submits(table: Any) -> None:

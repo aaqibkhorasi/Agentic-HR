@@ -134,7 +134,10 @@ def test_a_retry_returns_the_stored_result(table: Any, monkeypatch: pytest.Monke
     assert again == first
     assert len(fake.calls) == 1
     assert balance(table, LIAM) == (20000, 0)
-    assert len([a for a in audit_items(table) if a["tool"] == "decide_request"]) == 1
+    audits = [a for a in audit_items(table) if a["tool"] == "decide_request"]
+    assert len(audits) == 2
+    [replay] = [a for a in audits if a["result"].get("replay")]
+    assert replay["result"] == {"status": "APPROVED", "request_id": request_id, "replay": True}
     keys = [i["PK"] for i in items_with_prefix(table, "TENANT#acme#IDEM#decide-")]
     assert keys == [f"TENANT#acme#IDEM#decide-e004-{request_id}"]
 

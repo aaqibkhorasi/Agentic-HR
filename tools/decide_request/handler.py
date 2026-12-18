@@ -114,11 +114,11 @@ def decide(
     outcome = _OUTCOMES[decision]
 
     key = decide_key(identity, request_id)
+    inputs = {"request_id": request_id, "decision": decision, "reason_chars": len(reason)}
     previous = stored_result(table, identity, key)
     if previous is not None:
+        _refuse(table, identity, inputs, {**previous, "replay": True}, now, session_id)
         return previous
-
-    inputs = {"request_id": request_id, "decision": decision, "reason_chars": len(reason)}
     queued = next(
         (i for i in pending_for_approver(table, identity) if i["request_id"] == request_id), None
     )
@@ -220,7 +220,9 @@ def decide(
     except ClientError as exc:
         failed = failed_conditions(exc)
         if len(failed) > idem_index and failed[idem_index]:
-            return stored_result(table, identity, key) or result
+            won = stored_result(table, identity, key) or result
+            _refuse(table, identity, inputs, {**won, "replay": True}, now, session_id)
+            return won
         if failed and failed[0]:
             # Cancelled or decided after we read it.
             current = table.get_item(Key={"PK": item["PK"], "SK": item["SK"]}, ConsistentRead=True)
@@ -272,7 +274,7 @@ def _audit_item(
     now: datetime,
     session_id: str | None,
 ) -> dict[str, Any]:
-    summary = {k: v for k, v in result.items() if k in ("status", "request_id")}
+    summary = {k: v for k, v in result.items() if k in ("status", "request_id", "replay")}
     return audit_item(identity, TOOL, inputs, summary, now, new_event_id(), session_id)
 
 

@@ -73,16 +73,15 @@ def submit(
         return invalid
 
     key = submit_key(identity, leave_type, start, end)
-    previous = stored_result(table, identity, key)
-    if previous is not None:
-        return previous
-
     inputs = {
         "start": start.isoformat(),
         "end": end.isoformat(),
         "leave_type": leave_type,
         "note_chars": len(note),
     }
+    previous = stored_result(table, identity, key)
+    if previous is not None:
+        return _replay(table, identity, inputs, previous, now, session_id)
     meta = _get(table, tenant_pk(identity), "META")
     employee = _get(table, tenant_pk(identity), f"EMP#{identity.employee_id}")
     bal = _get(table, employee_pk(identity), f"BAL#{leave_type}")
@@ -177,7 +176,8 @@ def submit(
         failed = failed_conditions(exc)
         if len(failed) > 2 and failed[2]:
             # The same call won a moment ago: return what it booked.
-            return stored_result(table, identity, key) or result
+            won = stored_result(table, identity, key) or result
+            return _replay(table, identity, inputs, won, now, session_id)
         if len(failed) > 1 and failed[1]:
             refused = _refused(
                 Decision(
@@ -240,10 +240,23 @@ def _audit_item(
     now: datetime,
     session_id: str | None,
 ) -> dict[str, Any]:
-    summary = {k: v for k, v in result.items() if k in ("status", "request_id", "hours")}
+    summary = {k: v for k, v in result.items() if k in ("status", "request_id", "hours", "replay")}
     if "violations" in result:
         summary["codes"] = [v["code"] for v in result["violations"]]
     return audit_item(identity, TOOL, inputs, summary, now, new_event_id(), session_id)
+
+
+def _replay(
+    table: Any,
+    identity: Identity,
+    inputs: Mapping[str, Any],
+    stored: dict[str, Any],
+    now: datetime,
+    session_id: str | None,
+) -> dict[str, Any]:
+    """A repeat of a call that already ran: audit it as its own call, return the stored reply."""
+    _audit(table, identity, inputs, {**stored, "replay": True}, now, session_id)
+    return stored
 
 
 def _audit(
