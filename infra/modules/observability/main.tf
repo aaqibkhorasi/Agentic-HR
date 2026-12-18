@@ -302,7 +302,6 @@ resource "aws_cloudwatch_metric_alarm" "budget_exceeded" {
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.alarms.arn]
-  ok_actions          = [aws_sns_topic.alarms.arn]
 
   depends_on = [aws_cloudwatch_log_metric_filter.budget_exceeded]
 }
@@ -312,11 +311,12 @@ resource "aws_cloudwatch_metric_alarm" "budget_exceeded" {
 locals {
   # Tokens and estimated cost per tenant per day, from the agent_turn lines.
   # Cost (USD) = (tokens_in x price_in + tokens_out x price_out) / 1000 / 1,000,000,
-  # the same formula agent/usage.py applies to the Usage items.
+  # the same formula agent/usage.py applies to the Usage items. A stats alias must not
+  # equal a source field name (Logs Insights returns it blank), hence input_tokens.
   usage_query = join("\n", [
     "SOURCE '${local.runtime_log_group}'",
     "| filter event = 'agent_turn'",
-    "| stats count(*) as turns, sum(tokens_in) as tokens_in, sum(tokens_out) as tokens_out,",
+    "| stats count(*) as turns, sum(tokens_in) as input_tokens, sum(tokens_out) as output_tokens,",
     "  (sum(tokens_in) * ${var.price_in_micro_usd_per_1k} + sum(tokens_out) * ${var.price_out_micro_usd_per_1k}) / 1000 / 1000000 as est_cost_usd",
     "  by datefloor(@timestamp, 1d) as day, tenant_id",
     "| sort day desc, tenant_id",
@@ -356,14 +356,15 @@ locals {
     },
     {
       # Step Functions has no "running executions" metric, so this is started minus
-      # finished over the last 30 days (a single 30-day period). An execution that
+      # finished over the selected dashboard range (one period spanning it). An execution that
       # started earlier and is still waiting would not be counted.
       type = "metric", x = 0, y = 6, width = 8, height = 6
       properties = {
-        title  = "Approvals waiting (approx., 30-day window)"
-        region = local.region
-        view   = "singleValue"
-        period = 2592000
+        title                = "Approvals started minus finished (selected range; use >= 2 days)"
+        region               = local.region
+        view                 = "singleValue"
+        period               = 2592000
+        setPeriodToTimeRange = true
         metrics = [
           [{ expression = "FILL(started, 0) - FILL(ok, 0) - FILL(failed, 0) - FILL(timedout, 0) - FILL(aborted, 0)", label = "waiting", id = "waiting" }],
           ["AWS/States", "ExecutionsStarted", "StateMachineArn", var.approval_state_machine_arn, { id = "started", stat = "Sum", visible = false }],

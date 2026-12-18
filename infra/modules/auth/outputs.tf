@@ -1,3 +1,8 @@
+output "pre_token_function_name" {
+  description = "Name of the pre token generation function."
+  value       = aws_lambda_function.pre_token.function_name
+}
+
 output "user_pool_id" {
   description = "Cognito user pool id."
   value       = aws_cognito_user_pool.this.id

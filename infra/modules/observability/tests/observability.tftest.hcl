@@ -163,8 +163,21 @@ run "dashboard_names_its_widgets" {
   }
 
   assert {
+    condition     = strcontains(aws_cloudwatch_dashboard.hr_agent.dashboard_body, "setPeriodToTimeRange\":true")
+    error_message = "the approvals widget must follow the dashboard range"
+  }
+
+  assert {
     condition = alltrue([
-      for t in ["Turn latency", "Tool error rate", "Approvals waiting (approx., 30-day window)", "Escalation calls", "Tokens and estimated cost per tenant per day"] :
+      for f in ["tokens_in", "tokens_out", "tenant_id", "latency_ms"] :
+      !strcontains(aws_cloudwatch_dashboard.hr_agent.dashboard_body, "as ${f}")
+    ])
+    error_message = "a stats alias must not equal a source field (Logs Insights returns it blank)"
+  }
+
+  assert {
+    condition = alltrue([
+      for t in ["Turn latency", "Tool error rate", "Approvals started minus finished", "Escalation calls", "Tokens and estimated cost per tenant per day"] :
       strcontains(aws_cloudwatch_dashboard.hr_agent.dashboard_body, t)
     ])
     error_message = "dashboard must have the latency, error rate, approvals, escalations and cost widgets"

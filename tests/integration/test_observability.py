@@ -48,7 +48,7 @@ def test_dashboard_names_its_widgets() -> None:
     for expected in (
         "Turn latency (p50, p95)",
         "Tool error rate (%, 5 min)",
-        "Approvals waiting (approx., 30-day window)",
+        "Approvals started minus finished",
         "Escalation calls",
         "Tokens and estimated cost per tenant per day",
     ):
@@ -93,10 +93,19 @@ def test_alarms_exist_with_the_expected_metrics_and_actions() -> None:
 
 def test_lambda_error_alarms_cover_every_function() -> None:
     by_name = alarms()
-    for fn in ("interceptor", "get-pto-balance", "inbox-api"):
-        alarm = by_name[f"{PREFIX}-lambda-errors-{PREFIX}-{fn}"]
-        assert (alarm["Namespace"], alarm["MetricName"]) == ("AWS/Lambda", "Errors")
-        assert alarm["AlarmActions"] == [ALARM_TOPIC]
+    paginator = boto3.client("lambda").get_paginator("list_functions")
+    names = [
+        f["FunctionName"]
+        for page in paginator.paginate()
+        for f in page["Functions"]
+        if f["FunctionName"].startswith(f"{PREFIX}-")
+    ]
+    # tools (9), interceptor, inbox API, pre token, hold, onboarding steps
+    assert len(names) >= 14, names
+    for fn in names:
+        alarm = by_name[f"{PREFIX}-lambda-errors-{fn}"]
+        assert (alarm["Namespace"], alarm["MetricName"]) == ("AWS/Lambda", "Errors"), fn
+        assert alarm["AlarmActions"] == [ALARM_TOPIC], fn
 
 
 def test_alarm_topic_is_encrypted() -> None:
@@ -171,3 +180,29 @@ def test_a_chat_turn_adds_to_todays_usage() -> None:
             break
         time.sleep(1)
     assert after > before
+
+
+def test_usage_widget_query_returns_token_sums() -> None:
+    body = json.loads(
+        boto3.client("cloudwatch").get_dashboard(DashboardName=DASHBOARD)["DashboardBody"]
+    )
+    widget = next(w for w in body["widgets"] if w["type"] == "log")
+    logs = boto3.client("logs")
+    now = int(time.time())
+    started = logs.start_query(
+        logGroupName=AGENT_LOG_GROUP,
+        startTime=now - 7 * 86400,
+        endTime=now,
+        queryString=widget["properties"]["query"].split("\n", 1)[1].lstrip("| "),
+    )["queryId"]
+    for _ in range(60):
+        result = logs.get_query_results(queryId=started)
+        if result["status"] in ("Complete", "Failed", "Cancelled"):
+            break
+        time.sleep(1)
+    assert result["status"] == "Complete", result["status"]
+    rows = [{c["field"]: c["value"] for c in row} for row in result["results"]]
+    acme = [r for r in rows if r.get("tenant_id") == "acme"]
+    assert acme, rows
+    assert all(int(r["input_tokens"]) > 0 and int(r["output_tokens"]) > 0 for r in acme), acme
+    assert all(float(r["est_cost_usd"]) > 0 for r in acme), acme

@@ -108,8 +108,16 @@ module "observability" {
   price_in_micro_usd_per_1k    = var.price_in_micro_usd_per_1k
   price_out_micro_usd_per_1k   = var.price_out_micro_usd_per_1k
   alarm_email                  = var.alarm_email
-  lambda_function_names        = concat(values(module.agent.function_names), [module.api.inbox_function_name])
-  kms_deletion_window_days     = 7
+  lambda_function_names = concat(
+    values(module.agent.function_names),
+    [
+      module.api.inbox_function_name,
+      module.auth.pre_token_function_name,
+      module.workflows.hold_function_name,
+      module.workflows.onboarding_steps_function_name,
+    ],
+  )
+  kms_deletion_window_days = 7
 }
 
 # Settings the web app reads at start-up. Written here, not in the web module,
@@ -126,11 +134,4 @@ resource "aws_s3_object" "config" {
     redirect_uri   = "${module.web.site_url}/index.html"
     logout_uri     = "${module.web.site_url}/index.html"
   })
-}
-
-# AgentCore created this group on the first invocation, before Terraform owned it.
-# Safe to delete once applied.
-import {
-  to = module.observability.aws_cloudwatch_log_group.agent
-  id = "/aws/bedrock-agentcore/runtimes/${module.agent.runtime_id}-DEFAULT"
 }

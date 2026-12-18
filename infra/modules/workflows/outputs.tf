@@ -22,3 +22,8 @@ output "onboarding_bucket_name" {
   description = "Bucket the operator uploads tenant bundles to (tenants/<tenant_id>/)."
   value       = aws_s3_bucket.onboarding.id
 }
+
+output "onboarding_steps_function_name" {
+  description = "Name of the onboarding steps function."
+  value       = aws_lambda_function.onboarding_steps.function_name
+}
