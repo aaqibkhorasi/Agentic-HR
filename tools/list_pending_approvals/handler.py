@@ -68,10 +68,10 @@ def list_pending(identity: Identity, table: Any) -> dict[str, Any]:
     return result
 
 
-def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
-    started = time.monotonic()
-    identity = identity_from_context(context)
-    table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+def list_and_audit(
+    identity: Identity, table: Any, now: datetime, session_id: str | None
+) -> dict[str, Any]:
+    """The queue plus the one audit record of this call (shared by the tool and the inbox API)."""
     result = list_pending(identity, table)
     queued = result.get("requests", [])
     put_audit(
@@ -84,9 +84,17 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             "count": len(queued),
             "request_ids": [r["request_id"] for r in queued],
         },
-        datetime.now(UTC),
-        session_id_from_context(context),
+        now,
+        session_id,
     )
+    return result
+
+
+def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    started = time.monotonic()
+    identity = identity_from_context(context)
+    table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+    result = list_and_audit(identity, table, datetime.now(UTC), session_id_from_context(context))
     log_event(
         "tool_call",
         tool=tool_name(context) or TOOL,
