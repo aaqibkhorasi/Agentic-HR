@@ -8,13 +8,14 @@ numbers appear in the tenant's handbook.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from typing import Any, Final
 
 LEAVE_TYPES: Final = ("VACATION", "SICK", "PERSONAL")
+DEFAULT_PROTECTED: Final = ("SICK",)
 _MONTH_DAY: Final = re.compile(r"(\d{2})-(\d{2})")
 
 
@@ -55,6 +56,8 @@ class Policy:
     notice: Notice
     blackout_windows: tuple[BlackoutWindow, ...]
     holidays: tuple[date, ...] = ()
+    # Leave types a manager only confirms per policy; a tenant is protected unless it says so.
+    protected_leave_types: tuple[str, ...] = DEFAULT_PROTECTED
 
     def vacation_days(self, years: int) -> int:
         eligible = [t for t in self.vacation_tiers if years >= t.min_years]
@@ -82,6 +85,7 @@ def policy_from_dict(raw: Mapping[str, Any]) -> Policy:
             ),
             blackout_windows=tuple(_window(w) for w in raw["blackout_windows"]),
             holidays=tuple(_holiday(h) for h in raw.get("holidays", ())),
+            protected_leave_types=_protected(raw.get("protected_leave_types")),
         )
     except KeyError as exc:
         raise PolicyError(f"policy fact {exc.args[0]} is missing") from exc
@@ -117,6 +121,7 @@ def policy_to_dict(policy: Policy) -> dict[str, Any]:
             for w in policy.blackout_windows
         ],
         "holidays": [h.isoformat() for h in policy.holidays],
+        "protected_leave_types": list(policy.protected_leave_types),
     }
 
 
@@ -176,3 +181,14 @@ def _holiday(value: str) -> date:
         return date.fromisoformat(value)
     except (TypeError, ValueError):
         raise PolicyError(f"holiday {value} is not a date") from None
+
+
+def _protected(raw: Any) -> tuple[str, ...]:
+    if raw is None:
+        return DEFAULT_PROTECTED
+    if isinstance(raw, str | bytes | Mapping) or not isinstance(raw, Sequence):
+        raise PolicyError("protected_leave_types must be a list")
+    for leave_type in raw:
+        if leave_type not in LEAVE_TYPES:
+            raise PolicyError(f"protected_leave_types has unknown leave type {leave_type}")
+    return tuple(raw)

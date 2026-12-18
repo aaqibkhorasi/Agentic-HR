@@ -1,0 +1,295 @@
+"""Manager briefing: facts and flags shown to a manager before they decide on a leave request.
+
+Pure functions, no AWS calls. The facts are computed from data and the flags are
+decided here, in code; nothing in a briefing says approve or reject. Leave types
+the tenant's policy marks as protected get only the label "approve per policy".
+
+Output holds counts, hours text and event names only. It never holds a person's
+name or id, because a briefing travels over SNS and the inbox.
+
+A model may add one short summary sentence; validate_summary checks it against
+the facts before it is kept.
+
+Flags (fixed order):
+- TEAM_OVERLAP: peers off at most on one day >= max(2, half the team rounded up)
+- NOTICE_AT_MINIMUM: notice given is at most 2 days above the policy minimum
+- TEAM_EVENT: a team event for the department overlaps the request
+- LOW_BALANCE_AFTER: under one day of hours left after the request
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from typing import Any, Final
+
+from rules.calendar import business_days
+from rules.engine import notice_requirement
+from rules.events import TeamEvent
+from rules.policy import LEAVE_TYPES, Policy
+from tools.shared.hours import hours as hours_text
+
+PROTECTED_LABEL: Final = "approve per policy"
+COUNTED_STATUSES: Final = frozenset({"APPROVED", "PENDING"})
+NOTICE_MARGIN_DAYS: Final = 2
+MAX_SUMMARY_CHARS: Final = 300
+
+_RECOMMENDATION_WORDS: Final = (
+    "approve", "reject", "deny", "decline", "recommend", "suggest", "should", "advise", "grant",
+)  # fmt: skip
+_RECOMMENDATION: Final = re.compile(r"\b(?:" + "|".join(_RECOMMENDATION_WORDS) + r")\b", re.I)
+_NUMBER: Final = re.compile(r"\d+(?:\.\d+)?")
+
+
+@dataclass(frozen=True)
+class PeerLeave:
+    """One leave request of a peer (same manager, not the requester)."""
+
+    peer_id: str  # only used to count distinct peers; never part of the output
+    start: date
+    end: date
+    status: str
+
+
+@dataclass(frozen=True)
+class Notice:
+    given: int
+    minimum: int
+    unit: str  # "days" or "business days"
+
+
+@dataclass(frozen=True)
+class Flag:
+    code: str
+    text: str
+
+
+@dataclass(frozen=True)
+class BriefingFacts:
+    leave_type: str
+    start: date
+    end: date
+    business_days: int
+    hours: int  # hours x 100
+    peers_off_max: int
+    days_with_peers_off: int
+    team_size: int
+    balance_after: int  # hours x 100, may be negative
+    notice: Notice | None
+    events: tuple[str, ...]
+
+    @property
+    def balance_after_text(self) -> str:
+        return hours_text(self.balance_after)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "request": {
+                "leave_type": self.leave_type,
+                "start": self.start.isoformat(),
+                "end": self.end.isoformat(),
+                "business_days": self.business_days,
+                "hours": hours_text(self.hours),
+            },
+            "team_overlap": {
+                "peers_off_max": self.peers_off_max,
+                "days_with_peers_off": self.days_with_peers_off,
+                "team_size": self.team_size,
+            },
+            "balance_after": self.balance_after_text,
+            "notice": (
+                None
+                if self.notice is None
+                else {
+                    "given": self.notice.given,
+                    "minimum": self.notice.minimum,
+                    "unit": self.notice.unit,
+                }
+            ),
+            "team_events": list(self.events),
+        }
+
+
+@dataclass(frozen=True)
+class Briefing:
+    label: str | None  # PROTECTED_LABEL for protected leave, else None
+    facts: BriefingFacts | None
+    flags: tuple[Flag, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        """JSON-safe form: ints and strings only."""
+        if self.facts is None:
+            return {"label": self.label}
+        return {
+            "facts": self.facts.to_dict(),
+            "flags": [{"code": f.code, "text": f.text} for f in self.flags],
+        }
+
+    def lines(self) -> list[str]:
+        """The briefing as plain text lines for a message."""
+        if self.facts is None:
+            return [str(self.label)]
+        f = self.facts
+        out = [
+            f"Team: at most {f.peers_off_max} of {f.team_size} teammates off on one day; "
+            f"{f.days_with_peers_off} of {f.business_days} requested business days "
+            "have a teammate off.",
+            f"Balance after this request: {f.balance_after_text} hours.",
+        ]
+        if f.notice is not None:
+            out.append(
+                f"Notice: {f.notice.given} {f.notice.unit} given; "
+                f"policy minimum is {f.notice.minimum} {f.notice.unit}."
+            )
+        if f.events:
+            out.append(f"Team events: {', '.join(f.events)}.")
+        out.extend(flag.text for flag in self.flags)
+        return out
+
+
+def build_briefing(
+    policy: Policy,
+    *,
+    leave_type: str,
+    start: date,
+    end: date,
+    hours: int,
+    department: str,
+    available_hours: int,
+    pending_hours: int,
+    peers: Sequence[PeerLeave],
+    team_size: int,
+    events: Sequence[TeamEvent],
+    today: date,
+) -> Briefing:
+    """Build the briefing for one request.
+
+    hours, available_hours and pending_hours are hours x 100. available_hours is the
+    requester's balance and pending_hours the hours held by their other pending
+    requests, so the balance after is available - pending - hours. peers are the
+    leave requests of the requester's peers; team_size is the number of peers
+    (the requester is not counted).
+    """
+    if leave_type not in LEAVE_TYPES:
+        raise ValueError(f"{leave_type} is not a leave type")
+    if leave_type in policy.protected_leave_types:
+        return Briefing(label=PROTECTED_LABEL, facts=None)
+
+    days = business_days(start, end, policy.holidays)
+    per_day = _peers_off_per_day(days, peers)
+    need = notice_requirement(policy, leave_type, start, len(days), today)
+    facts = BriefingFacts(
+        leave_type=leave_type,
+        start=start,
+        end=end,
+        business_days=len(days),
+        hours=hours,
+        peers_off_max=max(per_day.values(), default=0),
+        days_with_peers_off=sum(1 for n in per_day.values() if n > 0),
+        team_size=team_size,
+        balance_after=available_hours - pending_hours - hours,
+        notice=(
+            None
+            if need is None
+            else Notice(need.given, need.minimum, "business days" if need.business_days else "days")
+        ),
+        events=_event_names(days, department, events),
+    )
+    return Briefing(label=None, facts=facts, flags=_flags(policy, facts))
+
+
+def validate_summary(text: str, facts: BriefingFacts) -> str | None:
+    """None when the summary is acceptable, else a reason code.
+
+    Reasons: EMPTY, TOO_LONG, RECOMMENDATION, UNSUPPORTED_NUMBER.
+    """
+    if not text.strip():
+        return "EMPTY"
+    if len(text) >= MAX_SUMMARY_CHARS:
+        return "TOO_LONG"
+    if _RECOMMENDATION.search(text):
+        return "RECOMMENDATION"
+    allowed = _numbers(_strings_and_ints(facts.to_dict()))
+    if not _numbers([text]) <= allowed:
+        return "UNSUPPORTED_NUMBER"
+    return None
+
+
+def _peers_off_per_day(days: Sequence[date], peers: Sequence[PeerLeave]) -> Counter[date]:
+    off: dict[date, set[str]] = {}
+    for peer in peers:
+        if peer.status not in COUNTED_STATUSES:
+            continue
+        for day in days:
+            if peer.start <= day <= peer.end:
+                off.setdefault(day, set()).add(peer.peer_id)
+    return Counter({day: len(ids) for day, ids in off.items()})
+
+
+def _event_names(
+    days: Sequence[date], department: str, events: Sequence[TeamEvent]
+) -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            {
+                e.name
+                for e in events
+                if e.applies_to(department) and any(e.covers(day) for day in days)
+            }
+        )
+    )
+
+
+def _flags(policy: Policy, facts: BriefingFacts) -> tuple[Flag, ...]:
+    flags: list[Flag] = []
+    threshold = max(2, -(-facts.team_size // 2))
+    if facts.peers_off_max >= threshold:
+        flags.append(
+            Flag(
+                "TEAM_OVERLAP",
+                f"Up to {facts.peers_off_max} of {facts.team_size} teammates are off "
+                "on one day of this request.",
+            )
+        )
+    notice = facts.notice
+    if notice is not None and notice.given - notice.minimum <= NOTICE_MARGIN_DAYS:
+        flags.append(
+            Flag(
+                "NOTICE_AT_MINIMUM",
+                f"Notice given is {notice.given} {notice.unit}; the policy minimum is "
+                f"{notice.minimum} {notice.unit}.",
+            )
+        )
+    if facts.events:
+        flags.append(Flag("TEAM_EVENT", f"Overlaps team event: {', '.join(facts.events)}."))
+    if facts.balance_after < policy.hours_per_day * 100:
+        flags.append(
+            Flag(
+                "LOW_BALANCE_AFTER",
+                f"Balance after this request is {facts.balance_after_text} hours.",
+            )
+        )
+    return tuple(flags)
+
+
+def _strings_and_ints(value: Any) -> Iterable[str]:
+    """Every string and integer in a JSON-like value, as text."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, int):
+        yield str(value)
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            yield from _strings_and_ints(item)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            yield from _strings_and_ints(item)
+
+
+def _numbers(texts: Iterable[str]) -> set[Decimal]:
+    """Numbers in the texts; 40, 40.0 and 40.00 are the same number."""
+    return {Decimal(m).normalize() for text in texts for m in _NUMBER.findall(text)}

@@ -122,29 +122,51 @@ def _starts_in_past(request: LeaveRequest, today: date) -> Violation | None:
     return None
 
 
+@dataclass(frozen=True)
+class NoticeRequirement:
+    """Notice a request gives and the policy's minimum for it, in one unit."""
+
+    given: int
+    minimum: int
+    business_days: bool  # False: calendar days (long vacation); True: business days
+
+
+def notice_requirement(
+    policy: Policy, leave_type: str, start: date, request_days: int, today: date
+) -> NoticeRequirement | None:
+    """The notice given and required, or None when the leave type needs no notice.
+
+    request_days is the number of business days in the request. Shared with the
+    manager briefing so both state the same minimum.
+    """
+    if leave_type not in _NEEDS_NOTICE:
+        return None
+    notice = policy.notice
+    if leave_type == "VACATION" and request_days >= notice.long_leave_min_days:
+        return NoticeRequirement((start - today).days, notice.long_leave_days, False)
+    return NoticeRequirement(
+        business_days_between(today, start, policy.holidays),
+        notice.short_leave_business_days,
+        True,
+    )
+
+
 def _notice(
     policy: Policy, request: LeaveRequest, days: list[date], today: date
 ) -> Violation | None:
-    if request.leave_type not in _NEEDS_NOTICE:
+    need = notice_requirement(policy, request.leave_type, request.start, len(days), today)
+    if need is None or need.given >= need.minimum:
         return None
-    notice = policy.notice
-    if request.leave_type == "VACATION" and len(days) >= notice.long_leave_min_days:
-        given = (request.start - today).days
-        if given < notice.long_leave_days:
-            return Violation(
-                "NOTICE_TOO_SHORT",
-                f"vacation of {notice.long_leave_min_days} or more days needs "
-                f"{notice.long_leave_days} days' notice; this request gives {given} days",
-            )
-        return None
-    given = business_days_between(today, request.start, policy.holidays)
-    if given < notice.short_leave_business_days:
+    if need.business_days:
         return Violation(
             "NOTICE_TOO_SHORT",
-            f"this request needs {notice.short_leave_business_days} business days' notice; "
-            f"it gives {given}",
+            f"this request needs {need.minimum} business days' notice; it gives {need.given}",
         )
-    return None
+    return Violation(
+        "NOTICE_TOO_SHORT",
+        f"vacation of {policy.notice.long_leave_min_days} or more days needs "
+        f"{need.minimum} days' notice; this request gives {need.given} days",
+    )
 
 
 def _probation(

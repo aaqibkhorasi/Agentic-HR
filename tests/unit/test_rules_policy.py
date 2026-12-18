@@ -39,6 +39,7 @@ RAW: dict[str, Any] = {
         }
     ],
     "holidays": ["2027-01-01", "2027-11-25"],
+    "protected_leave_types": ["SICK", "PERSONAL"],
 }
 
 
@@ -55,6 +56,7 @@ def test_reads_policy_facts() -> None:
             BlackoutWindow("Sales", "12-15", "12-31", ("VACATION", "PERSONAL"), "year-end close"),
         ),
         holidays=(date(2027, 1, 1), date(2027, 11, 25)),
+        protected_leave_types=("SICK", "PERSONAL"),
     )
 
 
@@ -114,3 +116,20 @@ def test_vacation_days_by_tenure() -> None:
     assert policy.vacation_days(2) == 15
     assert policy.vacation_days(3) == 20
     assert policy.vacation_days(30) == 20
+
+
+def test_protected_leave_types_default_to_sick() -> None:
+    raw = {k: v for k, v in RAW.items() if k != "protected_leave_types"}
+    policy = policy_from_dict(raw)
+    assert policy.protected_leave_types == ("SICK",)
+    assert policy_to_dict(policy)["protected_leave_types"] == ["SICK"]
+
+
+def test_protected_leave_types_may_be_empty() -> None:
+    assert policy_from_dict({**RAW, "protected_leave_types": []}).protected_leave_types == ()
+
+
+@pytest.mark.parametrize("bad", [["NAP"], "SICK", {"SICK": 1}, [1]])
+def test_protected_leave_types_are_validated(bad: Any) -> None:
+    with pytest.raises(PolicyError, match="protected_leave_types"):
+        policy_from_dict({**RAW, "protected_leave_types": bad})
