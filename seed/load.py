@@ -29,6 +29,7 @@ from seed.model import SeedData, SeedError, build_items, load_seed
 
 PASSWORD_ENV: Final = "AGENTIC_HR_DEMO_PASSWORD"
 MIN_PASSWORD_LENGTH: Final = 12
+ONBOARDING_FIELDS: Final = frozenset({"status", "onboarded_at"})
 
 
 @dataclass(frozen=True)
@@ -49,10 +50,13 @@ def seed_table(table: Any, seed: SeedData, reset: bool = False) -> TableResult:
     written = unchanged = 0
     for item in build_items(seed):
         stored = table.get_item(Key={"PK": item["PK"], "SK": item["SK"]}, ConsistentRead=True)
-        if stored.get("Item") == item:
+        current = stored.get("Item")
+        # Onboarding state lives on the tenant record; a reseed must not erase it.
+        kept = {k: v for k, v in (current or {}).items() if k in ONBOARDING_FIELDS}
+        if current is not None and {k: v for k, v in current.items() if k not in kept} == item:
             unchanged += 1
             continue
-        table.put_item(Item=item)
+        table.put_item(Item={**item, **kept})
         written += 1
     return TableResult(written=written, unchanged=unchanged, deleted=deleted)
 
@@ -81,13 +85,47 @@ def _reset(table: Any, seed: SeedData) -> int:
 
 
 def seed_users(cognito: Any, pool_id: str, seed: SeedData, password: str) -> UserResult:
+    return upsert_users(cognito, pool_id, seed, password=password)
+
+
+def foreign_emails(cognito: Any, pool_id: str, seed: SeedData) -> list[str]:
+    """Bundle emails that already exist in the pool under a different tenant."""
+    tenant_id = seed.tenant.tenant_id
+    found: list[str] = []
+    for e in seed.employees:
+        user = _get_user(cognito, pool_id, e.email)
+        if user is None:
+            continue
+        attrs = {a["Name"]: a["Value"] for a in user["UserAttributes"]}
+        if attrs.get("custom:tenant_id") != tenant_id:
+            found.append(e.email)
+    return found
+
+
+def _get_user(cognito: Any, pool_id: str, email: str) -> Any:
+    try:
+        return cognito.admin_get_user(UserPoolId=pool_id, Username=email)
+    except cognito.exceptions.UserNotFoundException:
+        return None
+
+
+def upsert_users(
+    cognito: Any,
+    pool_id: str,
+    seed: SeedData,
+    password: str | None = None,
+    group: str | None = None,
+) -> UserResult:
+    """Create or update one user per employee.
+
+    A password is set only when one is given (the local loader); the onboarding
+    workflow passes None, so users get no password and no message is sent. With a
+    group name, every user is added to that (existing) group.
+    """
     tenant_id = seed.tenant.tenant_id
     created = existing = 0
     for e in seed.employees:
-        try:
-            user = cognito.admin_get_user(UserPoolId=pool_id, Username=e.email)
-        except cognito.exceptions.UserNotFoundException:
-            user = None
+        user = _get_user(cognito, pool_id, e.email)
 
         if user is None:
             cognito.admin_create_user(
@@ -122,9 +160,12 @@ def seed_users(cognito: Any, pool_id: str, seed: SeedData, password: str) -> Use
             )
             existing += 1
 
-        cognito.admin_set_user_password(
-            UserPoolId=pool_id, Username=e.email, Password=password, Permanent=True
-        )
+        if password is not None:
+            cognito.admin_set_user_password(
+                UserPoolId=pool_id, Username=e.email, Password=password, Permanent=True
+            )
+        if group is not None:
+            cognito.admin_add_user_to_group(UserPoolId=pool_id, Username=e.email, GroupName=group)
     return UserResult(created=created, existing=existing)
 
 

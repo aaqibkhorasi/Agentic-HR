@@ -1,0 +1,306 @@
+"""Onboarding steps against moto: each step, a full rerun, and the refusals."""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import boto3
+import pytest
+from moto import mock_aws
+
+from ingest.embed import DIMENSIONS
+from seed.model import TENANTS_DIR
+from workflows.onboarding import steps
+from workflows.onboarding.steps import (
+    BundleError,
+    InvalidTenantIdError,
+    TenantMismatchError,
+    TenantNotFoundError,
+    UnknownStepError,
+    UserConflictError,
+    handler,
+)
+
+REGION = "us-east-1"
+BUCKET = "test-onboarding"
+VECTORS = "test-policy-vectors"
+INDEX = "policy-chunks"
+ORDER = ["validate", "write_records", "create_users", "index_handbook", "set_budget", "activate"]
+
+
+class FakeEmbedder:
+    model_id = "fake-model"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def embed(self, text: str) -> list[float]:
+        self.calls += 1
+        seed = hashlib.sha256(text.encode()).digest()
+        return [seed[i % len(seed)] / 255 for i in range(DIMENSIONS)]
+
+
+@pytest.fixture
+def aws(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("AWS_DEFAULT_REGION", REGION)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    monkeypatch.delenv("AWS_PROFILE", raising=False)
+    with mock_aws():
+        yield
+
+
+@pytest.fixture
+def env(aws: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    s3 = boto3.client("s3")
+    s3.create_bucket(Bucket=BUCKET)
+    table = boto3.resource("dynamodb").create_table(
+        TableName="hr-agent",
+        KeySchema=[
+            {"AttributeName": "PK", "KeyType": "HASH"},
+            {"AttributeName": "SK", "KeyType": "RANGE"},
+        ],
+        AttributeDefinitions=[
+            {"AttributeName": "PK", "AttributeType": "S"},
+            {"AttributeName": "SK", "AttributeType": "S"},
+        ],
+        BillingMode="PAY_PER_REQUEST",
+    )
+    cognito = boto3.client("cognito-idp")
+    pool = cognito.create_user_pool(
+        PoolName="test",
+        UsernameAttributes=["email"],
+        Schema=[
+            {"Name": "tenant_id", "AttributeDataType": "String", "Mutable": False},
+            {"Name": "employee_id", "AttributeDataType": "String", "Mutable": False},
+            {"Name": "role", "AttributeDataType": "String", "Mutable": True},
+        ],
+    )["UserPool"]["Id"]
+    vectors = boto3.client("s3vectors")
+    vectors.create_vector_bucket(vectorBucketName=VECTORS)
+    vectors.create_index(
+        vectorBucketName=VECTORS,
+        indexName=INDEX,
+        dataType="float32",
+        dimension=DIMENSIONS,
+        distanceMetric="cosine",
+    )
+    fake = FakeEmbedder()
+    monkeypatch.setenv("BUNDLE_BUCKET", BUCKET)
+    monkeypatch.setenv("TABLE_NAME", "hr-agent")
+    monkeypatch.setenv("USER_POOL_ID", pool)
+    monkeypatch.setenv("VECTOR_BUCKET", VECTORS)
+    monkeypatch.setenv("POLICY_INDEX", INDEX)
+    monkeypatch.setattr(steps, "embedder", lambda: fake)
+    yield {"s3": s3, "table": table, "cognito": cognito, "pool": pool, "embedder": fake}
+
+
+def upload(env: dict[str, Any], tenant: str, folder: str | None = None) -> None:
+    for name in ("tenant.json", "employees.json", "handbook.md"):
+        body = (TENANTS_DIR / tenant / name).read_bytes()
+        env["s3"].put_object(Bucket=BUCKET, Key=f"tenants/{folder or tenant}/{name}", Body=body)
+
+
+def run(step: str, tenant: str = "globex") -> dict[str, Any]:
+    return handler({"step": step, "tenant_id": tenant}, None)
+
+
+def run_all(tenant: str = "globex") -> dict[str, dict[str, Any]]:
+    return {step: run(step, tenant) for step in ORDER}
+
+
+def meta(env: dict[str, Any], tenant: str = "globex") -> dict[str, Any]:
+    return dict(env["table"].get_item(Key={"PK": f"TENANT#{tenant}", "SK": "META"})["Item"])
+
+
+def user_count(env: dict[str, Any]) -> int:
+    return len(env["cognito"].list_users(UserPoolId=env["pool"])["Users"])
+
+
+# --- steps -----------------------------------------------------------------
+
+
+def test_validate_returns_counts_only(env: dict[str, Any]) -> None:
+    upload(env, "globex")
+    out = run("validate")
+    assert out == {"employees": 12, "daily_tokens": out["daily_tokens"]}
+    assert "@" not in str(out)
+    assert env["table"].scan()["Items"] == []
+
+
+def test_write_records_sets_onboarding(env: dict[str, Any]) -> None:
+    upload(env, "globex")
+    out = run("write_records")
+    assert out["written"] > 0
+    assert meta(env)["status"] == "ONBOARDING"
+    assert all(i["PK"].startswith("TENANT#globex") for i in env["table"].scan()["Items"])
+
+
+def test_create_users_group_no_password(env: dict[str, Any]) -> None:
+    upload(env, "globex")
+    out = run("create_users")
+    assert out == {"created": 12, "existing": 0, "group": "tenant-globex"}
+    users = env["cognito"].list_users(UserPoolId=env["pool"])["Users"]
+    assert len(users) == 12
+    assert {u["UserStatus"] for u in users} == {"FORCE_CHANGE_PASSWORD"}
+    members = env["cognito"].list_users_in_group(UserPoolId=env["pool"], GroupName="tenant-globex")
+    assert len(members["Users"]) == 12
+
+
+def test_no_password_is_ever_set(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    upload(env, "globex")
+    real = steps.cognito_client()
+    calls: list[str] = []
+
+    class Spy:
+        exceptions = real.exceptions
+
+        def __getattr__(self, name: str) -> Any:
+            calls.append(name)
+            return getattr(real, name)
+
+    monkeypatch.setattr(steps, "cognito_client", lambda: Spy())
+    run_all()
+    assert "admin_set_user_password" not in calls
+    assert "admin_create_user" in calls
+
+
+def test_index_handbook_writes_vectors(env: dict[str, Any]) -> None:
+    upload(env, "globex")
+    out = run("index_handbook")
+    assert out["doc_id"] == "globex/handbook"
+    assert out["status"] == "ingested"
+    assert out["written"] > 0
+
+
+def test_set_budget_writes_item(env: dict[str, Any]) -> None:
+    upload(env, "globex")
+    out = run("set_budget")
+    item = env["table"].get_item(Key={"PK": "TENANT#globex", "SK": "BUDGET"})["Item"]
+    assert out["written"] == 1
+    assert item["daily_tokens"] == out["daily_tokens"]
+    assert int(item["daily_tokens"]) == out["daily_tokens"]
+    assert item["updated_at"]
+
+
+def test_activate_sets_status_and_time(env: dict[str, Any]) -> None:
+    upload(env, "globex")
+    run("write_records")
+    assert run("activate") == {"status": "ACTIVE", "changed": True}
+    item = meta(env)
+    assert item["status"] == "ACTIVE"
+    assert item["onboarded_at"]
+
+
+def test_activate_needs_the_tenant_record(env: dict[str, Any]) -> None:
+    with pytest.raises(TenantNotFoundError):
+        run("activate")
+
+
+# --- idempotence -----------------------------------------------------------
+
+
+def test_whole_sequence_twice_changes_nothing(env: dict[str, Any]) -> None:
+    upload(env, "globex")
+    first = run_all()
+    assert first["write_records"]["written"] > 0
+    snapshot = sorted(env["table"].scan()["Items"], key=lambda i: (i["PK"], i["SK"]))
+    calls = env["embedder"].calls
+
+    second = run_all()
+
+    assert second["write_records"]["written"] == 0
+    assert second["create_users"]["created"] == 0
+    assert second["create_users"]["existing"] == 12
+    assert second["index_handbook"]["status"] == "unchanged"
+    assert second["set_budget"]["written"] == 0
+    assert second["activate"]["changed"] is False
+    assert env["embedder"].calls == calls
+    assert meta(env)["status"] == "ACTIVE"
+    assert user_count(env) == 12
+    after = sorted(env["table"].scan()["Items"], key=lambda i: (i["PK"], i["SK"]))
+    assert after == snapshot
+
+
+def test_write_records_does_not_demote_an_active_tenant(env: dict[str, Any]) -> None:
+    upload(env, "globex")
+    run_all()
+    run("write_records")
+    assert meta(env)["status"] == "ACTIVE"
+
+
+# --- refusals --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bad", ["", "G", "1abc", "a", "Globex", "glo/bex", "a" * 32, "x_y"])
+def test_bad_tenant_id_refused_before_any_aws_call(
+    bad: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom() -> Any:
+        raise AssertionError("AWS client created")
+
+    for name in ("s3_client", "cognito_client", "table_resource", "vectors_client"):
+        monkeypatch.setattr(steps, name, boom)
+    with pytest.raises(InvalidTenantIdError):
+        handler({"step": "validate", "tenant_id": bad}, None)
+
+
+def test_missing_tenant_id_and_unknown_step(env: dict[str, Any]) -> None:
+    with pytest.raises(InvalidTenantIdError):
+        handler({"step": "validate"}, None)
+    with pytest.raises(UnknownStepError):
+        handler({"step": "explode", "tenant_id": "globex"}, None)
+
+
+def test_bundle_tenant_id_must_match_folder(env: dict[str, Any]) -> None:
+    upload(env, "acme", folder="globex")  # acme's files under globex's folder
+    with pytest.raises(TenantMismatchError):
+        run("validate")
+
+
+def test_missing_bundle_file(env: dict[str, Any]) -> None:
+    with pytest.raises(BundleError):
+        run("validate")
+
+
+def test_malformed_bundle(env: dict[str, Any]) -> None:
+    upload(env, "globex")
+    env["s3"].put_object(Bucket=BUCKET, Key="tenants/globex/employees.json", Body=b"[{}]")
+    with pytest.raises(BundleError):
+        run("validate")
+
+
+def add_user(env: dict[str, Any], email: str, tenant: str, employee: str = "e001") -> None:
+    env["cognito"].admin_create_user(
+        UserPoolId=env["pool"],
+        Username=email,
+        MessageAction="SUPPRESS",
+        UserAttributes=[
+            {"Name": "email", "Value": email},
+            {"Name": "custom:tenant_id", "Value": tenant},
+            {"Name": "custom:employee_id", "Value": employee},
+            {"Name": "custom:role", "Value": "employee"},
+        ],
+    )
+
+
+def first_globex_email() -> str:
+    import json
+
+    employees = json.loads((Path(TENANTS_DIR) / "globex" / "employees.json").read_text())
+    return str(employees[-1]["email"])
+
+
+def test_other_tenants_email_refused_before_any_write(env: dict[str, Any]) -> None:
+    upload(env, "globex")
+    add_user(env, first_globex_email(), "acme")
+    with pytest.raises(UserConflictError):
+        run("validate")
+    with pytest.raises(UserConflictError):
+        run("create_users")
+    assert user_count(env) == 1  # nothing else created
+    assert env["cognito"].list_groups(UserPoolId=env["pool"])["Groups"] == []
+    assert env["table"].scan()["Items"] == []
