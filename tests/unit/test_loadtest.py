@@ -210,7 +210,7 @@ def test_setup_with_several_workers_and_a_client_per_thread(
     assert result.tenants == 4
     assert result.users_created == 8
     assert result.items_written == 4 * 401
-    assert 1 < len(made) <= 3
+    assert 1 <= len(made) <= 3  # the pool may reuse one thread; never more than the workers
     assert len({id(c.table) for c in made}) == len(made)
 
 

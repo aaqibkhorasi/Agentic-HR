@@ -42,5 +42,8 @@ infra/envs/*/backend.hcl
 # Eval run output (answers and scores); summaries go in the README
 evals/results/
 
+# Load test output (latency and cost numbers); summaries go in the README
+loadtest/results/
+
 # Local web app config (environment data)
 web/config.json

@@ -1,4 +1,4 @@
-.PHONY: test test-integration seed ingest onboard demo-passwords load-setup load-clean build chat eval diagrams lint format tf-fmt tf-validate tf-test tf-backend tf-init
+.PHONY: test test-integration seed ingest onboard demo-passwords load-setup load-test load-clean build chat eval diagrams lint format tf-fmt tf-validate tf-test tf-backend tf-init
 
 TF_ENVS := infra/envs/dev infra/envs/prod
 TF_ROOTS := infra/bootstrap $(TF_ENVS)
@@ -131,6 +131,20 @@ load-setup:
 	vindex=$$(terraform -chdir=infra/envs/dev output -raw policy_index_name) && \
 	uv run python -m loadtest.setup --table $$table --user-pool-id $$pool \
 		--bucket $$vbucket --index $$vindex
+
+# Drives the dev chat API with the load users (needs load-setup first and AGENTIC_HR_DEMO_PASSWORD).
+# Read-only questions, so balances stay intact. Results go to loadtest/results/. For example:
+#   make load-test                      2 turns/s for 300 s, max 20 in flight
+#   make load-test RATE=1 DURATION=10 MAXFLIGHT=5
+load-test:
+	@$(LOAD_DEMO_ENV); \
+	pool=$$(terraform -chdir=infra/envs/dev output -raw user_pool_id) && \
+	client=$$(terraform -chdir=infra/envs/dev output -raw user_pool_client_id) && \
+	api=$$(terraform -chdir=infra/envs/dev output -raw api_url) && \
+	table=$$(terraform -chdir=infra/envs/dev output -raw table_name) && \
+	uv run python -m loadtest.run --api-url $$api --user-pool-id $$pool --client-id $$client \
+		--table $$table $(if $(RATE),--rate $(RATE)) $(if $(DURATION),--duration $(DURATION)) \
+		$(if $(MAXFLIGHT),--max-in-flight $(MAXFLIGHT))
 
 # Removes everything load-setup and the load test created: TENANT#load* items, vectors, users, groups.
 load-clean:
