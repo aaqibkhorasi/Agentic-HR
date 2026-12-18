@@ -210,5 +210,7 @@ def test_a_balance_too_small_for_any_window_reports_the_hours_short(
     result = find(token("noah.patel@acme.example"), days=5)  # Noah has 4 vacation hours
     assert result["candidates"] == [] and result["allowed"] == 0
     assert result["refusals"].get("INSUFFICIENT_BALANCE") == result["considered"]
-    assert result["balance"] == {"available_hours": 400, "needed_hours": 4000}
+    balance = result["balance"]
+    assert (balance["available_hours"], balance["needed_hours"]) == (400, 4000)
+    assert balance["short_by_hours_display"] == "36.00"
     assert OTHER_PEOPLE.search(json.dumps(result).replace("Noah", "")) is None

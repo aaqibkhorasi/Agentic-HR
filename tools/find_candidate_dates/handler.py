@@ -226,9 +226,13 @@ def find_dates(
     }
     if search.needed_hours is not None:
         # Own balance only: how many hours the cheapest window needs against what is available.
+        available = int(bal["hours_available"])
         result["balance"] = {
-            "available_hours": int(bal["hours_available"]),
+            "available_hours": available,
             "needed_hours": search.needed_hours,
+            "available_hours_display": hours(available),
+            "needed_hours_display": hours(search.needed_hours),
+            "short_by_hours_display": hours(max(search.needed_hours - available, 0)),
         }
     if not search.candidates:
         result["message"] = "No window of that length in that month can be booked."
