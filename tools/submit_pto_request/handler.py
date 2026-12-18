@@ -6,9 +6,13 @@ ignored.
 
 1. A retry of a call that already booked returns the stored reply.
 2. The rules engine checks the request; a refusal books nothing.
-3. One transaction puts the request (in the approver's queue), moves the hours
-   from available to pending if enough remain, puts the idempotency record and
-   the audit record. If any part fails, nothing is written.
+3. Without a confirmation the call only stores a proposal and answers
+   NEEDS_CONFIRMATION (see tools/shared/confirm.py); nothing is booked.
+4. With the employee's confirmation, one transaction puts the request (in the
+   approver's queue), moves the hours from available to pending if enough
+   remain, puts the idempotency record and the audit record, and spends the
+   confirmation. If any part fails, nothing is written. A confirmation that
+   expired or was spent meanwhile gives NEEDS_CONFIRMATION again.
 
 Every call writes one audit record, refusals included, but never the note.
 """
@@ -27,6 +31,7 @@ from auth.pre_token import Identity
 from rules.engine import Decision, LeaveRequest, Requester, Violation, check_request
 from rules.policy import LEAVE_TYPES, policy_from_dict
 from tools.shared.audit import audit_item
+from tools.shared.confirm import action_id, consume_item, is_confirmed, propose
 from tools.shared.errors import guarded
 from tools.shared.hours import hours
 from tools.shared.identity import identity_from_context, session_id_from_context
@@ -110,6 +115,11 @@ def submit(
         _audit(table, identity, inputs, result, now, session_id)
         return result
 
+    params = {"start": start.isoformat(), "end": end.isoformat(), "leave_type": leave_type}
+    action = action_id(TOOL, params)
+    if not is_confirmed(table, identity, action, now):
+        return _propose(table, identity, params, inputs, now, session_id)
+
     request_id = new_request_id()
     created_at = now.isoformat(timespec="milliseconds")
     result = {
@@ -171,6 +181,7 @@ def submit(
                         "Item": _audit_item(identity, inputs, result, now, session_id),
                     }
                 },
+                consume_item(name, identity, action, now),
             ]
         )
     except ClientError as exc:
@@ -179,6 +190,9 @@ def submit(
             # The same call won a moment ago: return what it booked.
             won = stored_result(table, identity, key) or result
             return _replay(table, identity, inputs, won, now, session_id)
+        if len(failed) > 4 and failed[4]:
+            # The confirmation expired or was spent since the check: nothing was booked.
+            return _propose(table, identity, params, inputs, now, session_id)
         if len(failed) > 1 and failed[1]:
             refused = _refused(
                 Decision(
@@ -195,6 +209,19 @@ def submit(
             return refused
         raise
     return result
+
+
+def _propose(
+    table: Any,
+    identity: Identity,
+    params: Mapping[str, Any],
+    inputs: Mapping[str, Any],
+    now: datetime,
+    session_id: str | None,
+) -> dict[str, Any]:
+    reply = {"status": "NEEDS_CONFIRMATION", "action_id": action_id(TOOL, params)}
+    audit = _audit_item(identity, inputs, reply, now, session_id)
+    return propose(table, identity, TOOL, params, now, audit)
 
 
 def _parse(args: Mapping[str, Any]) -> tuple[date, date, str, str]:
@@ -241,7 +268,11 @@ def _audit_item(
     now: datetime,
     session_id: str | None,
 ) -> dict[str, Any]:
-    summary = {k: v for k, v in result.items() if k in ("status", "request_id", "hours", "replay")}
+    summary = {
+        k: v
+        for k, v in result.items()
+        if k in ("status", "request_id", "hours", "replay", "action_id")
+    }
     if "violations" in result:
         summary["codes"] = [v["code"] for v in result["violations"]]
     return audit_item(identity, TOOL, inputs, summary, now, new_event_id(), session_id)

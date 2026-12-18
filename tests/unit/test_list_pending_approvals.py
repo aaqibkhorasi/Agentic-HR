@@ -9,9 +9,9 @@ import pytest
 
 from auth.pre_token import Identity, InvalidIdentityError
 from tests.unit.request_helpers import AVA, LIAM, NOW, table
+from tests.unit.request_helpers import submit_confirmed as submit
 from tests.unit.tool_helpers import tool_context
 from tools.list_pending_approvals.handler import MAX_PENDING, handler, list_pending
-from tools.submit_pto_request.handler import submit
 
 __all__ = ["table"]
 

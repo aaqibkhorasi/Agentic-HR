@@ -74,9 +74,10 @@ locals {
   # own: each item in it is checked as Put, Update, Delete or ConditionCheck.
   # Writes to a table with a customer managed key need GenerateDataKey too.
   request_tool_actions = {
+    # DeleteItem spends the one-time confirmation (CONFIRM# item) in the booking transaction.
     submit_pto_request = [
       "dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem",
-      "dynamodb:ConditionCheckItem",
+      "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem",
     ]
     cancel_pto_request = [
       "dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem",

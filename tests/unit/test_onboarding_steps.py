@@ -18,8 +18,8 @@ import tools.decide_request.handler as decide_module
 from auth.pre_token import Identity
 from ingest.embed import DIMENSIONS
 from seed.model import TENANTS_DIR
+from tests.unit.request_helpers import submit_confirmed as submit
 from tools.decide_request.handler import decide
-from tools.submit_pto_request.handler import submit
 from workflows.onboarding import steps
 from workflows.onboarding.steps import (
     BundleError,

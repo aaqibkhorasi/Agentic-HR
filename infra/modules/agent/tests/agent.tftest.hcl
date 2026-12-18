@@ -329,8 +329,8 @@ run "request_tools_have_only_their_table_actions" {
   assert {
     condition = join(",", sort(flatten([
       for s in jsondecode(aws_iam_role_policy.data["submit_pto_request"].policy).Statement : s.Action if s.Sid == "UseTable"
-    ]))) == "dynamodb:ConditionCheckItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
-    error_message = "submit_pto_request reads, and writes in one transaction; it never deletes or scans."
+    ]))) == "dynamodb:ConditionCheckItem,dynamodb:DeleteItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
+    error_message = "submit_pto_request reads, and writes in one transaction that also spends the confirmation item; it never scans."
   }
 
   assert {
@@ -624,7 +624,7 @@ run "data_roles_keep_exactly_the_previous_table_actions" {
       escalate_to_hr         = "dynamodb:GetItem,dynamodb:PutItem"
       get_team_calendar      = "dynamodb:PutItem,dynamodb:Query"
       list_pending_approvals = "dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query"
-      submit_pto_request     = "dynamodb:ConditionCheckItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
+      submit_pto_request     = "dynamodb:ConditionCheckItem,dynamodb:DeleteItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
       cancel_pto_request     = "dynamodb:ConditionCheckItem,dynamodb:DeleteItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
       decide_request         = "dynamodb:ConditionCheckItem,dynamodb:DeleteItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
     }

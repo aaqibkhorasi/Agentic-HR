@@ -75,3 +75,30 @@ def requests_of(table: Any, who: Identity) -> list[dict[str, Any]]:
     return table.query(KeyConditionExpression=Key("PK").eq(pk) & Key("SK").begins_with("REQ#"))[
         "Items"
     ]
+
+
+def confirm_action(table: Any, who: Identity, action_id: str) -> None:
+    """What the confirm route does after the employee clicks Confirm."""
+    table.update_item(
+        Key={"PK": f"TENANT#{who.tenant_id}", "SK": f"CONFIRM#{who.employee_id}#{action_id}"},
+        UpdateExpression="SET #s = :c, confirmed_at = :t",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":c": "CONFIRMED", ":t": "2027-03-01T09:30:00.000+00:00"},
+    )
+
+
+def submit_confirmed(
+    who: Identity,
+    args: dict[str, Any],
+    table: Any,
+    now: datetime,
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    """Propose, confirm and submit, so a test can book time off as the employee would."""
+    from tools.submit_pto_request.handler import submit
+
+    first = submit(who, args, table, now, session_id)
+    if first["status"] != "NEEDS_CONFIRMATION":
+        return first
+    confirm_action(table, who, first["action_id"])
+    return submit(who, args, table, now, session_id)

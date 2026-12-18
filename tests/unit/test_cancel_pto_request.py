@@ -21,10 +21,10 @@ from tests.unit.request_helpers import (
     requests_of,
     table,
 )
+from tests.unit.request_helpers import submit_confirmed as submit
 from tests.unit.tool_helpers import tool_context
 from tools.cancel_pto_request.handler import cancel, handler
 from tools.get_my_requests.handler import my_requests
-from tools.submit_pto_request.handler import submit
 
 __all__ = ["table"]
 

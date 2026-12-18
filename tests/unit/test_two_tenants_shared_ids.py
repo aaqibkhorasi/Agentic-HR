@@ -14,10 +14,10 @@ from moto import mock_aws
 from auth.pre_token import Identity
 from seed.load import seed_table
 from seed.model import load_seed
+from tests.unit.request_helpers import submit_confirmed as submit
 from tools.get_my_requests.handler import my_requests
 from tools.get_pto_balance.handler import balances
 from tools.list_pending_approvals.handler import list_pending
-from tools.submit_pto_request.handler import submit
 
 NOW = datetime(2027, 3, 1, 9, 30, tzinfo=UTC)
 ACME_E004 = Identity("acme", "e004", "manager")  # Sofia Marquez, vacation 104 h

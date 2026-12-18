@@ -7,7 +7,8 @@ from typing import Any
 
 import pytest
 
-from tests.unit.request_helpers import LIAM, NOW, audit_items, table
+from tests.unit.request_helpers import LIAM, NOW, audit_items, confirm_action, table
+from tests.unit.request_helpers import submit_confirmed as submit
 from tests.unit.tool_helpers import SOFIA_HEADERS, tool_context
 from tools.cancel_pto_request.handler import cancel
 from tools.cancel_pto_request.handler import handler as cancel_handler
@@ -18,7 +19,6 @@ from tools.get_pto_balance.handler import handler as balance_handler
 from tools.get_team_calendar.handler import handler as calendar_handler
 from tools.list_pending_approvals.handler import handler as pending_handler
 from tools.submit_pto_request.handler import handler as submit_handler
-from tools.submit_pto_request.handler import submit
 
 __all__ = ["table"]
 
@@ -131,12 +131,19 @@ def test_the_session_id_never_changes_whose_data_is_read(table: Any) -> None:
 
 
 def test_submit_audits_booking_refusal_and_invalid_input_with_the_session_id(table: Any) -> None:
+    proposed = submit_handler(WEEK, tool_context(LIAM_HEADERS))  # proposal only
+    confirm_action(table, LIAM, proposed["action_id"])
     submit_handler(WEEK, tool_context(LIAM_HEADERS))  # booked, audit inside the transaction
     submit_handler({**WEEK, "start": "2020-01-06", "end": "2020-01-06"}, tool_context(LIAM_HEADERS))
     submit_handler({**WEEK, "start": "soon"}, tool_context(LIAM_HEADERS))
 
     records = audit_items(table)
-    assert sorted(r["result"]["status"] for r in records) == ["INVALID_INPUT", "PENDING", "REFUSED"]
+    assert sorted(r["result"]["status"] for r in records) == [
+        "INVALID_INPUT",
+        "NEEDS_CONFIRMATION",
+        "PENDING",
+        "REFUSED",
+    ]
     assert {r["session_id"] for r in records} == {SESSION}
     invalid = next(r for r in records if r["result"]["status"] == "INVALID_INPUT")
     assert invalid["inputs"] == {}

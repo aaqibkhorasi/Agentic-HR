@@ -10,7 +10,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from tests.unit.request_helpers import LIAM, NOW, audit_items, requests_of, table
-from tools.submit_pto_request.handler import submit
+from tests.unit.request_helpers import submit_confirmed as submit
 from workflows.approval import hold
 from workflows.approval.hold import handler
 
@@ -106,7 +106,8 @@ def test_manager_stage_stores_token_and_notifies_the_approver(table: Any, sns_to
     assert body["employee_name"]
     assert "Private family matter" not in json.dumps(body)
     assert "note" not in body
-    assert [i["tool"] for i in audit_items(table)] == ["submit_pto_request"]
+    # One record for the proposal and one for the booking.
+    assert [i["tool"] for i in audit_items(table)] == ["submit_pto_request"] * 2
 
 
 def test_escalated_stage_notifies_top_approver_and_audits(table: Any, sns_topic: Any) -> None:

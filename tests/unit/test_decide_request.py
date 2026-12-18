@@ -21,10 +21,10 @@ from tests.unit.request_helpers import (
     requests_of,
     table,
 )
+from tests.unit.request_helpers import submit_confirmed as submit
 from tests.unit.tool_helpers import SOFIA_HEADERS, tool_context
 from tools.cancel_pto_request.handler import cancel
 from tools.decide_request.handler import decide, handler
-from tools.submit_pto_request.handler import submit
 
 __all__ = ["table"]
 

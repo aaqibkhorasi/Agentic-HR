@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -15,8 +16,10 @@ from tests.unit.request_helpers import (
     NOW,
     audit_items,
     balance,
+    confirm_action,
     items_with_prefix,
     requests_of,
+    submit_confirmed,
     table,
 )
 from tests.unit.tool_helpers import tool_context
@@ -28,7 +31,7 @@ WEEK = {"start": "2027-04-05", "end": "2027-04-09", "leave_type": "VACATION"}
 
 
 def test_books_a_week_and_holds_the_hours(table: Any) -> None:
-    result = submit(LIAM, {**WEEK, "note": "Family trip"}, table, NOW)
+    result = submit_confirmed(LIAM, {**WEEK, "note": "Family trip"}, table, NOW)
 
     assert result["status"] == "PENDING"
     assert result["hours"] == "40.00"
@@ -49,7 +52,7 @@ def test_books_a_week_and_holds_the_hours(table: Any) -> None:
 
 
 def test_the_request_is_in_the_managers_queue(table: Any) -> None:
-    result = submit(LIAM, WEEK, table, NOW)
+    result = submit_confirmed(LIAM, WEEK, table, NOW)
     queue = table.query(
         IndexName="GSI1",
         KeyConditionExpression=Key("GSI1PK").eq("TENANT#acme#APPROVER#e004")
@@ -59,8 +62,8 @@ def test_the_request_is_in_the_managers_queue(table: Any) -> None:
 
 
 def test_a_retry_returns_the_same_request_and_holds_once(table: Any) -> None:
-    first = submit(LIAM, WEEK, table, NOW)
-    second = submit(LIAM, WEEK, table, NOW)
+    first = submit_confirmed(LIAM, WEEK, table, NOW)
+    second = submit_confirmed(LIAM, WEEK, table, NOW)
 
     assert second == first
     assert len(requests_of(table, LIAM)) == 1
@@ -68,18 +71,20 @@ def test_a_retry_returns_the_same_request_and_holds_once(table: Any) -> None:
 
 
 def test_the_idempotency_record_expires_in_seven_days(table: Any) -> None:
-    submit(LIAM, WEEK, table, NOW)
+    submit_confirmed(LIAM, WEEK, table, NOW)
     [record] = items_with_prefix(table, "TENANT#acme#IDEM#")
     assert int(record["expires_at"]) == int(NOW.timestamp()) + 7 * 24 * 3600
 
 
 def test_the_leave_type_is_case_insensitive(table: Any) -> None:
-    result = submit(LIAM, {**WEEK, "leave_type": "vacation"}, table, NOW)
+    result = submit_confirmed(LIAM, {**WEEK, "leave_type": "vacation"}, table, NOW)
     assert result["status"] == "PENDING"
 
 
 def test_a_rule_refusal_writes_no_request(table: Any) -> None:
-    result = submit(LIAM, {**WEEK, "start": "2027-03-03", "end": "2027-03-05"}, table, NOW)
+    result = submit_confirmed(
+        LIAM, {**WEEK, "start": "2027-03-03", "end": "2027-03-05"}, table, NOW
+    )
 
     assert result["status"] == "REFUSED"
     assert [v["code"] for v in result["violations"]] == ["NOTICE_TOO_SHORT"]
@@ -90,13 +95,15 @@ def test_a_rule_refusal_writes_no_request(table: Any) -> None:
 
 
 def test_overlap_with_a_pending_request_is_refused(table: Any) -> None:
-    submit(LIAM, WEEK, table, NOW)
-    result = submit(LIAM, {**WEEK, "start": "2027-04-08", "end": "2027-04-12"}, table, NOW)
+    submit_confirmed(LIAM, WEEK, table, NOW)
+    result = submit_confirmed(
+        LIAM, {**WEEK, "start": "2027-04-08", "end": "2027-04-12"}, table, NOW
+    )
     assert [v["code"] for v in result["violations"]] == ["OVERLAPS_REQUEST"]
 
 
 def test_not_enough_balance_is_refused(table: Any) -> None:
-    result = submit(
+    result = submit_confirmed(
         LIAM, {"start": "2027-04-05", "end": "2027-04-07", "leave_type": "PERSONAL"}, table, NOW
     )
     assert [v["code"] for v in result["violations"]] == ["INSUFFICIENT_BALANCE"]
@@ -118,7 +125,7 @@ def test_a_race_for_the_last_hours_is_refused(table: Any, monkeypatch: pytest.Mo
         return decision
 
     monkeypatch.setattr(module, "check_request", check_then_drain)
-    result = submit(LIAM, WEEK, table, NOW)
+    result = submit_confirmed(LIAM, WEEK, table, NOW)
 
     assert result["status"] == "REFUSED"
     assert [v["code"] for v in result["violations"]] == ["INSUFFICIENT_BALANCE"]
@@ -127,15 +134,15 @@ def test_a_race_for_the_last_hours_is_refused(table: Any, monkeypatch: pytest.Mo
 
 
 def test_the_ceo_request_goes_to_the_top_approver(table: Any) -> None:
-    result = submit(MORGAN, WEEK, table, NOW)
+    result = submit_confirmed(MORGAN, WEEK, table, NOW)
     [item] = requests_of(table, MORGAN)
     assert result["status"] == "PENDING"
     assert item["approver_id"] == "e002"
 
 
 def test_requests_of_two_employees_are_separate(table: Any) -> None:
-    submit(LIAM, WEEK, table, NOW)
-    result = submit(AVA, WEEK, table, NOW)
+    submit_confirmed(LIAM, WEEK, table, NOW)
+    result = submit_confirmed(AVA, WEEK, table, NOW)
     assert result["status"] == "PENDING"
     assert len(requests_of(table, AVA)) == 1
 
@@ -153,7 +160,7 @@ def test_requests_of_two_employees_are_separate(table: Any) -> None:
     ],
 )
 def test_bad_input_is_refused(table: Any, args: dict[str, Any], message: str) -> None:
-    result = submit(LIAM, args, table, NOW)
+    result = submit_confirmed(LIAM, args, table, NOW)
     assert result["status"] == "INVALID_INPUT"
     assert message in result["message"]
     assert requests_of(table, LIAM) == []
@@ -162,17 +169,18 @@ def test_bad_input_is_refused(table: Any, args: dict[str, Any], message: str) ->
 def test_unknown_employee_is_told_to_contact_hr(table: Any) -> None:
     from auth.pre_token import Identity
 
-    result = submit(Identity("acme", "e999", "employee"), WEEK, table, NOW)
+    result = submit_confirmed(Identity("acme", "e999", "employee"), WEEK, table, NOW)
     assert result["status"] == "NOT_FOUND"
 
 
 def test_every_call_writes_one_audit_record_without_the_note(table: Any) -> None:
-    submit(LIAM, {**WEEK, "note": "Visiting my doctor abroad"}, table, NOW)
-    submit(LIAM, {**WEEK, "start": "2027-03-02", "end": "2027-03-02"}, table, NOW)  # refused
+    submit_confirmed(LIAM, {**WEEK, "note": "Visiting my doctor abroad"}, table, NOW)
+    refused = {**WEEK, "start": "2027-03-02", "end": "2027-03-02"}
+    submit_confirmed(LIAM, refused, table, NOW)
 
     records = sorted(audit_items(table), key=lambda i: str(i["result"]["status"]))
-    assert [r["result"]["status"] for r in records] == ["PENDING", "REFUSED"]
-    booked = records[0]
+    assert [r["result"]["status"] for r in records] == ["NEEDS_CONFIRMATION", "PENDING", "REFUSED"]
+    booked = records[1]
     assert booked["actor_id"] == "e005"
     assert booked["tool"] == "submit_pto_request"
     assert booked["inputs"] == {
@@ -186,19 +194,19 @@ def test_every_call_writes_one_audit_record_without_the_note(table: Any) -> None
 
 
 def test_a_retry_is_audited_once_as_a_replay(table: Any) -> None:
-    submit(LIAM, WEEK, table, NOW, "sess-1")
-    again = submit(LIAM, WEEK, table, NOW, "sess-1")
+    submit_confirmed(LIAM, WEEK, table, NOW, "sess-1")
+    again = submit_confirmed(LIAM, WEEK, table, NOW, "sess-1")
     assert again["status"] == "PENDING"
-    records = sorted(audit_items(table), key=lambda r: "replay" in r["result"])
-    assert len(records) == 2
-    assert "replay" not in records[0]["result"]
-    assert records[1]["result"] == {
+    records = audit_items(table)
+    assert len(records) == 3  # proposal, booking, replay
+    [replayed] = [r for r in records if "replay" in r["result"]]
+    assert replayed["result"] == {
         "status": "PENDING",
         "request_id": again["request_id"],
         "hours": again["hours"],
         "replay": True,
     }
-    assert records[1]["session_id"] == "sess-1"
+    assert replayed["session_id"] == "sess-1"
 
 
 def test_the_handler_reads_identity_from_headers_only(
@@ -209,7 +217,11 @@ def test_the_handler_reads_identity_from_headers_only(
     monkeypatch.setattr(module, "utc_now", lambda: NOW)
     headers = {"x-tenant-id": "acme", "x-employee-id": "e005", "x-role": "employee"}
     event = {**WEEK, "start": "2027-05-03", "end": "2027-05-07", "employee_id": "e006"}
-    result = handler(event, tool_context(headers, "submit___submit_pto_request"))
+    context = tool_context(headers, "submit___submit_pto_request")
+    proposed = handler(event, context)
+    assert proposed["status"] == "NEEDS_CONFIRMATION"
+    confirm_action(table, LIAM, proposed["action_id"])
+    result = handler(event, context)
 
     assert result["status"] == "PENDING"
     assert len(requests_of(table, LIAM)) == 1
@@ -228,7 +240,7 @@ def test_a_concurrent_retry_returns_the_first_booking(
     # before the first committed, and then loses on the idempotency condition.
     import tools.submit_pto_request.handler as module
 
-    first = submit(LIAM, WEEK, table, NOW)
+    first = submit_confirmed(LIAM, WEEK, table, NOW)
     real = module.stored_result
     calls = []
 
@@ -238,8 +250,178 @@ def test_a_concurrent_retry_returns_the_first_booking(
 
     monkeypatch.setattr(module, "stored_result", missed_once)
     monkeypatch.setattr(module, "own_requests", lambda *a: [])  # skip the overlap read
-    second = submit(LIAM, WEEK, table, NOW)
+    second = submit_confirmed(LIAM, WEEK, table, NOW)
 
     assert second == first
     assert len(requests_of(table, LIAM)) == 1
     assert balance(table, LIAM) == (20000, 4000)
+
+
+# Confirm before acting.
+
+PARAMS = {"start": "2027-04-05", "end": "2027-04-09", "leave_type": "VACATION"}
+
+
+def confirmation_items(table: Any) -> list[dict[str, Any]]:
+    return [
+        i for i in items_with_prefix(table, "TENANT#acme") if str(i["SK"]).startswith("CONFIRM#")
+    ]
+
+
+def test_the_action_id_depends_on_the_tool_and_every_param() -> None:
+    from tools.shared.confirm import action_id
+
+    base = action_id("submit_pto_request", PARAMS)
+    assert action_id("submit_pto_request", dict(reversed(PARAMS.items()))) == base
+    assert len(base) == 32
+    assert action_id("cancel_pto_request", PARAMS) != base
+    for name, other in (
+        ("start", "2027-04-06"),
+        ("end", "2027-04-10"),
+        ("leave_type", "PERSONAL"),
+    ):
+        assert action_id("submit_pto_request", {**PARAMS, name: other}) != base
+
+
+def test_the_first_call_proposes_and_writes_nothing_else(table: Any) -> None:
+    result = submit(LIAM, {**WEEK, "note": "Family trip"}, table, NOW)
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert result["tool"] == "submit_pto_request"
+    assert result["action"] == PARAMS
+    assert result["expires_in_seconds"] == 900
+    assert len(result["action_id"]) == 32
+    assert requests_of(table, LIAM) == []
+    assert items_with_prefix(table, "TENANT#acme#IDEM#") == []
+    assert balance(table, LIAM) == (24000, 0)
+    [record] = audit_items(table)
+    assert record["result"] == {"status": "NEEDS_CONFIRMATION", "action_id": result["action_id"]}
+    assert "Family trip" not in str(record)
+
+    [item] = confirmation_items(table)
+    assert item["PK"] == "TENANT#acme"
+    assert item["SK"] == f"CONFIRM#e005#{result['action_id']}"
+    assert item["status"] == "PROPOSED"
+    assert item["tool"] == "submit_pto_request"
+    assert item["action"] == PARAMS
+    assert int(item["expires_at"]) == int(NOW.timestamp()) + 900
+
+
+def test_an_unconfirmed_second_call_only_refreshes_the_proposal(table: Any) -> None:
+    first = submit(LIAM, WEEK, table, NOW)
+    later = NOW + timedelta(minutes=5)
+    second = submit(LIAM, WEEK, table, later)
+
+    assert second["action_id"] == first["action_id"]
+    [item] = confirmation_items(table)
+    assert item["status"] == "PROPOSED"
+    assert int(item["expires_at"]) == int(later.timestamp()) + 900
+    assert requests_of(table, LIAM) == []
+    assert len(audit_items(table)) == 2
+
+
+def test_a_changed_param_needs_its_own_confirmation(table: Any) -> None:
+    first = submit(LIAM, WEEK, table, NOW)
+    confirm_action(table, LIAM, first["action_id"])
+    other = submit(LIAM, {**WEEK, "end": "2027-04-08"}, table, NOW)
+
+    assert other["status"] == "NEEDS_CONFIRMATION"
+    assert other["action_id"] != first["action_id"]
+    assert requests_of(table, LIAM) == []
+
+
+def test_a_refused_request_proposes_nothing(table: Any) -> None:
+    result = submit(LIAM, {**WEEK, "start": "2027-03-03", "end": "2027-03-05"}, table, NOW)
+
+    assert result["status"] == "REFUSED"
+    assert confirmation_items(table) == []
+
+
+def test_invalid_input_proposes_nothing(table: Any) -> None:
+    assert submit(LIAM, {**WEEK, "start": "soon"}, table, NOW)["status"] == "INVALID_INPUT"
+    assert confirmation_items(table) == []
+
+
+def test_a_confirmed_call_books_and_spends_the_confirmation(table: Any) -> None:
+    proposed = submit(LIAM, WEEK, table, NOW)
+    confirm_action(table, LIAM, proposed["action_id"])
+    result = submit(LIAM, WEEK, table, NOW + timedelta(minutes=1))
+
+    assert result["status"] == "PENDING"
+    assert balance(table, LIAM) == (20000, 4000)
+    assert len(requests_of(table, LIAM)) == 1
+    assert confirmation_items(table) == []
+    assert len(audit_items(table)) == 2
+
+
+def test_a_third_call_replays_without_a_confirmation(table: Any) -> None:
+    proposed = submit(LIAM, WEEK, table, NOW)
+    confirm_action(table, LIAM, proposed["action_id"])
+    booked = submit(LIAM, WEEK, table, NOW)
+    again = submit(LIAM, WEEK, table, NOW)
+
+    assert again == booked
+    assert len(requests_of(table, LIAM)) == 1
+    assert confirmation_items(table) == []
+
+
+def test_an_expired_confirmation_asks_again_and_books_nothing(table: Any) -> None:
+    proposed = submit(LIAM, WEEK, table, NOW)
+    confirm_action(table, LIAM, proposed["action_id"])
+    late = NOW + timedelta(minutes=16)
+    result = submit(LIAM, WEEK, table, late)
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert result["action_id"] == proposed["action_id"]
+    assert requests_of(table, LIAM) == []
+    assert items_with_prefix(table, "TENANT#acme#IDEM#") == []
+    assert balance(table, LIAM) == (24000, 0)
+    [item] = confirmation_items(table)
+    assert item["status"] == "PROPOSED"
+    assert int(item["expires_at"]) == int(late.timestamp()) + 900
+
+
+def test_a_confirmation_that_expires_during_the_call_books_nothing(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The check passes, then the confirmation lapses before the transaction runs.
+    import tools.submit_pto_request.handler as module
+
+    proposed = submit(LIAM, WEEK, table, NOW)
+    confirm_action(table, LIAM, proposed["action_id"])
+    monkeypatch.setattr(module, "is_confirmed", lambda *a: True)
+    result = submit(LIAM, WEEK, table, NOW + timedelta(minutes=16))
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert requests_of(table, LIAM) == []
+    assert items_with_prefix(table, "TENANT#acme#IDEM#") == []
+    assert balance(table, LIAM) == (24000, 0)
+
+
+def test_a_proposed_item_alone_does_not_book(table: Any) -> None:
+    submit(LIAM, WEEK, table, NOW)
+    result = submit(LIAM, WEEK, table, NOW)
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert requests_of(table, LIAM) == []
+
+
+def test_another_employees_confirmation_is_not_used(table: Any) -> None:
+    proposed = submit(AVA, WEEK, table, NOW)
+    confirm_action(table, AVA, proposed["action_id"])
+    result = submit(LIAM, WEEK, table, NOW)
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert result["action_id"] == proposed["action_id"]  # same params, same id
+    assert requests_of(table, LIAM) == []
+    assert len(confirmation_items(table)) == 2
+    [ava_item] = [i for i in confirmation_items(table) if "#e006#" in str(i["SK"])]
+    assert ava_item["status"] == "CONFIRMED"
+
+
+def test_every_confirmation_key_starts_with_the_tenant(table: Any) -> None:
+    submit(LIAM, WEEK, table, NOW)
+    submit(AVA, WEEK, table, NOW)
+    items = confirmation_items(table)
+    assert len(items) == 2
+    assert all(str(i["PK"]).startswith("TENANT#acme") for i in items)
