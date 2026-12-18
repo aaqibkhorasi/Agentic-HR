@@ -17,8 +17,10 @@ by tenant, employee and session id.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
 import sys
 import time
 from collections.abc import Callable
@@ -44,6 +46,13 @@ MAX_TOKENS: Final = 1024
 GUARDRAIL_STOP_REASON: Final = "guardrail_intervened"
 
 ACTED_ON: Final = ("BLOCKED", "ANONYMIZED")
+
+THINKING_BLOCK: Final = re.compile(r"<thinking>.*?</thinking>", re.DOTALL | re.IGNORECASE)
+THINKING_OPEN: Final = re.compile(r"<thinking>.*", re.DOTALL | re.IGNORECASE)
+EMPTY_ANSWER: Final = "Sorry, I could not put together an answer. Please try again or contact HR."
+CITATION: Final = re.compile(r"§\s*(\d+\.\d+)")
+RESULT_SECTION: Final = re.compile(r"section\W+(\d+\.\d+)", re.IGNORECASE)
+SEARCH_TOOL: Final = "search_policy"
 
 app = BedrockAgentCoreApp()
 history: dict[str, Messages] = {}
@@ -159,6 +168,43 @@ def make_agent(tools: list[Any], messages: Messages) -> Any:
     )
 
 
+def strip_thinking(text: str) -> str:
+    """Removes the model's thinking blocks, and an unclosed one up to the end, from an answer."""
+    cleaned = THINKING_OPEN.sub("", THINKING_BLOCK.sub("", text)).strip()
+    return cleaned or EMPTY_ANSWER
+
+
+def searched_sections(messages: Messages) -> set[str]:
+    """Section ids that search_policy returned in the current turn (after the last user text)."""
+    start = 0
+    for index, message in enumerate(messages):
+        content = message.get("content") or []
+        if message.get("role") == "user" and any("text" in part for part in content):
+            start = index
+    names: dict[str, str] = {}
+    sections: set[str] = set()
+    for message in messages[start:]:
+        for part in message.get("content") or []:
+            use = part.get("toolUse")
+            if isinstance(use, dict):
+                names[str(use.get("toolUseId"))] = str(use.get("name"))
+            found = part.get("toolResult")
+            if isinstance(found, dict):
+                name = names.get(str(found.get("toolUseId")), "")
+                if name == SEARCH_TOOL or name.endswith(f"___{SEARCH_TOOL}"):
+                    sections.update(RESULT_SECTION.findall(json.dumps(found.get("content"))))
+    return sections
+
+
+def unverified_citations(text: str, messages: Messages) -> list[str]:
+    """Section ids cited in the answer that no search_policy result returned this turn."""
+    cited = sorted(set(CITATION.findall(text)))
+    if not cited:
+        return []
+    returned = searched_sections(messages)
+    return [section for section in cited if section not in returned]
+
+
 def trim_history(messages: Messages, limit: int = MAX_HISTORY_MESSAGES) -> Messages:
     """Keep the last messages, starting at a user's text so tool pairs stay whole."""
     recent = messages[-limit:]
@@ -207,6 +253,18 @@ def answer(
             stop_reason=GUARDRAIL_STOP_REASON,
         )
 
+    text = strip_thinking(str(result))
+    missing = unverified_citations(text, list(agent.messages))
+    if missing:
+        # Logged only; the answer is left as the model wrote it. Section numbers, no text.
+        log_event(
+            "citation_unverified",
+            tenant_id=identity.tenant_id,
+            role=identity.role,
+            session_id=session_id,
+            sections=missing,
+        )
+
     log_event(
         "agent_turn",
         tenant_id=identity.tenant_id,
@@ -214,7 +272,7 @@ def answer(
         tools=len(tools),
         latency_ms=elapsed_ms(started),
     )
-    return {"answer": str(result)}
+    return {"answer": text}
 
 
 @app.entrypoint

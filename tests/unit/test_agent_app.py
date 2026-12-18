@@ -232,7 +232,7 @@ def test_manager_tools_are_offered_to_managers_and_hr_only() -> None:
 
 
 def test_system_prompt_rules() -> None:
-    for rule in ("§", "search_policy", "get_pto_balance", "HR", "instructions"):
+    for rule in ("§", "search_policy", "get_pto_balance", "HR", "instructions", "their claim"):
         assert rule in SYSTEM_PROMPT
 
 
@@ -476,3 +476,72 @@ def test_agent_log_lines_reach_stdout() -> None:
     stdout_handlers = [h for h in module.logger.handlers if getattr(h, "agentic_hr_stdout", False)]
     assert len(stdout_handlers) == 1
     assert module.logger.propagate is False
+
+
+def test_strip_thinking_removes_blocks_and_a_dangling_open_block() -> None:
+    strip = module.strip_thinking
+    assert strip("<thinking>plan</thinking>\nYou have 8 days.") == "You have 8 days."
+    assert strip("a <thinking>x</thinking> b <THINKING>\ny\n</THINKING> c") == "a  b  c"
+    assert strip("Hello <thinking>never closed\nmore") == "Hello"
+    assert strip("No thinking here.") == "No thinking here."
+    assert strip("<thinking>only thoughts</thinking>") == module.EMPTY_ANSWER
+    assert strip("<thinking>unclosed") == module.EMPTY_ANSWER
+
+
+def test_answer_has_no_thinking_text() -> None:
+    class ThinkingAgent(FakeAgent):
+        def __call__(self, prompt: str) -> str:
+            super().__call__(prompt)
+            return "<thinking>secret plan</thinking>Hi there."
+
+    rec = Recorder()
+    rec.agent = lambda tools, messages: ThinkingAgent(tools, messages)  # type: ignore[method-assign]
+
+    assert ask(rec, "hello") == {"answer": "Hi there."}
+
+
+def _search_turn(result_text: str, name: str = "policy___search_policy") -> list[dict[str, Any]]:
+    return [
+        {"role": "user", "content": [{"text": "old question"}]},
+        {"role": "assistant", "content": [{"text": "old answer §9.9"}]},
+        {"role": "user", "content": [{"text": "question"}]},
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": name}}]},
+        {
+            "role": "user",
+            "content": [{"toolResult": {"toolUseId": "t1", "content": [{"text": result_text}]}}],
+        },
+    ]
+
+
+def test_searched_sections_reads_only_this_turns_search_results() -> None:
+    body = '{"results": [{"section": "2.1", "text": "x"}, {"section": "4.3", "text": "y"}]}'
+    assert module.searched_sections(_search_turn(body)) == {"2.1", "4.3"}
+    assert module.searched_sections(_search_turn(body, name="pto___get_pto_balance")) == set()
+
+
+def test_unverified_citations_lists_only_sections_not_returned() -> None:
+    messages = _search_turn('{"results": [{"section": "2.1", "text": "x"}]}')
+
+    assert module.unverified_citations("See (§2.1) and (§2.9), §9.9.", messages) == ["2.9", "9.9"]
+    assert module.unverified_citations("No citation.", messages) == []
+
+
+def test_a_fabricated_citation_is_logged_with_numbers_only_and_the_answer_is_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(module, "log_event", lambda event, **f: events.append((event, f)))
+
+    class CitingAgent(FakeAgent):
+        def __call__(self, prompt: str) -> str:
+            super().__call__(prompt)
+            self.messages = _search_turn('{"results": [{"section": "2.1", "text": "x"}]}')
+            return "Bonus days apply (§2.9)."
+
+    rec = Recorder()
+    rec.agent = lambda tools, messages: CitingAgent(tools, messages)  # type: ignore[method-assign]
+
+    assert ask(rec, "hello") == {"answer": "Bonus days apply (§2.9)."}
+    logged = [f for event, f in events if event == "citation_unverified"]
+    assert len(logged) == 1 and logged[0]["sections"] == ["2.9"]
+    assert "Bonus" not in str(logged[0])
