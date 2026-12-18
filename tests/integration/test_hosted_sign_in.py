@@ -3,8 +3,8 @@
 Sofia signs in on the Cognito hosted page (authorization code with PKCE S256, a cookie
 jar and the login form's CSRF field), the code is exchanged at /oauth2/token with the
 site's Origin (Cognito must answer with CORS for it), and the access token must carry
-the identity claims and work on GET /inbox and POST /chat. Read-only: it creates nothing
-in the table. Needs the applied web and api modules and AGENTIC_HR_DEMO_PASSWORD.
+the identity claims and work on GET /inbox and POST /chat. It creates no requests and
+leaves only the audit records every call writes. Needs the applied web and api modules and AGENTIC_HR_DEMO_PASSWORD.
 Never prints or asserts on token or password values.
 """
 
@@ -85,7 +85,8 @@ def _hosted_sign_in(config: dict[str, str]) -> str:
         location = err.headers.get("Location", "")
     else:
         pytest.fail("login did not redirect")
-    assert location.startswith(redirect_uri), "login must redirect back to the site"
+    redirected_to_site = location.startswith(redirect_uri)  # boolean: keep the URL out of output
+    assert redirected_to_site, "login must redirect back to the site"
     code = urllib.parse.parse_qs(urllib.parse.urlparse(location).query)["code"][0]
 
     request = urllib.request.Request(  # noqa: S310
