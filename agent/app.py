@@ -39,6 +39,7 @@ from tools.shared.logs import elapsed_ms, log_event
 MAX_PROMPT_CHARS: Final = 4000
 MAX_HISTORY_MESSAGES: Final = 40
 MAX_TOKENS: Final = 1024
+GUARDRAIL_STOP_REASON: Final = "guardrail_intervened"
 
 app = BedrockAgentCoreApp()
 history: dict[str, Messages] = {}
@@ -60,7 +61,17 @@ def make_mcp(authorization: str, role: str, session_id: str | None = None) -> An
 
 
 def make_agent(tools: list[Any], messages: Messages) -> Any:
-    model = BedrockModel(model_id=os.environ["MODEL_ID"], max_tokens=MAX_TOKENS)
+    # Only the newest user message is checked on input; the model's reply is always checked.
+    # guardrail_redact_input keeps its default (a blocked prompt is replaced in history by a
+    # placeholder, so it is not replayed on later turns); masked replies are never redacted.
+    model = BedrockModel(
+        model_id=os.environ["MODEL_ID"],
+        max_tokens=MAX_TOKENS,
+        guardrail_id=os.environ["GUARDRAIL_ID"],
+        guardrail_version=os.environ["GUARDRAIL_VERSION"],
+        guardrail_trace="enabled",
+        guardrail_latest_message=True,
+    )
     return Agent(
         model=model,
         tools=tools,
@@ -100,6 +111,17 @@ def answer(
         agent = (agent_factory or make_agent)(tools, list(history.get(key, [])))
         result = agent(prompt)
         history[key] = trim_history(list(agent.messages))
+
+    if getattr(result, "stop_reason", None) == GUARDRAIL_STOP_REASON:
+        # Bedrock puts the guardrail's blocked message (or the masked reply) in the output text,
+        # so the answer below is already safe to return. Strands does not expose the trace, so
+        # only the stop reason is logged: never the prompt or the reply.
+        log_event(
+            "guardrail_intervened",
+            tenant_id=identity.tenant_id,
+            role=identity.role,
+            stop_reason=GUARDRAIL_STOP_REASON,
+        )
 
     log_event(
         "agent_turn",

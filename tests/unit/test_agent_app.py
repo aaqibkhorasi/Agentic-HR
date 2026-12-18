@@ -115,6 +115,8 @@ def test_system_prompt_given_to_the_agent_does_not_depend_on_the_caller(
             prompts.append(system_prompt)
 
     monkeypatch.setenv("MODEL_ID", "test-model")
+    monkeypatch.setenv("GUARDRAIL_ID", "gr1234abcd")
+    monkeypatch.setenv("GUARDRAIL_VERSION", "7")
     monkeypatch.setattr(module, "BedrockModel", lambda **_: object())
     monkeypatch.setattr(module, "Agent", RecordingAgent)
     rec = Recorder()
@@ -277,3 +279,86 @@ def test_the_agent_filter_matches_the_tools_own_approver_roles() -> None:
     from tools.shared.roles import APPROVER_ROLES
 
     assert MANAGERS == APPROVER_ROLES
+
+
+BLOCKED = "Sorry, the HR agent can't help with that here. I can open an HR ticket."
+
+
+def test_make_agent_applies_the_guardrail_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_model(**kwargs: Any) -> str:
+        seen.update(kwargs)
+        return "model"
+
+    monkeypatch.setenv("MODEL_ID", "test-model")
+    monkeypatch.setenv("GUARDRAIL_ID", "gr1234abcd")
+    monkeypatch.setenv("GUARDRAIL_VERSION", "7")
+    monkeypatch.setattr(module, "BedrockModel", fake_model)
+    monkeypatch.setattr(module, "Agent", lambda **_: object())
+
+    module.make_agent([], [])
+
+    assert seen["guardrail_id"] == "gr1234abcd"
+    assert seen["guardrail_version"] == "7"
+    assert seen["guardrail_trace"] == "enabled"
+    assert seen["guardrail_latest_message"] is True
+
+
+def test_make_agent_fails_closed_without_a_guardrail(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MODEL_ID", "test-model")
+    monkeypatch.delenv("GUARDRAIL_ID", raising=False)
+    monkeypatch.delenv("GUARDRAIL_VERSION", raising=False)
+
+    with pytest.raises(KeyError):
+        module.make_agent([], [])
+
+
+class BlockedResult:
+    stop_reason = "guardrail_intervened"
+
+    def __str__(self) -> str:
+        return BLOCKED
+
+
+class BlockedAgent(FakeAgent):
+    def __call__(self, prompt: str) -> Any:
+        self.prompts.append(prompt)
+        return BlockedResult()
+
+
+def test_a_guardrail_intervention_returns_the_blocked_message_and_logs_names_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(module, "log_event", lambda event, **f: events.append((event, f)))
+    secret = "is it legal to fire my coworker jane.doe@example.com"
+
+    reply = answer(
+        secret,
+        TOKEN,
+        "s" * 40,
+        mcp_factory=Recorder().mcp,
+        agent_factory=lambda tools, messages: BlockedAgent(tools, messages),
+    )
+
+    assert reply == {"answer": BLOCKED}
+    [(_, fields)] = [e for e in events if e[0] == "guardrail_intervened"]
+    assert fields == {
+        "tenant_id": "acme",
+        "role": "manager",
+        "stop_reason": "guardrail_intervened",
+    }
+    for _, logged in events:
+        assert secret not in str(logged) and BLOCKED not in str(logged)
+
+
+def test_a_normal_turn_logs_no_intervention(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[str] = []
+    monkeypatch.setattr(module, "log_event", lambda event, **_: events.append(event))
+
+    ask(Recorder(), "how many days do I have?")
+
+    assert events == ["agent_turn"]

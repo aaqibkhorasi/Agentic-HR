@@ -44,6 +44,17 @@ mock_provider "aws" {
     defaults = { version_id = "v-123" }
   }
 
+  mock_resource "aws_bedrock_guardrail" {
+    defaults = {
+      guardrail_id  = "gr1234abcd"
+      guardrail_arn = "arn:aws:bedrock:us-east-1:111111111111:guardrail/gr1234abcd"
+    }
+  }
+
+  mock_resource "aws_bedrock_guardrail_version" {
+    defaults = { version = "7" }
+  }
+
   mock_resource "aws_bedrockagentcore_gateway" {
     defaults = {
       gateway_id  = "agentic-hr-test-tools-abc"
@@ -611,5 +622,86 @@ run "table_functions_get_the_data_role_and_table_arn" {
   assert {
     condition     = !contains(keys(aws_lambda_function.function["interceptor"].environment[0].variables), "DATA_ROLE_ARN")
     error_message = "The interceptor has no data role."
+  }
+}
+
+run "guardrail_denies_the_three_topics" {
+  assert {
+    condition     = toset([for t in aws_bedrock_guardrail.agent.topic_policy_config[0].topics_config : t.name]) == toset(["legal-advice", "medical-advice", "others-personal-data"])
+    error_message = "The guardrail must carry exactly the three denied topics."
+  }
+
+  assert {
+    condition     = alltrue([for t in aws_bedrock_guardrail.agent.topic_policy_config[0].topics_config : t.type == "DENY"])
+    error_message = "Every topic must be DENY."
+  }
+
+  assert {
+    condition     = alltrue([for t in aws_bedrock_guardrail.agent.topic_policy_config[0].topics_config : alltrue([for d in [lower(t.definition)] : !strcontains(d, "calendar") && !strcontains(d, "approval") && !strcontains(d, "time off")])])
+    error_message = "Topic definitions must not cover calendar or approval questions."
+  }
+}
+
+run "guardrail_filters_prompt_attacks_on_input_only" {
+  assert {
+    condition     = one([for f in aws_bedrock_guardrail.agent.content_policy_config[0].filters_config : f if f.type == "PROMPT_ATTACK"]).input_strength == "HIGH"
+    error_message = "Prompt attacks are filtered at HIGH on input."
+  }
+
+  assert {
+    condition     = one([for f in aws_bedrock_guardrail.agent.content_policy_config[0].filters_config : f if f.type == "PROMPT_ATTACK"]).output_strength == "NONE"
+    error_message = "PROMPT_ATTACK output strength must be NONE."
+  }
+
+  assert {
+    condition = alltrue([
+      for f in aws_bedrock_guardrail.agent.content_policy_config[0].filters_config :
+      f.input_strength == "MEDIUM" && f.output_strength == "MEDIUM" if f.type != "PROMPT_ATTACK"
+    ])
+    error_message = "The other content filters run at MEDIUM on both sides."
+  }
+
+  assert {
+    condition     = length(aws_bedrock_guardrail.agent.content_policy_config[0].filters_config) == 6
+    error_message = "Expect prompt attack plus hate, insults, sexual, violence and misconduct."
+  }
+}
+
+run "guardrail_masks_email_and_phone_in_replies" {
+  assert {
+    condition     = toset([for p in aws_bedrock_guardrail.agent.sensitive_information_policy_config[0].pii_entities_config : p.type]) == toset(["EMAIL", "PHONE"])
+    error_message = "Only email and phone are masked."
+  }
+
+  assert {
+    condition     = alltrue([for p in aws_bedrock_guardrail.agent.sensitive_information_policy_config[0].pii_entities_config : p.output_action == "ANONYMIZE" && p.output_enabled])
+    error_message = "Replies must anonymize email and phone."
+  }
+
+  assert {
+    condition     = alltrue([for p in aws_bedrock_guardrail.agent.sensitive_information_policy_config[0].pii_entities_config : p.input_enabled == false])
+    error_message = "Input is not masked: users may type their own details."
+  }
+
+  assert {
+    condition     = aws_bedrock_guardrail.agent.blocked_input_messaging == aws_bedrock_guardrail.agent.blocked_outputs_messaging && strcontains(aws_bedrock_guardrail.agent.blocked_input_messaging, "HR ticket")
+    error_message = "Blocked messages offer an HR ticket."
+  }
+}
+
+run "runtime_uses_the_numbered_guardrail_version" {
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.environment_variables["GUARDRAIL_ID"] == "gr1234abcd"
+    error_message = "The runtime needs the guardrail id."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.environment_variables["GUARDRAIL_VERSION"] == "7" && aws_bedrockagentcore_agent_runtime.agent.environment_variables["GUARDRAIL_VERSION"] != "DRAFT"
+    error_message = "The runtime must pin a numbered guardrail version."
+  }
+
+  assert {
+    condition     = one([for s in jsondecode(aws_iam_role_policy.runtime.policy).Statement : s if s.Sid == "ApplyGuardrail"]).Resource == "arn:aws:bedrock:us-east-1:111111111111:guardrail/gr1234abcd"
+    error_message = "ApplyGuardrail is allowed on this guardrail only."
   }
 }
