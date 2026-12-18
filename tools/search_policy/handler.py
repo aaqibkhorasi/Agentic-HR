@@ -18,6 +18,7 @@ import boto3
 from auth.pre_token import Identity
 from ingest.embed import Embedder, TitanEmbedder
 from tools.shared.audit import put_audit
+from tools.shared.errors import guarded
 from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
 from tools.shared.tenant_data import tenant_table
@@ -71,36 +72,47 @@ def make_clients() -> tuple[Embedder, Any]:
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     identity = identity_from_context(context)
-    table = tenant_table(identity, os.environ["TABLE_NAME"], tool="search_policy")
-    embedder, vectors = make_clients()
-    result = search(
-        identity,
-        event.get("query"),
-        embedder=embedder,
-        vectors=vectors,
-        bucket=os.environ["VECTOR_BUCKET"],
-        index=os.environ["POLICY_INDEX"],
-    )
-    query = event.get("query")
-    if "error" in result:
-        status, sections = "INVALID_INPUT", []
-    else:
-        sections = [r["section"] for r in result["results"]]
-        status = "OK" if sections else "NO_RESULTS"
-    put_audit(
-        table,
+    session_id = session_id_from_context(context)
+
+    def run(table: Any) -> dict[str, Any]:
+        embedder, vectors = make_clients()
+        result = search(
+            identity,
+            event.get("query"),
+            embedder=embedder,
+            vectors=vectors,
+            bucket=os.environ["VECTOR_BUCKET"],
+            index=os.environ["POLICY_INDEX"],
+        )
+        query = event.get("query")
+        if "error" in result:
+            status, sections = "INVALID_INPUT", []
+        else:
+            sections = [r["section"] for r in result["results"]]
+            status = "OK" if sections else "NO_RESULTS"
+        put_audit(
+            table,
+            identity,
+            TOOL,
+            {"query_chars": len(query) if isinstance(query, str) else 0},
+            {"status": status, "sections": sections},
+            datetime.now(UTC),
+            session_id,
+        )
+        log_event(
+            "tool_call",
+            tool=tool_name(context) or TOOL,
+            tenant_id=identity.tenant_id,
+            results=len(result.get("results", [])),
+            latency_ms=elapsed_ms(started),
+        )
+        return result
+
+    return guarded(
         identity,
         TOOL,
-        {"query_chars": len(query) if isinstance(query, str) else 0},
-        {"status": status, "sections": sections},
-        datetime.now(UTC),
-        session_id_from_context(context),
+        session_id,
+        started,
+        lambda: tenant_table(identity, os.environ["TABLE_NAME"], tool="search_policy"),
+        run,
     )
-    log_event(
-        "tool_call",
-        tool=tool_name(context) or TOOL,
-        tenant_id=identity.tenant_id,
-        results=len(result.get("results", [])),
-        latency_ms=elapsed_ms(started),
-    )
-    return result

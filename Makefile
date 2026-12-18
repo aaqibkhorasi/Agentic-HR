@@ -28,7 +28,7 @@ test-integration:
 	onboardmachine=$$(terraform -chdir=infra/envs/dev output -raw onboarding_state_machine_arn 2>/dev/null || true) && \
 	onboardbucket=$$(terraform -chdir=infra/envs/dev output -raw onboarding_bucket_name 2>/dev/null || true) && \
 	tablearn=$$(terraform -chdir=infra/envs/dev output -raw table_arn 2>/dev/null || true) && \
-	prefix=$$(echo $$table | sed 's/-hr-agent$$//') && \
+	prefix=$$(terraform -chdir=infra/envs/dev output -raw name_prefix) && \
 	AGENTIC_HR_USER_POOL_ID=$$pool AGENTIC_HR_CLIENT_ID=$$client AGENTIC_HR_TABLE_NAME=$$table \
 	AGENTIC_HR_VECTOR_BUCKET=$$vbucket AGENTIC_HR_POLICY_INDEX=$$vindex \
 	AGENTIC_HR_RUNTIME_ARN=$$runtime AGENTIC_HR_GATEWAY_URL=$$gateway \

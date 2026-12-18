@@ -79,6 +79,7 @@ TOOLS_SOURCES: Final = (
     "tools/inbox_api/__init__.py",
     "tools/inbox_api/handler.py",
     "tools/shared/audit.py",
+    "tools/shared/errors.py",
     "tools/shared/hours.py",
     "tools/shared/requests.py",
     "tools/shared/roles.py",

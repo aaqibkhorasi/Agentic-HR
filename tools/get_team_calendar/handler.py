@@ -19,6 +19,7 @@ from boto3.dynamodb.conditions import Key
 
 from auth.pre_token import Identity
 from tools.shared.audit import put_audit
+from tools.shared.errors import guarded
 from tools.shared.hours import hours
 from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
@@ -119,22 +120,33 @@ def _audited_inputs(args: Mapping[str, Any]) -> dict[str, str]:
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     identity = identity_from_context(context)
-    table = tenant_table(identity, os.environ["TABLE_NAME"], tool="get_team_calendar")
-    result = team_calendar(identity, event, table)
-    put_audit(
-        table,
+    session_id = session_id_from_context(context)
+
+    def run(table: Any) -> dict[str, Any]:
+        result = team_calendar(identity, event, table)
+        put_audit(
+            table,
+            identity,
+            TOOL,
+            _audited_inputs(event),
+            {"status": result.get("status", "OK"), "count": len(result.get("entries", []))},
+            datetime.now(UTC),
+            session_id,
+        )
+        log_event(
+            "tool_call",
+            tool=tool_name(context) or TOOL,
+            tenant_id=identity.tenant_id,
+            found=len(result.get("entries", [])),
+            latency_ms=elapsed_ms(started),
+        )
+        return result
+
+    return guarded(
         identity,
         TOOL,
-        _audited_inputs(event),
-        {"status": result.get("status", "OK"), "count": len(result.get("entries", []))},
-        datetime.now(UTC),
-        session_id_from_context(context),
+        session_id,
+        started,
+        lambda: tenant_table(identity, os.environ["TABLE_NAME"], tool="get_team_calendar"),
+        run,
     )
-    log_event(
-        "tool_call",
-        tool=tool_name(context) or TOOL,
-        tenant_id=identity.tenant_id,
-        found=len(result.get("entries", [])),
-        latency_ms=elapsed_ms(started),
-    )
-    return result

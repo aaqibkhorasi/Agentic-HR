@@ -244,3 +244,30 @@ def test_sts_failure_is_a_generic_500_logged_by_code(
     assert "secret detail" not in response["body"]
     out = caplog.text
     assert "AccessDenied" in out and "secret detail" not in out
+
+
+def test_dynamodb_access_denied_is_a_generic_500_with_an_error_audit(
+    table: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from botocore.exceptions import ClientError
+
+    class Denying:
+        def put_item(self, **kwargs: Any) -> Any:
+            return table.put_item(**kwargs)
+
+        def query(self, **kwargs: Any) -> Any:
+            raise ClientError(
+                {"Error": {"Code": "AccessDeniedException", "Message": "arn:aws:iam::1:role/x"}},
+                "Query",
+            )
+
+    caplog.set_level("INFO")
+    monkeypatch.setattr("tools.inbox_api.handler.tenant_table", lambda *a, **k: Denying())
+    response = handler(event("GET", "/inbox", SOFIA), None)
+
+    assert response["statusCode"] == 500
+    assert json.loads(response["body"])["status"] == "ERROR"
+    assert "arn:aws" not in response["body"] + caplog.text
+    assert '"tool_error"' in caplog.text and "AccessDeniedException" in caplog.text
+    [record] = [r for r in audit_items(table) if r["tool"] == "inbox_api"]
+    assert record["result"]["outcome"] == "ERROR"

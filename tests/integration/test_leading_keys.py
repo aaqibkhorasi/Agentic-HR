@@ -110,13 +110,71 @@ def test_execution_roles_cannot_read_the_table(iam: Any, account: str, tool: str
     assert result["EvaluationResults"][0]["EvalDecision"] == "implicitDeny"
 
 
+def _data_role_decision(
+    iam: Any, account: str, tool: str, action: str, keys: list[str] | None, tag: str | None
+) -> str:
+    context: list[dict[str, Any]] = []
+    if tag is not None:
+        context.append(
+            {
+                "ContextKeyName": "aws:PrincipalTag/tenant_id",
+                "ContextKeyValues": [tag],
+                "ContextKeyType": "string",
+            }
+        )
+    if keys is not None:
+        context.append(
+            {
+                "ContextKeyName": "dynamodb:LeadingKeys",
+                "ContextKeyValues": keys,
+                "ContextKeyType": "stringList",
+            }
+        )
+    result = iam.simulate_principal_policy(
+        PolicySourceArn=f"arn:aws:iam::{account}:role/{NAME_PREFIX}-data-{tool}",
+        ActionNames=[action],
+        ResourceArns=[TABLE_ARN],
+        ContextEntries=context,
+    )
+    return str(result["EvaluationResults"][0]["EvalDecision"])
+
+
 @pytest.mark.parametrize(
     ("tool", "action"),
     [("submit-pto-request", "dynamodb:GetItem"), ("get-pto-balance", "dynamodb:Query")],
 )
-def test_data_role_allows_its_own_actions(iam: Any, account: str, tool: str, action: str) -> None:
-    arn = f"arn:aws:iam::{account}:role/{NAME_PREFIX}-data-{tool}"
-    result = iam.simulate_principal_policy(
-        PolicySourceArn=arn, ActionNames=[action], ResourceArns=[TABLE_ARN]
+def test_data_role_allows_its_own_actions_for_the_tagged_tenant(
+    iam: Any, account: str, tool: str, action: str
+) -> None:
+    keys = ["TENANT#acme#EMP#e005"]
+    assert _data_role_decision(iam, account, tool, action, keys, "acme") == "allowed"
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        ["TENANT#globex#EMP#e005"],
+        ["TENANT#acme-eu#EMP#e001"],
+        ["TENANT#acme#EMP#e1", "TENANT#globex"],
+    ],
+)
+def test_data_role_denies_other_tenants_keys_without_a_session_policy(
+    iam: Any, account: str, keys: list[str]
+) -> None:
+    decision = _data_role_decision(
+        iam, account, "submit-pto-request", "dynamodb:GetItem", keys, "acme"
     )
-    assert result["EvaluationResults"][0]["EvalDecision"] == "allowed"
+    assert decision == "implicitDeny"
+
+
+def test_data_role_denies_a_call_with_no_tenant_tag(iam: Any, account: str) -> None:
+    decision = _data_role_decision(
+        iam, account, "submit-pto-request", "dynamodb:GetItem", ["TENANT#acme#EMP#e005"], None
+    )
+    assert decision == "implicitDeny"
+
+
+def test_data_role_denies_a_call_with_no_leading_key(iam: Any, account: str) -> None:
+    assert _data_role_decision(iam, account, "get-pto-balance", "dynamodb:Scan", None, "acme") == (
+        "implicitDeny"
+    )

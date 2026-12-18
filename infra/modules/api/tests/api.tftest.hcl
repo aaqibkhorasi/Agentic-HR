@@ -221,7 +221,7 @@ run "inbox_execution_role_has_no_direct_table_access" {
   }
 
   assert {
-    condition     = flatten([for s in jsondecode(aws_iam_role_policy.inbox.policy).Statement : [s.Action, s.Resource] if s.Sid == "AssumeDataRole"]) == ["sts:AssumeRole", aws_iam_role.inbox_data.arn]
+    condition     = flatten([for s in jsondecode(aws_iam_role_policy.inbox.policy).Statement : [s.Action, s.Resource] if s.Sid == "AssumeDataRole"]) == ["sts:AssumeRole", "sts:TagSession", aws_iam_role.inbox_data.arn]
     error_message = "The inbox may assume only its own data role."
   }
 }
@@ -233,9 +233,23 @@ run "inbox_data_role_trusts_only_the_inbox_role" {
     condition = jsondecode(aws_iam_role.inbox_data.assume_role_policy).Statement == [{
       Effect    = "Allow"
       Principal = { AWS = aws_iam_role.inbox.arn }
-      Action    = "sts:AssumeRole"
+      Action    = ["sts:AssumeRole", "sts:TagSession"]
+      Condition = {
+        StringLike                  = { "aws:RequestTag/tenant_id" = "?*" }
+        "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tenant_id"] }
+      }
     }]
-    error_message = "The inbox data role must trust exactly the inbox execution role."
+    error_message = "The inbox data role must trust exactly the inbox execution role, and only with a tenant_id session tag."
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_iam_role_policy.inbox_data.policy).Statement : s.Condition if s.Sid == "UseTable"] == [{
+      Null = { "dynamodb:LeadingKeys" = "false" }
+      "ForAllValues:StringLike" = {
+        "dynamodb:LeadingKeys" = ["TENANT#$${aws:PrincipalTag/tenant_id}", "TENANT#$${aws:PrincipalTag/tenant_id}#*"]
+      }
+    }]
+    error_message = "The inbox data role's table statement must be limited to the session tag's tenant keys."
   }
 
   assert {

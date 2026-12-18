@@ -154,6 +154,18 @@ locals {
       },
     ]
   }
+  # Limits a data role's table statement to the keys of the tenant on the session tag.
+  tenant_tag_condition = {
+    Condition = {
+      Null = { "dynamodb:LeadingKeys" = "false" }
+      "ForAllValues:StringLike" = {
+        "dynamodb:LeadingKeys" = [
+          "TENANT#$${aws:PrincipalTag/tenant_id}",
+          "TENANT#$${aws:PrincipalTag/tenant_id}#*",
+        ]
+      }
+    }
+  }
   data_role_permissions = merge(local.read_tool_data_permissions, local.request_tool_data_permissions)
 
   # What each function may do besides writing its own logs and assuming its
@@ -210,9 +222,11 @@ resource "aws_iam_role" "function" {
 }
 
 # One data role per tool that touches the table. Only that tool's execution role
-# may assume it, and the tool passes a session policy that limits each call to
-# one tenant's leading keys. A freshly created role can take a few seconds to
-# become assumable; the tool retries on its next call.
+# may assume it, and only with a tenant_id session tag (an untagged AssumeRole
+# fails). The role's own table statement allows only keys that start with the
+# tagged tenant, and the tool also passes a session policy with the same limit.
+# A freshly created role can take a few seconds to become assumable; the next
+# call tries again.
 resource "aws_iam_role" "data" {
   for_each = local.data_role_permissions
   name     = "${var.name_prefix}-data-${replace(each.key, "_", "-")}"
@@ -223,7 +237,11 @@ resource "aws_iam_role" "data" {
       {
         Effect    = "Allow"
         Principal = { AWS = aws_iam_role.function[each.key].arn }
-        Action    = "sts:AssumeRole"
+        Action    = ["sts:AssumeRole", "sts:TagSession"]
+        Condition = {
+          StringLike                  = { "aws:RequestTag/tenant_id" = "?*" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tenant_id"] }
+        }
       },
     ]
   })
@@ -235,8 +253,10 @@ resource "aws_iam_role_policy" "data" {
   role     = aws_iam_role.data[each.key].id
 
   policy = jsonencode({
-    Version   = "2012-10-17"
-    Statement = each.value
+    Version = "2012-10-17"
+    Statement = [
+      for s in each.value : merge(s, s.Sid == "UseTable" ? local.tenant_tag_condition : {})
+    ]
   })
 }
 
@@ -260,7 +280,7 @@ resource "aws_iam_role_policy" "function" {
       [for s in [1] : {
         Sid      = "AssumeDataRole"
         Effect   = "Allow"
-        Action   = "sts:AssumeRole"
+        Action   = ["sts:AssumeRole", "sts:TagSession"]
         Resource = aws_iam_role.data[each.key].arn
       } if contains(keys(local.data_role_permissions), each.key)],
     )

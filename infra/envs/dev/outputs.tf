@@ -92,3 +92,8 @@ output "onboarding_bucket_name" {
   description = "Bucket for tenant bundles (tenants/<tenant_id>/)."
   value       = module.workflows.onboarding_bucket_name
 }
+
+output "name_prefix" {
+  description = "Prefix of the resource names, for example in the integration tests."
+  value       = local.name_prefix
+}

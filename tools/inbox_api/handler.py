@@ -24,6 +24,7 @@ from typing import Any, Final
 from auth.pre_token import Identity, InvalidIdentityError
 from tools.decide_request.handler import decide
 from tools.list_pending_approvals.handler import list_and_audit
+from tools.shared.errors import ERROR_REPLY, guarded
 from tools.shared.identity import identity_from_claims
 from tools.shared.logs import elapsed_ms, log_event
 from tools.shared.tenant_data import tenant_table
@@ -103,8 +104,17 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         log_event("inbox_call", status=403, reason="identity")
         return _response(403, {"status": "NOT_ALLOWED", "message": "Your sign-in is not valid."})
     try:
-        table = tenant_table(identity, os.environ["TABLE_NAME"], tool="inbox_api")
-        response = _route(identity, event, table)
+        response = guarded(
+            identity,
+            "inbox_api",
+            None,
+            started,
+            lambda: tenant_table(identity, os.environ["TABLE_NAME"], tool="inbox_api"),
+            lambda table: _route(identity, event, table),
+        )
+        if "statusCode" not in response:
+            # An AWS failure already logged and audited by guarded.
+            return _response(500, ERROR_REPLY)
     except Exception as exc:
         log_event(
             "inbox_error",

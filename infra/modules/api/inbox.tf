@@ -29,9 +29,10 @@ resource "aws_iam_role" "inbox" {
 }
 
 # The inbox reads the table only through this data role, which just the inbox
-# execution role may assume. Same actions the inbox had on the table before. A
-# freshly created role can take a few seconds to become assumable; the Lambda
-# retries on its next call.
+# execution role may assume, and only with a tenant_id session tag. The role's
+# table statement allows only keys that start with the tagged tenant. A freshly
+# created role can take a few seconds to become assumable; the next call tries
+# again.
 resource "aws_iam_role" "inbox_data" {
   name = "${var.name_prefix}-data-inbox-api"
 
@@ -41,7 +42,11 @@ resource "aws_iam_role" "inbox_data" {
       {
         Effect    = "Allow"
         Principal = { AWS = aws_iam_role.inbox.arn }
-        Action    = "sts:AssumeRole"
+        Action    = ["sts:AssumeRole", "sts:TagSession"]
+        Condition = {
+          StringLike                  = { "aws:RequestTag/tenant_id" = "?*" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tenant_id"] }
+        }
       },
     ]
   })
@@ -62,6 +67,15 @@ resource "aws_iam_role_policy" "inbox_data" {
           "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem",
         ]
         Resource = [var.table_arn, "${var.table_arn}/index/GSI1"]
+        Condition = {
+          Null = { "dynamodb:LeadingKeys" = "false" }
+          "ForAllValues:StringLike" = {
+            "dynamodb:LeadingKeys" = [
+              "TENANT#$${aws:PrincipalTag/tenant_id}",
+              "TENANT#$${aws:PrincipalTag/tenant_id}#*",
+            ]
+          }
+        }
       },
       {
         Sid      = "UseDataKey"
@@ -89,7 +103,7 @@ resource "aws_iam_role_policy" "inbox" {
       {
         Sid      = "AssumeDataRole"
         Effect   = "Allow"
-        Action   = "sts:AssumeRole"
+        Action   = ["sts:AssumeRole", "sts:TagSession"]
         Resource = aws_iam_role.inbox_data.arn
       },
       # A decision resumes the approval workflow. states:SendTaskSuccess has no

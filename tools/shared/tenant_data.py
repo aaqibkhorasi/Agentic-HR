@@ -6,6 +6,11 @@ with the caller's tenant (dynamodb:LeadingKeys). Even a bug that builds a key
 for another tenant is then denied by IAM. The effective permission is the
 intersection of the session policy and the data role's own policy.
 
+The same tenant is also passed as a session tag. The data role's trust policy
+refuses an AssumeRole without that tag, and its own table statement allows only
+the keys of the tagged tenant, so dropping the session policy does not widen
+access.
+
 The two allowed leading keys are exactly TENANT#<id> and TENANT#<id>#*. A bare
 TENANT#<id>* would also match TENANT#<id>-eu, another tenant.
 
@@ -97,6 +102,7 @@ def tenant_table(
         RoleSessionName=f"{tool}-{tenant}"[:64],
         Policy=json.dumps(policy, separators=(",", ":")),
         DurationSeconds=_SESSION_SECONDS,
+        Tags=[{"Key": "tenant_id", "Value": tenant}],
     )
     creds = response["Credentials"]
     session = boto3.Session(

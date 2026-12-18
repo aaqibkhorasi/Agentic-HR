@@ -498,7 +498,7 @@ run "each_execution_role_may_assume_only_its_own_data_role" {
       for f in keys(aws_iam_role.data) :
       flatten([
         for s in jsondecode(aws_iam_role_policy.function[f].policy).Statement : [s.Action, s.Resource] if s.Sid == "AssumeDataRole"
-      ]) == ["sts:AssumeRole", aws_iam_role.data[f].arn]
+      ]) == ["sts:AssumeRole", "sts:TagSession", aws_iam_role.data[f].arn]
     ])
     error_message = "Each tool may assume only its own data role."
   }
@@ -524,10 +524,29 @@ run "each_data_role_trusts_only_its_execution_role" {
       jsondecode(r.assume_role_policy).Statement == [{
         Effect    = "Allow"
         Principal = { AWS = aws_iam_role.function[f].arn }
-        Action    = "sts:AssumeRole"
+        Action    = ["sts:AssumeRole", "sts:TagSession"]
+        Condition = {
+          StringLike                  = { "aws:RequestTag/tenant_id" = "?*" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tenant_id"] }
+        }
       }]
     ])
-    error_message = "Each data role must trust exactly its own execution role and nothing else."
+    error_message = "Each data role must trust exactly its own execution role, and only with a tenant_id session tag."
+  }
+
+  assert {
+    condition = alltrue([
+      for f in keys(aws_iam_role.data) : alltrue([
+        for s in jsondecode(aws_iam_role_policy.data[f].policy).Statement :
+        s.Condition == {
+          Null = { "dynamodb:LeadingKeys" = "false" }
+          "ForAllValues:StringLike" = {
+            "dynamodb:LeadingKeys" = ["TENANT#$${aws:PrincipalTag/tenant_id}", "TENANT#$${aws:PrincipalTag/tenant_id}#*"]
+          }
+        } if s.Sid == "UseTable"
+      ])
+    ])
+    error_message = "Every data role's table statement must be limited to the session tag's tenant keys."
   }
 
   assert {

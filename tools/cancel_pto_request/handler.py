@@ -24,6 +24,7 @@ from botocore.exceptions import ClientError
 
 from auth.pre_token import Identity
 from tools.shared.audit import audit_item
+from tools.shared.errors import guarded
 from tools.shared.hours import hours
 from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
@@ -206,13 +207,24 @@ def _audit(
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     identity = identity_from_context(context)
-    table = tenant_table(identity, os.environ["TABLE_NAME"], tool="cancel_pto_request")
-    result = cancel(identity, event, table, utc_now(), session_id_from_context(context))
-    log_event(
-        "tool_call",
-        tool=tool_name(context) or TOOL,
-        tenant_id=identity.tenant_id,
-        status=result["status"],
-        latency_ms=elapsed_ms(started),
+    session_id = session_id_from_context(context)
+
+    def run(table: Any) -> dict[str, Any]:
+        result = cancel(identity, event, table, utc_now(), session_id)
+        log_event(
+            "tool_call",
+            tool=tool_name(context) or TOOL,
+            tenant_id=identity.tenant_id,
+            status=result["status"],
+            latency_ms=elapsed_ms(started),
+        )
+        return result
+
+    return guarded(
+        identity,
+        TOOL,
+        session_id,
+        started,
+        lambda: tenant_table(identity, os.environ["TABLE_NAME"], tool="cancel_pto_request"),
+        run,
     )
-    return result

@@ -189,5 +189,7 @@ def test_no_match_and_bad_queries_are_audited_too(
 def test_a_failed_audit_write_fails_the_call(table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TABLE_NAME", "missing-table")
 
-    with pytest.raises(Exception, match="ResourceNotFound"):
-        call(table, monkeypatch, "carryover")
+    result = call(table, monkeypatch, "carryover")
+
+    assert result["status"] == "ERROR"
+    assert "results" not in result

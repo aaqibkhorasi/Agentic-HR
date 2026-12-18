@@ -17,6 +17,7 @@ from boto3.dynamodb.conditions import Key
 
 from auth.pre_token import Identity
 from tools.shared.audit import put_audit
+from tools.shared.errors import guarded
 from tools.shared.hours import hours
 from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
@@ -51,25 +52,36 @@ def balances(identity: Identity, table: Any) -> dict[str, Any]:
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     identity = identity_from_context(context)
-    table = tenant_table(identity, os.environ["TABLE_NAME"], tool="get_pto_balance")
-    result = balances(identity, table)
-    put_audit(
-        table,
+    session_id = session_id_from_context(context)
+
+    def run(table: Any) -> dict[str, Any]:
+        result = balances(identity, table)
+        put_audit(
+            table,
+            identity,
+            TOOL,
+            {},
+            {
+                "status": "OK" if result["balances"] else "NOT_FOUND",
+                "leave_types": [b["leave_type"] for b in result["balances"]],
+            },
+            datetime.now(UTC),
+            session_id,
+        )
+        log_event(
+            "tool_call",
+            tool=tool_name(context) or TOOL,
+            tenant_id=identity.tenant_id,
+            found=len(result["balances"]),
+            latency_ms=elapsed_ms(started),
+        )
+        return result
+
+    return guarded(
         identity,
         TOOL,
-        {},
-        {
-            "status": "OK" if result["balances"] else "NOT_FOUND",
-            "leave_types": [b["leave_type"] for b in result["balances"]],
-        },
-        datetime.now(UTC),
-        session_id_from_context(context),
+        session_id,
+        started,
+        lambda: tenant_table(identity, os.environ["TABLE_NAME"], tool="get_pto_balance"),
+        run,
     )
-    log_event(
-        "tool_call",
-        tool=tool_name(context) or TOOL,
-        tenant_id=identity.tenant_id,
-        found=len(result["balances"]),
-        latency_ms=elapsed_ms(started),
-    )
-    return result

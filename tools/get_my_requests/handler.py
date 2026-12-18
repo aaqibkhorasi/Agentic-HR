@@ -14,6 +14,7 @@ from typing import Any, Final
 
 from auth.pre_token import Identity
 from tools.shared.audit import put_audit
+from tools.shared.errors import guarded
 from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
 from tools.shared.requests import ACTIVE_STATUSES, own_requests, request_view
@@ -62,22 +63,33 @@ def my_requests(identity: Identity, table: Any) -> dict[str, Any]:
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     identity = identity_from_context(context)
-    table = tenant_table(identity, os.environ["TABLE_NAME"], tool="get_my_requests")
-    result = my_requests(identity, table)
-    put_audit(
-        table,
+    session_id = session_id_from_context(context)
+
+    def run(table: Any) -> dict[str, Any]:
+        result = my_requests(identity, table)
+        put_audit(
+            table,
+            identity,
+            TOOL,
+            {},
+            {"status": "OK", "count": len(result["requests"])},
+            datetime.now(UTC),
+            session_id,
+        )
+        log_event(
+            "tool_call",
+            tool=tool_name(context) or TOOL,
+            tenant_id=identity.tenant_id,
+            found=len(result["requests"]),
+            latency_ms=elapsed_ms(started),
+        )
+        return result
+
+    return guarded(
         identity,
         TOOL,
-        {},
-        {"status": "OK", "count": len(result["requests"])},
-        datetime.now(UTC),
-        session_id_from_context(context),
+        session_id,
+        started,
+        lambda: tenant_table(identity, os.environ["TABLE_NAME"], tool="get_my_requests"),
+        run,
     )
-    log_event(
-        "tool_call",
-        tool=tool_name(context) or TOOL,
-        tenant_id=identity.tenant_id,
-        found=len(result["requests"]),
-        latency_ms=elapsed_ms(started),
-    )
-    return result

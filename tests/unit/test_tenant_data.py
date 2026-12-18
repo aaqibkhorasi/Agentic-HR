@@ -99,6 +99,7 @@ def test_assume_role_gets_the_policy_role_session_name_and_duration() -> None:
         "RoleSessionName": "get_pto_balance-acme",
         "Policy": json.dumps(session_policy("acme", TABLE_ARN), separators=(",", ":")),  # noqa: E501
         "DurationSeconds": 900,
+        "Tags": [{"Key": "tenant_id", "Value": "acme"}],
     }
     with Stubber(sts) as stub:
         stub.add_response("assume_role", _response(START + timedelta(minutes=15)), expected)
@@ -257,3 +258,19 @@ def test_handler_with_invalid_identity_never_reaches_tenant_table(
     monkeypatch.setattr(module, "tenant_table", boom)
     with pytest.raises(InvalidIdentityError):
         module.handler({}, tool_context(None))
+
+
+@pytest.mark.parametrize("identity", [ACME, GLOBEX])
+def test_the_session_tag_is_the_tenant_the_policy_is_built_for(identity: Identity) -> None:
+    captured: dict[str, Any] = {}
+
+    class Fake:
+        def assume_role(self, **kwargs: Any) -> dict[str, Any]:
+            captured.update(kwargs)
+            return _response(START + timedelta(minutes=15))
+
+    tenant_table(identity, "hr-agent", tool="t", sts=Fake(), clock=Clock())
+
+    assert captured["Tags"] == [{"Key": "tenant_id", "Value": identity.tenant_id}]
+    leading = json.loads(captured["Policy"])["Statement"][0]["Condition"]["ForAllValues:StringLike"]
+    assert leading["dynamodb:LeadingKeys"][0] == f"TENANT#{identity.tenant_id}"
