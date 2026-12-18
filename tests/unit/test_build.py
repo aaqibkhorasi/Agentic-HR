@@ -24,6 +24,7 @@ def test_handlers_and_their_imports_are_packaged() -> None:
         "get_pto_balance",
         "submit_pto_request",
         "cancel_pto_request",
+        "escalate_to_hr",
         "get_my_requests",
         "list_pending_approvals",
         "decide_request",

@@ -23,6 +23,8 @@ TOOL_ROLES: Final[Mapping[str, frozenset[str]]] = {
     "submit_pto_request": EVERYONE,
     "cancel_pto_request": EVERYONE,
     "get_my_requests": EVERYONE,
+    # Everyone may ask HR to follow up; the ticket is filed under the caller.
+    "escalate_to_hr": EVERYONE,
     # Approvers only; decide_request also checks the request is waiting on the caller.
     "list_pending_approvals": MANAGERS,
     "decide_request": MANAGERS,

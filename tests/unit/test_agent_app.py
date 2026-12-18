@@ -274,6 +274,12 @@ def test_every_role_can_book_list_and_cancel_its_own_time_off() -> None:
     assert not is_allowed("submit___submit_pto_request", "admin")
 
 
+def test_every_role_can_escalate_to_hr() -> None:
+    for role in ("employee", "manager", "hr"):
+        assert is_allowed("escalate___escalate_to_hr", role)
+    assert not is_allowed("escalate___escalate_to_hr", "admin")
+
+
 def test_the_agent_filter_matches_the_tools_own_approver_roles() -> None:
     from agent.tools_by_role import MANAGERS
     from tools.shared.roles import APPROVER_ROLES

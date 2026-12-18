@@ -68,6 +68,8 @@ TOOLS_SOURCES: Final = (
     "tools/submit_pto_request/handler.py",
     "tools/cancel_pto_request/__init__.py",
     "tools/cancel_pto_request/handler.py",
+    "tools/escalate_to_hr/__init__.py",
+    "tools/escalate_to_hr/handler.py",
     "tools/get_my_requests/__init__.py",
     "tools/get_my_requests/handler.py",
     "tools/list_pending_approvals/__init__.py",

@@ -166,6 +166,7 @@ run "targets_receive_exactly_the_identity_and_session_headers" {
         aws_bedrockagentcore_gateway_target.get_pto_balance,
         aws_bedrockagentcore_gateway_target.submit_pto_request,
         aws_bedrockagentcore_gateway_target.cancel_pto_request,
+        aws_bedrockagentcore_gateway_target.escalate_to_hr,
         aws_bedrockagentcore_gateway_target.get_my_requests,
         aws_bedrockagentcore_gateway_target.list_pending_approvals,
         aws_bedrockagentcore_gateway_target.decide_request,
@@ -281,6 +282,39 @@ run "request_tools_take_no_ids" {
   assert {
     condition     = length(aws_bedrockagentcore_gateway_target.get_my_requests.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload[0].input_schema[0].property) == 0
     error_message = "get_my_requests takes no arguments."
+  }
+}
+
+run "escalate_to_hr_takes_a_topic_and_optional_details" {
+  assert {
+    condition = join(",", sort([
+      for p in aws_bedrockagentcore_gateway_target.escalate_to_hr.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload[0].input_schema[0].property : p.name if p.required
+    ])) == "topic"
+    error_message = "escalate_to_hr requires only a topic."
+  }
+
+  assert {
+    condition = join(",", sort([
+      for p in aws_bedrockagentcore_gateway_target.escalate_to_hr.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload[0].input_schema[0].property : p.name
+    ])) == "details,topic"
+    error_message = "escalate_to_hr takes a topic and details: no tenant or employee ids."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_gateway_target.escalate_to_hr.name == "escalate"
+    error_message = "The target is named escalate."
+  }
+
+  assert {
+    condition = join(",", sort(flatten([
+      for s in jsondecode(aws_iam_role_policy.data["escalate_to_hr"].policy).Statement : s.Action if s.Sid == "UseTable"
+    ]))) == "dynamodb:GetItem,dynamodb:PutItem"
+    error_message = "escalate_to_hr only reads a stored reply and puts items; it never queries, updates or deletes."
+  }
+
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.function["escalate_to_hr"].policy, "dynamodb:")
+    error_message = "The escalate_to_hr execution role has no table access."
   }
 }
 
@@ -524,7 +558,7 @@ run "each_data_role_trusts_only_its_execution_role" {
   assert {
     condition = join(",", sort(keys(aws_iam_role.data))) == join(",", sort([
       "search_policy", "get_pto_balance", "submit_pto_request", "cancel_pto_request",
-      "get_my_requests", "list_pending_approvals", "decide_request", "get_team_calendar",
+      "escalate_to_hr", "get_my_requests", "list_pending_approvals", "decide_request", "get_team_calendar",
     ]))
     error_message = "Every tool with table access has a data role; the interceptor has none."
   }
@@ -587,6 +621,7 @@ run "data_roles_keep_exactly_the_previous_table_actions" {
       search_policy          = "dynamodb:PutItem"
       get_pto_balance        = "dynamodb:PutItem,dynamodb:Query"
       get_my_requests        = "dynamodb:PutItem,dynamodb:Query"
+      escalate_to_hr         = "dynamodb:GetItem,dynamodb:PutItem"
       get_team_calendar      = "dynamodb:PutItem,dynamodb:Query"
       list_pending_approvals = "dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query"
       submit_pto_request     = "dynamodb:ConditionCheckItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"

@@ -38,6 +38,12 @@ locals {
       timeout = 10
       env     = { TABLE_NAME = var.table_name }
     }
+    escalate_to_hr = {
+      handler = "tools.escalate_to_hr.handler.handler"
+      memory  = 256
+      timeout = 10
+      env     = { TABLE_NAME = var.table_name }
+    }
     get_my_requests = {
       handler = "tools.get_my_requests.handler.handler"
       memory  = 256
@@ -76,6 +82,9 @@ locals {
       "dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem",
       "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem",
     ]
+    # One transaction puts the ticket, the idempotency record and the audit item;
+    # GetItem reads the stored reply of a repeated call.
+    escalate_to_hr = ["dynamodb:GetItem", "dynamodb:PutItem"]
     # Read tools also put one audit item per call.
     get_my_requests = ["dynamodb:Query", "dynamodb:PutItem"]
     # Manager tools. The queue is read through GSI1; names come from GetItem.

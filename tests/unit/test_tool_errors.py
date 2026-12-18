@@ -13,6 +13,7 @@ from tests.unit.request_helpers import audit_items, table
 from tests.unit.tool_helpers import SOFIA_HEADERS, tool_context
 from tools.cancel_pto_request import handler as cancel_module
 from tools.decide_request import handler as decide_module
+from tools.escalate_to_hr import handler as escalate_module
 from tools.get_my_requests import handler as my_requests_module
 from tools.get_pto_balance import handler as balance_module
 from tools.get_team_calendar import handler as calendar_module
@@ -39,6 +40,7 @@ CASES = [
         {"start": "2027-04-05", "end": "2027-04-09", "leave_type": "VACATION"},
     ),
     (cancel_module, "cancel_pto_request", {"request_id": "r_0123456789ab"}),
+    (escalate_module, "escalate_to_hr", {"topic": "Leave of absence"}),
     (decide_module, "decide_request", {"request_id": "r_0123456789ab", "decision": "approve"}),
 ]
 

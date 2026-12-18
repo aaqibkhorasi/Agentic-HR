@@ -261,6 +261,52 @@ resource "aws_bedrockagentcore_gateway_target" "cancel_pto_request" {
   }
 }
 
+resource "aws_bedrockagentcore_gateway_target" "escalate_to_hr" {
+  name               = "escalate"
+  description        = "Open an HR ticket for the caller."
+  gateway_identifier = aws_bedrockagentcore_gateway.tools.gateway_id
+
+  credential_provider_configuration {
+    gateway_iam_role {}
+  }
+
+  metadata_configuration {
+    allowed_request_headers = local.target_headers
+  }
+
+  target_configuration {
+    mcp {
+      lambda {
+        lambda_arn = aws_lambda_function.function["escalate_to_hr"].arn
+
+        tool_schema {
+          inline_payload {
+            name        = "escalate_to_hr"
+            description = "Open an HR ticket so HR contacts the signed-in employee. Only call it after the employee has agreed to open a ticket. Reply with the ticket id."
+            input_schema {
+              type = "object"
+
+              property {
+                name        = "topic"
+                type        = "string"
+                description = "A short, neutral topic of at most 120 characters, with no personal data beyond what HR needs."
+                required    = true
+              }
+
+              property {
+                name        = "details"
+                type        = "string"
+                description = "Optional extra detail for HR, at most 1000 characters."
+                required    = false
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 resource "aws_bedrockagentcore_gateway_target" "get_my_requests" {
   name               = "requests"
   description        = "The caller's own time off requests."

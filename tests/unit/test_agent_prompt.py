@@ -92,6 +92,23 @@ def test_prompt_has_the_approver_rules(rule: str) -> None:
     assert rule in PROMPT
 
 
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "legal or medical advice",
+        "another person's personal data",
+        "the handbook has no answer",
+        "offer to open an hr ticket",
+        "call escalate_to_hr only after the employee agrees",
+        "short, neutral topic",
+        "no personal data beyond what hr needs",
+        "tell the employee the ticket id",
+    ],
+)
+def test_prompt_has_the_escalation_rules(rule: str) -> None:
+    assert rule in PROMPT
+
+
 def test_system_prompt_adds_todays_date() -> None:
     from datetime import date
 
