@@ -88,8 +88,11 @@ locals {
   }
   # Tools that query the pending queue need the GSI1 index ARN as well.
   tools_using_approver_index = ["list_pending_approvals", "decide_request"]
-  request_tool_permissions = {
-    for name, actions in local.request_tool_actions : name => concat([
+  # Table access lives in the tool's data role, not in its execution role. The
+  # execution role may only assume that data role; the tool then narrows the
+  # session to one tenant's keys.
+  request_tool_data_permissions = {
+    for name, actions in local.request_tool_actions : name => [
       {
         Sid      = "UseTable"
         Effect   = "Allow"
@@ -102,22 +105,59 @@ locals {
         Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
         Resource = var.kms_key_arn
       },
-      ],
-      # A cancel or a decision resumes the approval workflow waiting on the request.
-      # states:SendTaskSuccess has no resource types in the AWS Service
-      # Authorization Reference (the task token authorises the call), so "*"
-      # is the only value IAM accepts. state_machine_arn only switches it on.
-      [
-        for s in [1] : {
-          Sid      = "ResumeWorkflow"
-          Effect   = "Allow"
-          Action   = "states:SendTaskSuccess"
-          Resource = "*"
-        } if contains(["cancel_pto_request", "decide_request"], name) && var.state_machine_arn != ""
-    ])
+    ]
   }
 
-  # What each function may do besides writing its own logs.
+  # A cancel or a decision resumes the approval workflow waiting on the request.
+  # states:SendTaskSuccess has no resource types in the AWS Service
+  # Authorization Reference (the task token authorises the call), so "*"
+  # is the only value IAM accepts. state_machine_arn only switches it on.
+  request_tool_permissions = {
+    for name, actions in local.request_tool_actions : name => [
+      for s in [1] : {
+        Sid      = "ResumeWorkflow"
+        Effect   = "Allow"
+        Action   = "states:SendTaskSuccess"
+        Resource = "*"
+      } if contains(["cancel_pto_request", "decide_request"], name) && var.state_machine_arn != ""
+    ]
+  }
+
+  # Data roles for the two read tools; the request tools are above.
+  read_tool_data_permissions = {
+    search_policy = [
+      {
+        Sid      = "UseTable"
+        Effect   = "Allow"
+        Action   = "dynamodb:PutItem"
+        Resource = var.table_arn
+      },
+      {
+        Sid      = "UseDataKey"
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource = var.kms_key_arn
+      },
+    ]
+    get_pto_balance = [
+      {
+        Sid      = "UseTable"
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query", "dynamodb:PutItem"]
+        Resource = var.table_arn
+      },
+      {
+        Sid      = "UseDataKey"
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource = var.kms_key_arn
+      },
+    ]
+  }
+  data_role_permissions = merge(local.read_tool_data_permissions, local.request_tool_data_permissions)
+
+  # What each function may do besides writing its own logs and assuming its
+  # data role. Table access is in the data roles above.
   function_permissions = {
     interceptor = []
     search_policy = [
@@ -133,33 +173,8 @@ locals {
         Action   = "bedrock:InvokeModel"
         Resource = "arn:${local.partition}:bedrock:${local.region}::foundation-model/${var.embedding_model_id}"
       },
-      {
-        Sid      = "WriteAudit"
-        Effect   = "Allow"
-        Action   = "dynamodb:PutItem"
-        Resource = var.table_arn
-      },
-      {
-        Sid      = "DecryptData"
-        Effect   = "Allow"
-        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
-        Resource = var.kms_key_arn
-      },
     ]
-    get_pto_balance = [
-      {
-        Sid      = "ReadBalances"
-        Effect   = "Allow"
-        Action   = ["dynamodb:Query", "dynamodb:PutItem"]
-        Resource = var.table_arn
-      },
-      {
-        Sid      = "DecryptData"
-        Effect   = "Allow"
-        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
-        Resource = var.kms_key_arn
-      },
-    ]
+    get_pto_balance = []
   }
 }
 
@@ -185,6 +200,37 @@ resource "aws_iam_role" "function" {
   })
 }
 
+# One data role per tool that touches the table. Only that tool's execution role
+# may assume it, and the tool passes a session policy that limits each call to
+# one tenant's leading keys. A freshly created role can take a few seconds to
+# become assumable; the tool retries on its next call.
+resource "aws_iam_role" "data" {
+  for_each = local.data_role_permissions
+  name     = "${var.name_prefix}-data-${replace(each.key, "_", "-")}"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect    = "Allow"
+        Principal = { AWS = aws_iam_role.function[each.key].arn }
+        Action    = "sts:AssumeRole"
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "data" {
+  for_each = local.data_role_permissions
+  name     = "least-privilege"
+  role     = aws_iam_role.data[each.key].id
+
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = each.value
+  })
+}
+
 resource "aws_iam_role_policy" "function" {
   for_each = local.functions
   name     = "least-privilege"
@@ -202,6 +248,12 @@ resource "aws_iam_role_policy" "function" {
         },
       ],
       merge(local.function_permissions, local.request_tool_permissions)[each.key],
+      [for s in [1] : {
+        Sid      = "AssumeDataRole"
+        Effect   = "Allow"
+        Action   = "sts:AssumeRole"
+        Resource = aws_iam_role.data[each.key].arn
+      } if contains(keys(local.data_role_permissions), each.key)],
     )
   })
 }
@@ -219,7 +271,13 @@ resource "aws_lambda_function" "function" {
   timeout          = each.value.timeout
 
   environment {
-    variables = each.value.env
+    variables = merge(
+      each.value.env,
+      contains(keys(local.data_role_permissions), each.key) ? {
+        DATA_ROLE_ARN = aws_iam_role.data[each.key].arn
+        TABLE_ARN     = var.table_arn
+      } : {},
+    )
   }
 
   logging_config {

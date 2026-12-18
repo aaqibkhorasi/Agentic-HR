@@ -2,6 +2,7 @@
 # authorizer as /chat. One Lambda that reuses the list and decide tool code, so
 # role checks, idempotency and audit stay in Python. Its permissions mirror the
 # decide_request tool Lambda, which already includes Query for the pending list.
+# Table access is in the data role below, not in the execution role.
 
 locals {
   inbox_name = "${var.name_prefix}-inbox-api"
@@ -27,19 +28,32 @@ resource "aws_iam_role" "inbox" {
   })
 }
 
-resource "aws_iam_role_policy" "inbox" {
+# The inbox reads the table only through this data role, which just the inbox
+# execution role may assume. Same actions the inbox had on the table before. A
+# freshly created role can take a few seconds to become assumable; the Lambda
+# retries on its next call.
+resource "aws_iam_role" "inbox_data" {
+  name = "${var.name_prefix}-data-inbox-api"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect    = "Allow"
+        Principal = { AWS = aws_iam_role.inbox.arn }
+        Action    = "sts:AssumeRole"
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "inbox_data" {
   name = "least-privilege"
-  role = aws_iam_role.inbox.id
+  role = aws_iam_role.inbox_data.id
 
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      {
-        Sid      = "WriteOwnLogs"
-        Effect   = "Allow"
-        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = "${aws_cloudwatch_log_group.inbox.arn}:*"
-      },
       {
         Sid    = "UseTable"
         Effect = "Allow"
@@ -54,6 +68,29 @@ resource "aws_iam_role_policy" "inbox" {
         Effect   = "Allow"
         Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
         Resource = var.kms_key_arn
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "inbox" {
+  name = "least-privilege"
+  role = aws_iam_role.inbox.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "WriteOwnLogs"
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "${aws_cloudwatch_log_group.inbox.arn}:*"
+      },
+      {
+        Sid      = "AssumeDataRole"
+        Effect   = "Allow"
+        Action   = "sts:AssumeRole"
+        Resource = aws_iam_role.inbox_data.arn
       },
       # A decision resumes the approval workflow. states:SendTaskSuccess has no
       # resource types (the task token authorises the call), so "*" is required.
@@ -79,7 +116,11 @@ resource "aws_lambda_function" "inbox" {
   timeout          = 15
 
   environment {
-    variables = { TABLE_NAME = var.table_name }
+    variables = {
+      TABLE_NAME    = var.table_name
+      TABLE_ARN     = var.table_arn
+      DATA_ROLE_ARN = aws_iam_role.inbox_data.arn
+    }
   }
 
   logging_config {

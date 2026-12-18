@@ -191,7 +191,7 @@ run "roles_are_least_privilege" {
 
   assert {
     condition = [
-      for s in jsondecode(aws_iam_role_policy.function["get_pto_balance"].policy).Statement : s.Resource if s.Sid == "ReadBalances"
+      for s in jsondecode(aws_iam_role_policy.data["get_pto_balance"].policy).Statement : s.Resource if s.Sid == "UseTable"
     ] == [var.table_arn]
     error_message = "get_pto_balance may only query the application table."
   }
@@ -276,21 +276,21 @@ run "request_tools_take_no_ids" {
 run "request_tools_have_only_their_table_actions" {
   assert {
     condition = join(",", sort(flatten([
-      for s in jsondecode(aws_iam_role_policy.function["get_my_requests"].policy).Statement : s.Action if s.Sid == "UseTable"
+      for s in jsondecode(aws_iam_role_policy.data["get_my_requests"].policy).Statement : s.Action if s.Sid == "UseTable"
     ]))) == "dynamodb:PutItem,dynamodb:Query"
     error_message = "get_my_requests may only query and put its audit item."
   }
 
   assert {
     condition = join(",", sort(flatten([
-      for s in jsondecode(aws_iam_role_policy.function["submit_pto_request"].policy).Statement : s.Action if s.Sid == "UseTable"
+      for s in jsondecode(aws_iam_role_policy.data["submit_pto_request"].policy).Statement : s.Action if s.Sid == "UseTable"
     ]))) == "dynamodb:ConditionCheckItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
     error_message = "submit_pto_request reads, and writes in one transaction; it never deletes or scans."
   }
 
   assert {
     condition = join(",", sort(flatten([
-      for s in jsondecode(aws_iam_role_policy.function["cancel_pto_request"].policy).Statement : s.Action if s.Sid == "UseTable"
+      for s in jsondecode(aws_iam_role_policy.data["cancel_pto_request"].policy).Statement : s.Action if s.Sid == "UseTable"
     ]))) == "dynamodb:ConditionCheckItem,dynamodb:DeleteItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
     error_message = "cancel_pto_request also deletes the submit's idempotency record; it never scans."
   }
@@ -298,7 +298,7 @@ run "request_tools_have_only_their_table_actions" {
   assert {
     condition = alltrue([
       for f in ["submit_pto_request", "cancel_pto_request", "get_my_requests"] :
-      alltrue([for s in jsondecode(aws_iam_role_policy.function[f].policy).Statement : s.Resource == [var.table_arn] if s.Sid == "UseTable"])
+      alltrue([for s in jsondecode(aws_iam_role_policy.data[f].policy).Statement : s.Resource == [var.table_arn] if s.Sid == "UseTable"])
     ])
     error_message = "Request tools may only use the application table, not its indexes."
   }
@@ -343,21 +343,21 @@ run "manager_tools_take_no_ids" {
 run "manager_tools_have_only_their_table_actions" {
   assert {
     condition = join(",", sort(flatten([
-      for s in jsondecode(aws_iam_role_policy.function["list_pending_approvals"].policy).Statement : s.Action if s.Sid == "UseTable"
+      for s in jsondecode(aws_iam_role_policy.data["list_pending_approvals"].policy).Statement : s.Action if s.Sid == "UseTable"
     ]))) == "dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query"
     error_message = "list_pending_approvals only reads and puts its audit item."
   }
 
   assert {
     condition = join(",", sort(flatten([
-      for s in jsondecode(aws_iam_role_policy.function["get_team_calendar"].policy).Statement : s.Action if s.Sid == "UseTable"
+      for s in jsondecode(aws_iam_role_policy.data["get_team_calendar"].policy).Statement : s.Action if s.Sid == "UseTable"
     ]))) == "dynamodb:PutItem,dynamodb:Query"
     error_message = "get_team_calendar may only query and put its audit item."
   }
 
   assert {
     condition = join(",", sort(flatten([
-      for s in jsondecode(aws_iam_role_policy.function["decide_request"].policy).Statement : s.Action if s.Sid == "UseTable"
+      for s in jsondecode(aws_iam_role_policy.data["decide_request"].policy).Statement : s.Action if s.Sid == "UseTable"
     ]))) == "dynamodb:ConditionCheckItem,dynamodb:DeleteItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
     error_message = "decide_request reads and writes in one transaction; it also frees the idempotency record of a rejection; it never scans."
   }
@@ -365,13 +365,13 @@ run "manager_tools_have_only_their_table_actions" {
   assert {
     condition = alltrue([
       for f in ["list_pending_approvals", "decide_request"] :
-      flatten([for s in jsondecode(aws_iam_role_policy.function[f].policy).Statement : s.Resource if s.Sid == "UseTable"]) == [var.table_arn, "${var.table_arn}/index/GSI1"]
+      flatten([for s in jsondecode(aws_iam_role_policy.data[f].policy).Statement : s.Resource if s.Sid == "UseTable"]) == [var.table_arn, "${var.table_arn}/index/GSI1"]
     ])
     error_message = "Tools that read the approver queue may use the table and its GSI1 index only."
   }
 
   assert {
-    condition     = flatten([for s in jsondecode(aws_iam_role_policy.function["get_team_calendar"].policy).Statement : s.Resource if s.Sid == "UseTable"]) == [var.table_arn]
+    condition     = flatten([for s in jsondecode(aws_iam_role_policy.data["get_team_calendar"].policy).Statement : s.Resource if s.Sid == "UseTable"]) == [var.table_arn]
     error_message = "get_team_calendar may only use the table."
   }
 
@@ -387,14 +387,14 @@ run "manager_tools_have_only_their_table_actions" {
 run "read_tools_write_audit_records" {
   assert {
     condition = join(",", sort(flatten([
-      for s in jsondecode(aws_iam_role_policy.function["get_pto_balance"].policy).Statement : s.Action if s.Sid == "ReadBalances"
+      for s in jsondecode(aws_iam_role_policy.data["get_pto_balance"].policy).Statement : s.Action if s.Sid == "UseTable"
     ]))) == "dynamodb:PutItem,dynamodb:Query"
     error_message = "get_pto_balance may only query and put its audit item."
   }
 
   assert {
     condition = flatten([
-      for s in jsondecode(aws_iam_role_policy.function["search_policy"].policy).Statement : s.Action if s.Sid == "WriteAudit"
+      for s in jsondecode(aws_iam_role_policy.data["search_policy"].policy).Statement : s.Action if s.Sid == "UseTable"
     ]) == ["dynamodb:PutItem"]
     error_message = "search_policy may only put its audit item in the table."
   }
@@ -403,7 +403,7 @@ run "read_tools_write_audit_records" {
     condition = alltrue([
       for f in ["search_policy", "get_pto_balance", "get_my_requests", "list_pending_approvals", "get_team_calendar"] :
       join(",", sort(flatten([
-        for s in jsondecode(aws_iam_role_policy.function[f].policy).Statement : s.Action if s.Sid == "DecryptData" || s.Sid == "UseDataKey"
+        for s in jsondecode(aws_iam_role_policy.data[f].policy).Statement : s.Action if s.Sid == "UseDataKey"
       ]))) == "kms:Decrypt,kms:GenerateDataKey"
     ])
     error_message = "Read tools need Decrypt and GenerateDataKey on the table key to put audit items."
@@ -453,5 +453,126 @@ run "cancel_resumes_the_workflow" {
       contains(["cancel_pto_request", "decide_request"], f) || !strcontains(aws_iam_role_policy.function[f].policy, "states:")
     ])
     error_message = "Only the cancel and decide tools may call Step Functions."
+  }
+}
+
+run "execution_roles_have_no_direct_table_access" {
+  assert {
+    condition = alltrue([
+      for f, p in aws_iam_role_policy.function :
+      !strcontains(p.policy, "dynamodb:") && !strcontains(p.policy, "kms:")
+    ])
+    error_message = "No tool execution role may hold a dynamodb or kms action; table access is only through the data role."
+  }
+}
+
+run "each_execution_role_may_assume_only_its_own_data_role" {
+  assert {
+    condition = alltrue([
+      for f in keys(aws_iam_role.data) :
+      length([for s in jsondecode(aws_iam_role_policy.function[f].policy).Statement : s if s.Sid == "AssumeDataRole"]) == 1
+    ])
+    error_message = "Every tool with table access must have exactly one AssumeDataRole statement."
+  }
+
+  assert {
+    condition = alltrue([
+      for f in keys(aws_iam_role.data) :
+      flatten([
+        for s in jsondecode(aws_iam_role_policy.function[f].policy).Statement : [s.Action, s.Resource] if s.Sid == "AssumeDataRole"
+      ]) == ["sts:AssumeRole", aws_iam_role.data[f].arn]
+    ])
+    error_message = "Each tool may assume only its own data role."
+  }
+
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.function["interceptor"].policy, "sts:")
+    error_message = "The interceptor has no table access and no data role."
+  }
+}
+
+run "each_data_role_trusts_only_its_execution_role" {
+  assert {
+    condition = join(",", sort(keys(aws_iam_role.data))) == join(",", sort([
+      "search_policy", "get_pto_balance", "submit_pto_request", "cancel_pto_request",
+      "get_my_requests", "list_pending_approvals", "decide_request", "get_team_calendar",
+    ]))
+    error_message = "Every tool with table access has a data role; the interceptor has none."
+  }
+
+  assert {
+    condition = alltrue([
+      for f, r in aws_iam_role.data :
+      jsondecode(r.assume_role_policy).Statement == [{
+        Effect    = "Allow"
+        Principal = { AWS = aws_iam_role.function[f].arn }
+        Action    = "sts:AssumeRole"
+      }]
+    ])
+    error_message = "Each data role must trust exactly its own execution role and nothing else."
+  }
+
+  assert {
+    condition     = alltrue([for r in aws_iam_role.data : length(r.name) <= 64])
+    error_message = "IAM role names are limited to 64 characters."
+  }
+}
+
+run "data_role_names_fit_in_64_chars_with_a_long_prefix" {
+  variables {
+    name_prefix = "agentic-hr-prod-long"
+  }
+
+  assert {
+    condition     = alltrue([for r in aws_iam_role.data : length(r.name) <= 64])
+    error_message = "Data role names must stay within 64 characters."
+  }
+}
+
+run "data_roles_keep_exactly_the_previous_table_actions" {
+  assert {
+    condition = {
+      for f in keys(aws_iam_role.data) : f => join(",", sort(flatten([
+        for s in jsondecode(aws_iam_role_policy.data[f].policy).Statement : s.Action if s.Sid == "UseTable"
+      ])))
+      } == {
+      search_policy          = "dynamodb:PutItem"
+      get_pto_balance        = "dynamodb:PutItem,dynamodb:Query"
+      get_my_requests        = "dynamodb:PutItem,dynamodb:Query"
+      get_team_calendar      = "dynamodb:PutItem,dynamodb:Query"
+      list_pending_approvals = "dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query"
+      submit_pto_request     = "dynamodb:ConditionCheckItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
+      cancel_pto_request     = "dynamodb:ConditionCheckItem,dynamodb:DeleteItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
+      decide_request         = "dynamodb:ConditionCheckItem,dynamodb:DeleteItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
+    }
+    error_message = "Each data role must hold exactly the table actions the tool had before."
+  }
+
+  assert {
+    condition = alltrue([
+      for f in keys(aws_iam_role.data) :
+      join(",", sort(flatten([
+        for s in jsondecode(aws_iam_role_policy.data[f].policy).Statement : s.Action if s.Sid == "UseDataKey"
+      ]))) == "kms:Decrypt,kms:GenerateDataKey"
+      && flatten([for s in jsondecode(aws_iam_role_policy.data[f].policy).Statement : s.Resource if s.Sid == "UseDataKey"]) == [var.kms_key_arn]
+    ])
+    error_message = "Each data role keeps Decrypt and GenerateDataKey on the table key only."
+  }
+}
+
+run "table_functions_get_the_data_role_and_table_arn" {
+  assert {
+    condition = alltrue([
+      for f in keys(aws_iam_role.data) :
+      aws_lambda_function.function[f].environment[0].variables["DATA_ROLE_ARN"] == aws_iam_role.data[f].arn
+      && aws_lambda_function.function[f].environment[0].variables["TABLE_ARN"] == var.table_arn
+      && aws_lambda_function.function[f].environment[0].variables["TABLE_NAME"] == var.table_name
+    ])
+    error_message = "Every table-using tool needs DATA_ROLE_ARN, TABLE_ARN and TABLE_NAME."
+  }
+
+  assert {
+    condition     = !contains(keys(aws_lambda_function.function["interceptor"].environment[0].variables), "DATA_ROLE_ARN")
+    error_message = "The interceptor has no data role."
   }
 }

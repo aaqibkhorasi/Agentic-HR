@@ -211,3 +211,73 @@ run "only_this_api_can_invoke_the_inbox_lambda" {
     error_message = "The inbox function must run tools.inbox_api.handler.handler."
   }
 }
+
+run "inbox_execution_role_has_no_direct_table_access" {
+  command = apply
+
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.inbox.policy, "dynamodb:") && !strcontains(aws_iam_role_policy.inbox.policy, "kms:")
+    error_message = "The inbox execution role must not hold any dynamodb or kms action."
+  }
+
+  assert {
+    condition     = flatten([for s in jsondecode(aws_iam_role_policy.inbox.policy).Statement : [s.Action, s.Resource] if s.Sid == "AssumeDataRole"]) == ["sts:AssumeRole", aws_iam_role.inbox_data.arn]
+    error_message = "The inbox may assume only its own data role."
+  }
+}
+
+run "inbox_data_role_trusts_only_the_inbox_role" {
+  command = apply
+
+  assert {
+    condition = jsondecode(aws_iam_role.inbox_data.assume_role_policy).Statement == [{
+      Effect    = "Allow"
+      Principal = { AWS = aws_iam_role.inbox.arn }
+      Action    = "sts:AssumeRole"
+    }]
+    error_message = "The inbox data role must trust exactly the inbox execution role."
+  }
+
+  assert {
+    condition     = length(aws_iam_role.inbox_data.name) <= 64 && aws_iam_role.inbox_data.name == "agentic-hr-test-data-inbox-api"
+    error_message = "The data role name must fit IAM's 64 character limit."
+  }
+}
+
+run "inbox_data_role_keeps_the_previous_table_actions" {
+  command = apply
+
+  assert {
+    condition = join(",", sort(flatten([
+      for s in jsondecode(aws_iam_role_policy.inbox_data.policy).Statement : s.Action if s.Sid == "UseTable"
+    ]))) == "dynamodb:ConditionCheckItem,dynamodb:DeleteItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
+    error_message = "The inbox data role must hold exactly the previous table actions."
+  }
+
+  assert {
+    condition = flatten([
+      for s in jsondecode(aws_iam_role_policy.inbox_data.policy).Statement : s.Resource if s.Sid == "UseTable"
+    ]) == [var.table_arn, "${var.table_arn}/index/GSI1"]
+    error_message = "The inbox data role covers the table and GSI1 only, as before."
+  }
+
+  assert {
+    condition = join(",", sort(flatten([
+      for s in jsondecode(aws_iam_role_policy.inbox_data.policy).Statement : s.Action if s.Sid == "UseDataKey"
+    ]))) == "kms:Decrypt,kms:GenerateDataKey"
+    error_message = "The inbox data role keeps Decrypt and GenerateDataKey on the table key."
+  }
+}
+
+run "inbox_function_gets_the_data_role_and_table_arn" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_lambda_function.inbox.environment[0].variables["DATA_ROLE_ARN"] == aws_iam_role.inbox_data.arn
+      && aws_lambda_function.inbox.environment[0].variables["TABLE_ARN"] == var.table_arn
+      && aws_lambda_function.inbox.environment[0].variables["TABLE_NAME"] == var.table_name
+    )
+    error_message = "The inbox needs DATA_ROLE_ARN, TABLE_ARN and TABLE_NAME."
+  }
+}
