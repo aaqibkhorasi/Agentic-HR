@@ -86,3 +86,20 @@ def test_context_headers_as_json_string() -> None:
 def test_missing_or_bad_context_headers_fail(context: LambdaContext) -> None:
     with pytest.raises(InvalidIdentityError):
         identity_from_context(context)
+
+
+def test_session_id_from_context_validates_the_shape() -> None:
+    from tests.unit.tool_helpers import SOFIA_HEADERS, tool_context
+    from tools.shared.identity import session_id_from_context
+
+    assert (
+        session_id_from_context(tool_context({**SOFIA_HEADERS, "X-Session-Id": "s-1:a.b"}))
+        == "s-1:a.b"
+    )
+    assert session_id_from_context(tool_context({**SOFIA_HEADERS, "x-session-id": "a b"})) is None
+    assert (
+        session_id_from_context(tool_context({**SOFIA_HEADERS, "x-session-id": "x" * 129})) is None
+    )
+    assert session_id_from_context(tool_context(SOFIA_HEADERS)) is None
+    assert session_id_from_context(tool_context(None)) is None
+    assert session_id_from_context(object()) is None

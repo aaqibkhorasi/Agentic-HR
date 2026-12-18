@@ -29,7 +29,7 @@ from botocore.exceptions import ClientError
 from auth.pre_token import Identity
 from tools.shared.audit import audit_item
 from tools.shared.hours import hours
-from tools.shared.identity import identity_from_context
+from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
 from tools.shared.requests import (
     APPROVED,
@@ -70,27 +70,47 @@ def _invalid(message: str) -> dict[str, Any]:
 
 
 def decide(
-    identity: Identity, args: Mapping[str, Any], table: Any, now: datetime
+    identity: Identity,
+    args: Mapping[str, Any],
+    table: Any,
+    now: datetime,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
     if identity.role not in APPROVER_ROLES:
         refusal = not_allowed()
-        _refuse(table, identity, {}, refusal, now)
+        _refuse(table, identity, {}, refusal, now, session_id)
         return refusal
     request_id = args.get("request_id")
     if not isinstance(request_id, str) or not _REQUEST_ID.fullmatch(request_id):
-        return _invalid("request_id must look like r_0123456789ab")
+        return _refuse(
+            table,
+            identity,
+            {},
+            _invalid("request_id must look like r_0123456789ab"),
+            now,
+            session_id,
+        )
     decision = args.get("decision")
     if isinstance(decision, str):
         decision = decision.strip().upper()
     if not isinstance(decision, str) or decision not in _OUTCOMES:
-        return _invalid("decision must be APPROVE or REJECT")
+        return _refuse(
+            table, identity, {}, _invalid("decision must be APPROVE or REJECT"), now, session_id
+        )
     reason = args.get("reason")
     if reason is None:
         reason = ""
     if not isinstance(reason, str):
-        return _invalid("reason must be text")
+        return _refuse(table, identity, {}, _invalid("reason must be text"), now, session_id)
     if len(reason) > MAX_REASON:
-        return _invalid(f"reason must be at most {MAX_REASON} characters")
+        return _refuse(
+            table,
+            identity,
+            {},
+            _invalid(f"reason must be at most {MAX_REASON} characters"),
+            now,
+            session_id,
+        )
     outcome = _OUTCOMES[decision]
 
     key = decide_key(identity, request_id)
@@ -103,21 +123,21 @@ def decide(
         (i for i in pending_for_approver(table, identity) if i["request_id"] == request_id), None
     )
     if queued is None:
-        return _refuse(table, identity, inputs, _not_found(), now)
+        return _refuse(table, identity, inputs, _not_found(), now, session_id)
     item = table.get_item(Key={"PK": queued["PK"], "SK": queued["SK"]}, ConsistentRead=True).get(
         "Item"
     )
     if item is None or item.get("approver_id") != identity.employee_id:
-        return _refuse(table, identity, inputs, _not_found(), now)
+        return _refuse(table, identity, inputs, _not_found(), now, session_id)
     employee_id = str(item["PK"]).rsplit("#EMP#", 1)[1]
     if employee_id == identity.employee_id:
         refused = {
             "status": "NOT_ALLOWED",
             "message": "You cannot decide your own request. It needs another approver.",
         }
-        return _refuse(table, identity, inputs, refused, now)
+        return _refuse(table, identity, inputs, refused, now, session_id)
     if item["status"] != PENDING:
-        return _refuse(table, identity, inputs, _not_pending(str(item["status"])), now)
+        return _refuse(table, identity, inputs, _not_pending(str(item["status"])), now, session_id)
 
     held = int(item["hours"])
     name = _employee_name(table, identity, employee_id)
@@ -192,7 +212,7 @@ def decide(
                 {
                     "Put": {
                         "TableName": table_name,
-                        "Item": _audit_item(identity, inputs, result, now),
+                        "Item": _audit_item(identity, inputs, result, now, session_id),
                     }
                 },
             ]
@@ -205,7 +225,7 @@ def decide(
             # Cancelled or decided after we read it.
             current = table.get_item(Key={"PK": item["PK"], "SK": item["SK"]}, ConsistentRead=True)
             status = str(current.get("Item", item)["status"])
-            return _refuse(table, identity, inputs, _not_pending(status), now)
+            return _refuse(table, identity, inputs, _not_pending(status), now, session_id)
         raise
     resume_workflow(table, item, {"outcome": outcome}, TOOL, _sfn_client)
     return result
@@ -239,23 +259,28 @@ def _refuse(
     inputs: Mapping[str, Any],
     result: dict[str, Any],
     now: datetime,
+    session_id: str | None,
 ) -> dict[str, Any]:
-    table.put_item(Item=_audit_item(identity, inputs, result, now))
+    table.put_item(Item=_audit_item(identity, inputs, result, now, session_id))
     return result
 
 
 def _audit_item(
-    identity: Identity, inputs: Mapping[str, Any], result: Mapping[str, Any], now: datetime
+    identity: Identity,
+    inputs: Mapping[str, Any],
+    result: Mapping[str, Any],
+    now: datetime,
+    session_id: str | None,
 ) -> dict[str, Any]:
     summary = {k: v for k, v in result.items() if k in ("status", "request_id")}
-    return audit_item(identity, TOOL, inputs, summary, now, new_event_id())
+    return audit_item(identity, TOOL, inputs, summary, now, new_event_id(), session_id)
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     identity = identity_from_context(context)
     table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
-    result = decide(identity, event, table, utc_now())
+    result = decide(identity, event, table, utc_now(), session_id_from_context(context))
     log_event(
         "tool_call",
         tool=tool_name(context) or TOOL,

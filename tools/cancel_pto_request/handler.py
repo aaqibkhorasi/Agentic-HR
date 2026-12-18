@@ -25,7 +25,7 @@ from botocore.exceptions import ClientError
 from auth.pre_token import Identity
 from tools.shared.audit import audit_item
 from tools.shared.hours import hours
-from tools.shared.identity import identity_from_context
+from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
 from tools.shared.requests import (
     CANCELLED,
@@ -50,11 +50,17 @@ def utc_now() -> datetime:
 
 
 def cancel(
-    identity: Identity, args: Mapping[str, Any], table: Any, now: datetime
+    identity: Identity,
+    args: Mapping[str, Any],
+    table: Any,
+    now: datetime,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
     request_id = args.get("request_id")
     if not isinstance(request_id, str) or not _REQUEST_ID.fullmatch(request_id):
-        return {"status": "INVALID_INPUT", "message": "request_id must look like r_0123456789ab"}
+        invalid = {"status": "INVALID_INPUT", "message": "request_id must look like r_0123456789ab"}
+        _audit(table, identity, {}, invalid, now, session_id)
+        return invalid
 
     key = cancel_key(identity, request_id)
     previous = stored_result(table, identity, key)
@@ -65,11 +71,11 @@ def cancel(
     item = next((i for i in own_requests(table, identity) if i["request_id"] == request_id), None)
     if item is None:
         result = {"status": "NOT_FOUND", "message": "You have no request with that id."}
-        _audit(table, identity, inputs, result, now)
+        _audit(table, identity, inputs, result, now, session_id)
         return result
     if item["status"] != PENDING:
         result = _not_pending(str(item["status"]))
-        _audit(table, identity, inputs, result, now)
+        _audit(table, identity, inputs, result, now, session_id)
         return result
 
     held = int(item["hours"])
@@ -121,7 +127,12 @@ def cancel(
                         "ConditionExpression": "attribute_not_exists(PK)",
                     }
                 },
-                {"Put": {"TableName": name, "Item": _audit_item(identity, inputs, result, now)}},
+                {
+                    "Put": {
+                        "TableName": name,
+                        "Item": _audit_item(identity, inputs, result, now, session_id),
+                    }
+                },
             ]
         )
     except ClientError as exc:
@@ -134,7 +145,7 @@ def cancel(
                 (i for i in own_requests(table, identity) if i["request_id"] == request_id), item
             )
             refused = _not_pending(str(current["status"]))
-            _audit(table, identity, inputs, refused, now)
+            _audit(table, identity, inputs, refused, now, session_id)
             return refused
         raise
     resume_workflow(table, item, {"outcome": CANCELLED}, TOOL, _sfn_client)
@@ -155,10 +166,14 @@ def _not_pending(status: str) -> dict[str, Any]:
 
 
 def _audit_item(
-    identity: Identity, inputs: Mapping[str, Any], result: Mapping[str, Any], now: datetime
+    identity: Identity,
+    inputs: Mapping[str, Any],
+    result: Mapping[str, Any],
+    now: datetime,
+    session_id: str | None,
 ) -> dict[str, Any]:
     summary = {k: v for k, v in result.items() if k in ("status", "request_id", "hours_returned")}
-    return audit_item(identity, TOOL, inputs, summary, now, new_event_id())
+    return audit_item(identity, TOOL, inputs, summary, now, new_event_id(), session_id)
 
 
 def _audit(
@@ -167,15 +182,16 @@ def _audit(
     inputs: Mapping[str, Any],
     result: Mapping[str, Any],
     now: datetime,
+    session_id: str | None,
 ) -> None:
-    table.put_item(Item=_audit_item(identity, inputs, result, now))
+    table.put_item(Item=_audit_item(identity, inputs, result, now, session_id))
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     identity = identity_from_context(context)
     table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
-    result = cancel(identity, event, table, utc_now())
+    result = cancel(identity, event, table, utc_now(), session_id_from_context(context))
     log_event(
         "tool_call",
         tool=tool_name(context) or TOOL,

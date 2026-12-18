@@ -18,9 +18,10 @@ TOKEN = bearer(SOFIA_CLAIMS)
 
 
 class FakeMCP:
-    def __init__(self, authorization: str, role: str) -> None:
+    def __init__(self, authorization: str, role: str, session_id: str | None) -> None:
         self.authorization = authorization
         self.role = role
+        self.session_id = session_id
         self.open = False
 
     def __enter__(self) -> FakeMCP:
@@ -60,8 +61,8 @@ class Recorder:
     mcps: list[FakeMCP] = field(default_factory=list)
     agents: list[FakeAgent] = field(default_factory=list)
 
-    def mcp(self, authorization: str, role: str) -> FakeMCP:
-        self.mcps.append(FakeMCP(authorization, role))
+    def mcp(self, authorization: str, role: str, session_id: str | None = None) -> FakeMCP:
+        self.mcps.append(FakeMCP(authorization, role, session_id))
         return self.mcps[-1]
 
     def agent(self, tools: list[Any], messages: list[dict[str, Any]]) -> FakeAgent:
@@ -91,6 +92,16 @@ def test_token_goes_to_the_transport_and_the_prompt_is_untouched() -> None:
         assert text not in rec.agents[0].prompts[0]
     for text in ("acme", "e004", TOKEN):
         assert text not in SYSTEM_PROMPT
+
+
+def test_the_runtime_session_id_goes_to_the_transport() -> None:
+    rec = Recorder()
+
+    ask(rec, "hello", session="sess-" + "a" * 35)
+    ask(rec, "hello", session="")
+
+    assert rec.mcps[0].session_id == "sess-" + "a" * 35
+    assert rec.mcps[1].session_id is None
 
 
 def test_system_prompt_given_to_the_agent_does_not_depend_on_the_caller(
@@ -236,6 +247,9 @@ def test_make_mcp_sends_the_token_and_filters_by_role(monkeypatch: pytest.Monkey
     assert module.make_mcp(TOKEN, "employee") == "client"
     assert seen["url"] == "https://gw.example/mcp"
     assert seen["headers"] == {"Authorization": TOKEN}
+
+    module.make_mcp(TOKEN, "employee", "sess-123")
+    assert seen["headers"] == {"Authorization": TOKEN, "x-session-id": "sess-123"}
 
     @dataclass
     class Tool:

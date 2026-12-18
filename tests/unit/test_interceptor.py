@@ -115,3 +115,36 @@ def test_missing_client_id_setting_fails_closed(monkeypatch: pytest.MonkeyPatch)
 
     with pytest.raises(KeyError):
         handler(event({"Authorization": bearer(SOFIA_CLAIMS)}), None)
+
+
+@pytest.mark.parametrize("name", ["x-session-id", "X-Session-Id"])
+def test_keeps_a_valid_session_id(name: str) -> None:
+    request = passed(
+        handler(event({"Authorization": bearer(SOFIA_CLAIMS), name: "sess-0123456789:a.b_c"}), None)
+    )
+
+    assert request["headers"] == {**SOFIA_HEADERS, "x-session-id": "sess-0123456789:a.b_c"}
+
+
+@pytest.mark.parametrize(
+    "value", ["", "has space", "semi;colon", "eé", "x" * 129, "a/b", "line\nbreak", 7, None]
+)
+def test_drops_an_invalid_session_id(value: Any) -> None:
+    request = passed(
+        handler(event({"Authorization": bearer(SOFIA_CLAIMS), "x-session-id": value}), None)
+    )
+
+    assert request["headers"] == SOFIA_HEADERS
+
+
+def test_a_session_id_never_changes_identity() -> None:
+    request = passed(
+        handler(event({"Authorization": bearer(SOFIA_CLAIMS), "x-session-id": "e005"}), None)
+    )
+
+    assert request["headers"]["x-employee-id"] == "e004"
+    assert request["headers"]["x-role"] == "manager"
+
+
+def test_a_session_id_does_not_rescue_a_bad_token() -> None:
+    denied(handler(event({"Authorization": "Basic abc", "x-session-id": "sess-1"}), None))

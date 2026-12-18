@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import os
 import time
+from datetime import UTC, datetime
 from typing import Any, Final
 
 import boto3
 
 from auth.pre_token import Identity
+from tools.shared.audit import put_audit
 from tools.shared.hours import hours
-from tools.shared.identity import identity_from_context
+from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
 from tools.shared.requests import pending_for_approver, tenant_pk
 from tools.shared.roles import APPROVER_ROLES, not_allowed
@@ -71,6 +73,20 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     identity = identity_from_context(context)
     table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
     result = list_pending(identity, table)
+    queued = result.get("requests", [])
+    put_audit(
+        table,
+        identity,
+        TOOL,
+        {},
+        {
+            "status": result.get("status", "OK"),
+            "count": len(queued),
+            "request_ids": [r["request_id"] for r in queued],
+        },
+        datetime.now(UTC),
+        session_id_from_context(context),
+    )
     log_event(
         "tool_call",
         tool=tool_name(context) or TOOL,

@@ -7,7 +7,9 @@ id) before calling this Lambda. Here we:
 2. always set x-tenant-id, x-employee-id and x-role from those claims. The
    gateway gives headers from this function precedence over headers the
    caller sent, so forged identity headers never reach a tool,
-3. pass the MCP body through unchanged.
+3. keep the x-session-id header only if it has the expected shape (a
+   correlation id for audit records, never identity),
+4. pass the MCP body through unchanged.
 
 Anything wrong with the identity is denied with 403 before any tool runs.
 The CLIENT_ID setting is required: without it the function raises and the
@@ -21,7 +23,14 @@ import time
 from typing import Any, Final
 
 from auth.pre_token import InvalidIdentityError
-from tools.shared.identity import bearer_claims, header, identity_from_claims, identity_headers
+from tools.shared.identity import (
+    SESSION_HEADER,
+    bearer_claims,
+    header,
+    identity_from_claims,
+    identity_headers,
+    valid_session_id,
+)
 from tools.shared.logs import elapsed_ms, log_event
 
 _VERSION: Final = "1.0"
@@ -54,9 +63,13 @@ def handler(event: dict[str, Any], context: object) -> dict[str, Any]:
         method=method,
         latency_ms=elapsed_ms(started),
     )
+    headers = identity_headers(identity)
+    session_id = valid_session_id(header(request.get("headers") or {}, SESSION_HEADER))
+    if session_id:
+        headers[SESSION_HEADER] = session_id
     return {
         "interceptorOutputVersion": _VERSION,
-        "mcp": {"transformedGatewayRequest": {"headers": identity_headers(identity), "body": body}},
+        "mcp": {"transformedGatewayRequest": {"headers": headers, "body": body}},
     }
 
 

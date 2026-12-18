@@ -1,4 +1,4 @@
-"""Audit records: one per write tool call, written once and never updated.
+"""Audit records: one per tool call, written once and never updated.
 
 Inputs are recorded without free text: a note can hold personal details, so
 only its length is kept.
@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any
 
 from auth.pre_token import Identity
+from tools.shared.requests import new_event_id
 
 
 def audit_item(
@@ -36,3 +37,16 @@ def audit_item(
     if session_id:
         item["session_id"] = session_id
     return item
+
+
+def put_audit(
+    table: Any,
+    identity: Identity,
+    tool: str,
+    inputs: Mapping[str, Any],
+    result: Mapping[str, Any],
+    now: datetime,
+    session_id: str | None = None,
+) -> None:
+    """Write one audit record. A failure raises, so an unaudited call fails."""
+    table.put_item(Item=audit_item(identity, tool, inputs, result, now, new_event_id(), session_id))

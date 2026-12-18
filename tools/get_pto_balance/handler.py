@@ -10,15 +10,19 @@ from __future__ import annotations
 
 import os
 import time
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, Final
 
 import boto3
 from boto3.dynamodb.conditions import Key
 
 from auth.pre_token import Identity
+from tools.shared.audit import put_audit
 from tools.shared.hours import hours
-from tools.shared.identity import identity_from_context
+from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
+
+TOOL: Final = "get_pto_balance"
 
 __all__ = ["balances", "handler", "hours"]
 
@@ -49,9 +53,21 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     identity = identity_from_context(context)
     table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
     result = balances(identity, table)
+    put_audit(
+        table,
+        identity,
+        TOOL,
+        {},
+        {
+            "status": "OK" if result["balances"] else "NOT_FOUND",
+            "leave_types": [b["leave_type"] for b in result["balances"]],
+        },
+        datetime.now(UTC),
+        session_id_from_context(context),
+    )
     log_event(
         "tool_call",
-        tool=tool_name(context) or "get_pto_balance",
+        tool=tool_name(context) or TOOL,
         tenant_id=identity.tenant_id,
         found=len(result["balances"]),
         latency_ms=elapsed_ms(started),

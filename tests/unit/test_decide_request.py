@@ -241,7 +241,9 @@ def test_cancelled_between_the_get_and_the_write_is_not_pending(
 )
 def test_bad_input(table: Any, bad: dict[str, Any]) -> None:
     assert decide(SOFIA, bad, table, NOW)["status"] == "INVALID_INPUT"
-    assert [a for a in audit_items(table) if a["tool"] == "decide_request"] == []
+    [audit] = [a for a in audit_items(table) if a["tool"] == "decide_request"]
+    assert audit["result"] == {"status": "INVALID_INPUT"}
+    assert audit["inputs"] == {}
 
 
 def test_approve_resumes_the_workflow(table: Any, monkeypatch: pytest.MonkeyPatch) -> None:

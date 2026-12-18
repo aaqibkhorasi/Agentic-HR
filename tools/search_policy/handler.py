@@ -10,18 +10,21 @@ from __future__ import annotations
 
 import os
 import time
+from datetime import UTC, datetime
 from typing import Any, Final
 
 import boto3
 
 from auth.pre_token import Identity
 from ingest.embed import Embedder, TitanEmbedder
-from tools.shared.identity import identity_from_context
+from tools.shared.audit import put_audit
+from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
 
 TOP_K: Final = 5
 MAX_DISTANCE: Final = 0.8  # cosine distance; weaker matches are not policy evidence
 MAX_QUERY_CHARS: Final = 500
+TOOL: Final = "search_policy"
 
 
 def policy_filter(identity: Identity) -> dict[str, str]:
@@ -67,6 +70,7 @@ def make_clients() -> tuple[Embedder, Any]:
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     identity = identity_from_context(context)
+    table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
     embedder, vectors = make_clients()
     result = search(
         identity,
@@ -76,9 +80,24 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         bucket=os.environ["VECTOR_BUCKET"],
         index=os.environ["POLICY_INDEX"],
     )
+    query = event.get("query")
+    if "error" in result:
+        status, sections = "INVALID_INPUT", []
+    else:
+        sections = [r["section"] for r in result["results"]]
+        status = "OK" if sections else "NO_RESULTS"
+    put_audit(
+        table,
+        identity,
+        TOOL,
+        {"query_chars": len(query) if isinstance(query, str) else 0},
+        {"status": status, "sections": sections},
+        datetime.now(UTC),
+        session_id_from_context(context),
+    )
     log_event(
         "tool_call",
-        tool=tool_name(context) or "search_policy",
+        tool=tool_name(context) or TOOL,
         tenant_id=identity.tenant_id,
         results=len(result.get("results", [])),
         latency_ms=elapsed_ms(started),

@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from auth.pre_token import Identity, InvalidIdentityError
+from tests.unit.request_helpers import audit_items, table
 from tests.unit.tool_helpers import SOFIA_HEADERS, tool_context
 from tools.search_policy import handler as module
 from tools.search_policy.handler import policy_filter, search
@@ -118,7 +119,12 @@ def test_rejects_bad_queries_without_searching(query: Any) -> None:
     assert vectors.requests == []
 
 
-def test_handler_uses_header_identity_not_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
+__all__ = ["table"]
+
+
+def test_handler_uses_header_identity_not_arguments(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     vectors = FakeVectors()
     monkeypatch.setenv("VECTOR_BUCKET", "b")
     monkeypatch.setenv("POLICY_INDEX", "i")
@@ -129,8 +135,59 @@ def test_handler_uses_header_identity_not_arguments(monkeypatch: pytest.MonkeyPa
     assert vectors.requests[0]["filter"] == {"tenant_id": "acme"}
 
 
-def test_handler_refuses_without_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_handler_refuses_without_identity(table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(module, "make_clients", lambda: (FakeEmbedder(), FakeVectors()))
 
     with pytest.raises(InvalidIdentityError):
         module.handler({"query": "x"}, tool_context(None))
+
+
+SESSION = "sess-0123456789"
+HEADERS = {**SOFIA_HEADERS, "x-session-id": SESSION}
+
+
+def call(table: Any, monkeypatch: pytest.MonkeyPatch, query: Any, hits: Any = None) -> Any:
+    monkeypatch.setenv("VECTOR_BUCKET", "b")
+    monkeypatch.setenv("POLICY_INDEX", "i")
+    vectors = FakeVectors(hits)
+    monkeypatch.setattr(module, "make_clients", lambda: (FakeEmbedder(), vectors))
+    return module.handler({"query": query}, tool_context(HEADERS))
+
+
+def test_every_call_writes_one_audit_record_with_the_session_id(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = call(table, monkeypatch, "how does carryover work?")
+
+    [record] = audit_items(table)
+    assert record["tool"] == "search_policy"
+    assert record["actor_id"] == "e004"
+    assert record["session_id"] == SESSION
+    assert record["inputs"] == {"query_chars": 24}
+    assert record["result"] == {"status": "OK", "sections": ["2.3", "2.1"]}
+    text = str(record)
+    assert "how does carryover" not in text
+    assert result["results"][0]["text"] not in text
+
+
+def test_no_match_and_bad_queries_are_audited_too(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call(table, monkeypatch, "anything", hits=[])
+    call(table, monkeypatch, "   ")
+    call(table, monkeypatch, 42)
+
+    records = sorted(audit_items(table), key=lambda r: str(r["result"]["status"]))
+    assert [r["result"] for r in records] == [
+        {"status": "INVALID_INPUT", "sections": []},
+        {"status": "INVALID_INPUT", "sections": []},
+        {"status": "NO_RESULTS", "sections": []},
+    ]
+    assert sorted(r["inputs"]["query_chars"] for r in records) == [0, 3, 8]
+
+
+def test_a_failed_audit_write_fails_the_call(table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TABLE_NAME", "missing-table")
+
+    with pytest.raises(Exception, match="ResourceNotFound"):
+        call(table, monkeypatch, "carryover")

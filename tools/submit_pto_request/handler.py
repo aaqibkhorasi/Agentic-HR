@@ -29,7 +29,7 @@ from rules.engine import Decision, LeaveRequest, Requester, Violation, check_req
 from rules.policy import LEAVE_TYPES, policy_from_dict
 from tools.shared.audit import audit_item
 from tools.shared.hours import hours
-from tools.shared.identity import identity_from_context
+from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
 from tools.shared.requests import (
     PENDING,
@@ -59,12 +59,18 @@ def utc_now() -> datetime:
 
 
 def submit(
-    identity: Identity, args: Mapping[str, Any], table: Any, now: datetime
+    identity: Identity,
+    args: Mapping[str, Any],
+    table: Any,
+    now: datetime,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
     try:
         start, end, leave_type, note = _parse(args)
     except InvalidInput as exc:
-        return {"status": "INVALID_INPUT", "message": str(exc)}
+        invalid = {"status": "INVALID_INPUT", "message": str(exc)}
+        _audit(table, identity, {}, invalid, now, session_id)
+        return invalid
 
     key = submit_key(identity, leave_type, start, end)
     previous = stored_result(table, identity, key)
@@ -82,13 +88,13 @@ def submit(
     bal = _get(table, employee_pk(identity), f"BAL#{leave_type}")
     if meta is None or employee is None or bal is None:
         result = {"status": "NOT_FOUND", "message": "Your HR record was not found. Contact HR."}
-        _audit(table, identity, inputs, result, now)
+        _audit(table, identity, inputs, result, now, session_id)
         return result
 
     approver = employee.get("manager_id") or meta["top_approver_id"]
     if approver == identity.employee_id:
         result = {"status": "NOT_FOUND", "message": "No approver is set up for you. Contact HR."}
-        _audit(table, identity, inputs, result, now)
+        _audit(table, identity, inputs, result, now, session_id)
         return result
 
     decision = check_request(
@@ -101,7 +107,7 @@ def submit(
     )
     if not decision.allowed:
         result = _refused(decision)
-        _audit(table, identity, inputs, result, now)
+        _audit(table, identity, inputs, result, now, session_id)
         return result
 
     request_id = new_request_id()
@@ -159,7 +165,12 @@ def submit(
                         "ConditionExpression": "attribute_not_exists(PK)",
                     }
                 },
-                {"Put": {"TableName": name, "Item": _audit_item(identity, inputs, result, now)}},
+                {
+                    "Put": {
+                        "TableName": name,
+                        "Item": _audit_item(identity, inputs, result, now, session_id),
+                    }
+                },
             ]
         )
     except ClientError as exc:
@@ -179,7 +190,7 @@ def submit(
                     ),
                 )
             )
-            _audit(table, identity, inputs, refused, now)
+            _audit(table, identity, inputs, refused, now, session_id)
             return refused
         raise
     return result
@@ -223,12 +234,16 @@ def _refused(decision: Decision) -> dict[str, Any]:
 
 
 def _audit_item(
-    identity: Identity, inputs: Mapping[str, Any], result: Mapping[str, Any], now: datetime
+    identity: Identity,
+    inputs: Mapping[str, Any],
+    result: Mapping[str, Any],
+    now: datetime,
+    session_id: str | None,
 ) -> dict[str, Any]:
     summary = {k: v for k, v in result.items() if k in ("status", "request_id", "hours")}
     if "violations" in result:
         summary["codes"] = [v["code"] for v in result["violations"]]
-    return audit_item(identity, TOOL, inputs, summary, now, new_event_id())
+    return audit_item(identity, TOOL, inputs, summary, now, new_event_id(), session_id)
 
 
 def _audit(
@@ -237,15 +252,16 @@ def _audit(
     inputs: Mapping[str, Any],
     result: Mapping[str, Any],
     now: datetime,
+    session_id: str | None,
 ) -> None:
-    table.put_item(Item=_audit_item(identity, inputs, result, now))
+    table.put_item(Item=_audit_item(identity, inputs, result, now, session_id))
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     identity = identity_from_context(context)
     table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
-    result = submit(identity, event, table, utc_now())
+    result = submit(identity, event, table, utc_now(), session_id_from_context(context))
     log_event(
         "tool_call",
         tool=tool_name(context) or TOOL,

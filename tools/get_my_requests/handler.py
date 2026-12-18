@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import os
 import time
+from datetime import UTC, datetime
 from typing import Any, Final
 
 import boto3
 
 from auth.pre_token import Identity
-from tools.shared.identity import identity_from_context
+from tools.shared.audit import put_audit
+from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
 from tools.shared.requests import own_requests, request_view
 
@@ -37,6 +39,15 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     identity = identity_from_context(context)
     table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
     result = my_requests(identity, table)
+    put_audit(
+        table,
+        identity,
+        TOOL,
+        {},
+        {"status": "OK", "count": len(result["requests"])},
+        datetime.now(UTC),
+        session_id_from_context(context),
+    )
     log_event(
         "tool_call",
         tool=tool_name(context) or TOOL,

@@ -33,7 +33,7 @@ from strands.types.content import Messages
 from agent.prompt import system_prompt
 from agent.tools_by_role import is_allowed
 from auth.pre_token import InvalidIdentityError
-from tools.shared.identity import bearer_claims, header, identity_from_claims
+from tools.shared.identity import SESSION_HEADER, bearer_claims, header, identity_from_claims
 from tools.shared.logs import elapsed_ms, log_event
 
 MAX_PROMPT_CHARS: Final = 4000
@@ -44,14 +44,17 @@ app = BedrockAgentCoreApp()
 history: dict[str, Messages] = {}
 
 
-def make_mcp(authorization: str, role: str) -> Any:
+def make_mcp(authorization: str, role: str, session_id: str | None = None) -> Any:
     def allow(tool: Any, **_: Any) -> bool:
         return is_allowed(tool.mcp_tool.name, role)
 
     filters: ToolFilters = {"allowed": [allow]}
+    headers = {"Authorization": authorization}
+    if session_id:
+        headers[SESSION_HEADER] = session_id  # correlation only; the gateway checks its shape
     return MCPClient(
         url=os.environ["GATEWAY_URL"],
-        headers={"Authorization": authorization},
+        headers=headers,
         tool_filters=filters,
     )
 
@@ -82,7 +85,7 @@ def answer(
     authorization: str | None,
     session_id: str,
     *,
-    mcp_factory: Callable[[str, str], Any] | None = None,
+    mcp_factory: Callable[[str, str, str | None], Any] | None = None,
     agent_factory: Callable[[list[Any], Messages], Any] | None = None,
 ) -> dict[str, str]:
     started = time.monotonic()
@@ -92,7 +95,7 @@ def answer(
     assert authorization is not None  # bearer_claims rejects a missing token
     key = f"{identity.tenant_id}:{identity.employee_id}:{session_id}"
 
-    with (mcp_factory or make_mcp)(authorization, identity.role) as mcp:
+    with (mcp_factory or make_mcp)(authorization, identity.role, session_id or None) as mcp:
         tools = mcp.list_tools_sync()
         agent = (agent_factory or make_agent)(tools, list(history.get(key, [])))
         result = agent(prompt)
