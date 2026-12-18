@@ -13,6 +13,7 @@ from botocore.stub import Stubber
 
 from auth.pre_token import Identity, InvalidIdentityError
 from tests.unit.request_helpers import table as table  # noqa: PLC0414
+from tools.shared import tenant_data
 from tools.shared.tenant_data import session_policy, tenant_table
 
 TABLE_ARN = "arn:aws:dynamodb:us-east-1:123456789012:table/hr-agent"
@@ -51,16 +52,28 @@ class Clock:
         return self.now
 
 
-def test_policy_has_exactly_two_leading_keys_and_table_and_index_arns() -> None:
-    policy = session_policy("acme", TABLE_ARN)
-    data, kms = policy["Statement"]
-    assert data["Action"] == "dynamodb:*"
-    assert data["Resource"] == [TABLE_ARN, TABLE_ARN + "/index/*"]
-    keys = data["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]
-    assert keys == ["TENANT#acme", "TENANT#acme#*"]
-    assert kms["Action"] == ["kms:Decrypt", "kms:GenerateDataKey", "kms:DescribeKey"]
-    assert "TENANT#acme*" not in json.dumps(policy)
-    assert "TENANT#*" not in json.dumps(policy)
+def test_session_policy_is_exactly_this() -> None:
+    assert session_policy("acme", TABLE_ARN) == {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Action": "dynamodb:*",
+                "Resource": [TABLE_ARN, TABLE_ARN + "/index/*"],
+                "Condition": {
+                    "Null": {"dynamodb:LeadingKeys": "false"},
+                    "ForAllValues:StringLike": {
+                        "dynamodb:LeadingKeys": ["TENANT#acme", "TENANT#acme#*"]
+                    },
+                },
+            },
+            {
+                "Effect": "Allow",
+                "Action": ["kms:Decrypt", "kms:GenerateDataKey", "kms:DescribeKey"],
+                "Resource": "*",
+            },
+        ],
+    }
 
 
 @pytest.mark.parametrize("tenant", ["", "Acme", "a", "acme#x", "acme*", "*", "1acme", "a" * 40])
@@ -84,7 +97,7 @@ def test_assume_role_gets_the_policy_role_session_name_and_duration() -> None:
     expected = {
         "RoleArn": ROLE_ARN,
         "RoleSessionName": "get_pto_balance-acme",
-        "Policy": json.dumps(session_policy("acme", TABLE_ARN), separators=(",", ":")),
+        "Policy": json.dumps(session_policy("acme", TABLE_ARN), separators=(",", ":")),  # noqa: E501
         "DurationSeconds": 900,
     }
     with Stubber(sts) as stub:
@@ -141,14 +154,26 @@ def test_the_table_uses_the_assumed_credentials() -> None:
     assert creds.access_key == "ASIATESTKEY0000000Q"
 
 
-def test_credentials_are_not_in_the_error_or_log(caplog: pytest.LogCaptureFixture) -> None:
-    class Boom:
-        def assume_role(self, **kwargs: Any) -> dict[str, Any]:
-            raise RuntimeError("denied")
+def test_credentials_are_never_logged_or_returned(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("DEBUG")
+    sts = _sts()
+    with Stubber(sts) as stub:
+        stub.add_response("assume_role", _response(START + timedelta(minutes=15), marker="Z"))
+        scoped = tenant_table(ACME, "hr-agent", sts=sts, clock=Clock())
+    for secret in ("secretZ", "tokenZ"):
+        assert secret not in caplog.text
+        assert secret not in repr(scoped)
+        assert secret not in json.dumps(tenant_data.session_policy("acme", TABLE_ARN))
 
-    with pytest.raises(RuntimeError):
-        tenant_table(ACME, "hr-agent", sts=Boom(), clock=Clock())
-    assert "secret" not in caplog.text
+
+def test_cache_is_keyed_by_table_name_too() -> None:
+    class Fake:
+        def assume_role(self, **kwargs: Any) -> dict[str, Any]:
+            return _response(START + timedelta(minutes=15))
+
+    one = tenant_table(ACME, "hr-agent", sts=Fake(), clock=Clock())
+    two = tenant_table(ACME, "other", sts=Fake(), clock=Clock())
+    assert one is not two and two.name == "other"
 
 
 def test_missing_env_is_a_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -181,23 +206,43 @@ def test_every_handler_gets_its_table_from_tenant_table(module: str) -> None:
     assert 'boto3.resource("dynamodb")' not in text
 
 
+@pytest.mark.parametrize(
+    "module",
+    [
+        "search_policy",
+        "get_pto_balance",
+        "submit_pto_request",
+        "cancel_pto_request",
+        "get_my_requests",
+        "list_pending_approvals",
+        "decide_request",
+        "get_team_calendar",
+    ],
+)
 def test_handler_scopes_the_table_to_the_context_identity(
-    monkeypatch: pytest.MonkeyPatch,
-    table: Any,  # noqa: F811
+    module: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tests.unit.tool_helpers import tool_context
-    from tools.get_my_requests import handler as module
+    import importlib
 
-    seen: list[Identity] = []
+    from tests.unit.tool_helpers import tool_context
+
+    handler_module = importlib.import_module(f"tools.{module}.handler")
+    seen: list[tuple[Identity, str]] = []
+
+    class Stop(Exception):
+        pass
 
     def fake(identity: Identity, name: str, *, tool: str) -> Any:
-        seen.append(identity)
-        return table
+        seen.append((identity, tool))
+        raise Stop
 
-    monkeypatch.setattr(module, "tenant_table", fake)
+    monkeypatch.setenv("TABLE_NAME", "hr-agent")
+    monkeypatch.setattr(handler_module, "tenant_table", fake)
     headers = {"x-tenant-id": "acme", "x-employee-id": "e005", "x-role": "employee"}
-    module.handler({"tenant_id": "globex", "employee_id": "e001"}, tool_context(headers))
-    assert seen == [Identity("acme", "e005", "employee")]
+    forged = {"tenant_id": "globex", "employee_id": "e001", "role": "manager"}
+    with pytest.raises(Stop):
+        handler_module.handler(forged, tool_context(headers))
+    assert seen == [(Identity("acme", "e005", "employee"), module)]
 
 
 def test_handler_with_invalid_identity_never_reaches_tenant_table(

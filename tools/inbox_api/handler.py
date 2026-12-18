@@ -81,6 +81,16 @@ def _route(identity: Identity, event: Mapping[str, Any], table: Any) -> dict[str
     return _response(404, {"status": "NOT_FOUND", "message": "Unknown route."})
 
 
+def _error_code(exc: Exception) -> str:
+    """The AWS error code of a failed call (never its message), else the exception type."""
+    response = getattr(exc, "response", None)
+    if isinstance(response, Mapping):
+        code = (response.get("Error") or {}).get("Code")
+        if isinstance(code, str):
+            return code
+    return type(exc).__name__
+
+
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     try:
@@ -92,14 +102,14 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     except InvalidIdentityError:
         log_event("inbox_call", status=403, reason="identity")
         return _response(403, {"status": "NOT_ALLOWED", "message": "Your sign-in is not valid."})
-    table = tenant_table(identity, os.environ["TABLE_NAME"], tool="inbox_api")
     try:
+        table = tenant_table(identity, os.environ["TABLE_NAME"], tool="inbox_api")
         response = _route(identity, event, table)
     except Exception as exc:
         log_event(
             "inbox_error",
             tenant_id=identity.tenant_id,
-            error=type(exc).__name__,
+            error=_error_code(exc),
             latency_ms=elapsed_ms(started),
         )
         return _response(500, {"status": "ERROR", "message": "Something went wrong."})

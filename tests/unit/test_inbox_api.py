@@ -224,3 +224,23 @@ def test_errors_return_no_details(
 
     assert response["statusCode"] == 500
     assert "secret detail" not in response["body"]
+
+
+def test_sts_failure_is_a_generic_500_logged_by_code(
+    table: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from botocore.exceptions import ClientError
+
+    def denied(*args: Any, **kwargs: Any) -> Any:
+        raise ClientError(
+            {"Error": {"Code": "AccessDenied", "Message": "secret detail"}}, "AssumeRole"
+        )
+
+    caplog.set_level("INFO")
+    monkeypatch.setattr("tools.inbox_api.handler.tenant_table", denied)
+    response = handler(event("GET", "/inbox", SOFIA), None)
+
+    assert response["statusCode"] == 500
+    assert "secret detail" not in response["body"]
+    out = caplog.text
+    assert "AccessDenied" in out and "secret detail" not in out

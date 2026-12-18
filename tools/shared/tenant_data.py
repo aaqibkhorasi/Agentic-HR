@@ -9,6 +9,11 @@ intersection of the session policy and the data role's own policy.
 The two allowed leading keys are exactly TENANT#<id> and TENANT#<id>#*. A bare
 TENANT#<id>* would also match TENANT#<id>-eu, another tenant.
 
+ForAllValues:StringLike alone is also true when a call carries no leading key
+(Scan, DescribeTable, PartiQL without a key condition). The Null condition
+requires the key to be present, so those calls are denied by the session policy
+even if a data role were later granted them.
+
 Credentials are cached per tenant in the Lambda container until 60 seconds
 before they expire. They are never logged or returned.
 """
@@ -30,8 +35,8 @@ _TENANT_ID: Final = re.compile(r"[a-z][a-z0-9-]{1,30}")
 _SESSION_SECONDS: Final = 900
 _REFRESH_MARGIN: Final = timedelta(seconds=60)
 
-# tenant_id -> (credentials expiry, Table built from those credentials)
-_CACHE: dict[str, tuple[datetime, Any]] = {}
+# (tenant_id, table_name) -> (credentials expiry, Table built from those credentials)
+_CACHE: dict[tuple[str, str], tuple[datetime, Any]] = {}
 
 
 def clear_cache() -> None:
@@ -49,9 +54,10 @@ def session_policy(tenant_id: str, table_arn: str) -> dict[str, Any]:
                 "Action": "dynamodb:*",
                 "Resource": [table_arn, f"{table_arn}/index/*"],
                 "Condition": {
+                    "Null": {"dynamodb:LeadingKeys": "false"},
                     "ForAllValues:StringLike": {
                         "dynamodb:LeadingKeys": [f"TENANT#{tenant_id}", f"TENANT#{tenant_id}#*"]
-                    }
+                    },
                 },
             },
             {
@@ -80,7 +86,7 @@ def tenant_table(
         raise InvalidIdentityError("tenant id is not valid")
     tenant = identity.tenant_id
     now = clock()
-    cached = _CACHE.get(tenant)
+    cached = _CACHE.get((tenant, table_name))
     if cached is not None and cached[0] - now >= _REFRESH_MARGIN:
         return cached[1]
 
@@ -99,5 +105,5 @@ def tenant_table(
         aws_session_token=creds["SessionToken"],
     )
     table = session.resource("dynamodb").Table(table_name)
-    _CACHE[tenant] = (creds["Expiration"], table)
+    _CACHE[(tenant, table_name)] = (creds["Expiration"], table)
     return table
