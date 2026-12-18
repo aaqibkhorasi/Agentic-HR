@@ -22,9 +22,9 @@ resource "aws_apigatewayv2_api" "this" {
     for_each = length(var.cors_allow_origins) > 0 ? [1] : []
     content {
       allow_origins = var.cors_allow_origins
-      allow_methods = ["POST"]
+      allow_methods = ["GET", "POST", "OPTIONS"]
       allow_headers = ["authorization", "content-type", "x-amzn-bedrock-agentcore-runtime-session-id"]
-      max_age       = 3600
+      max_age       = 300
     }
   }
 }

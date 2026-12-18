@@ -98,5 +98,26 @@ resource "aws_cognito_user_pool_client" "web" {
   # Identity attributes are left out so users cannot change their own claims.
   write_attributes = ["name"]
 
+  # Hosted sign-in: authorization code flow (with PKCE in the page), no implicit grant.
+  allowed_oauth_flows                  = ["code"]
+  allowed_oauth_flows_user_pool_client = true
+  allowed_oauth_scopes                 = ["openid", "email", "profile"]
+  supported_identity_providers         = ["COGNITO"]
+
   callback_urls = var.callback_urls
+  logout_urls   = var.logout_urls
 }
+
+# Short random suffix keeps the domain prefix unique without an account id in code.
+resource "random_id" "domain" {
+  byte_length = 4
+}
+
+# Classic hosted UI (managed login version 1); no branding resource.
+resource "aws_cognito_user_pool_domain" "this" {
+  domain                = "${var.name_prefix}-${random_id.domain.hex}"
+  user_pool_id          = aws_cognito_user_pool.this.id
+  managed_login_version = 1
+}
+
+data "aws_region" "current" {}

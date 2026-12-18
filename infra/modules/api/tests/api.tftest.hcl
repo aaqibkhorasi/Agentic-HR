@@ -1,8 +1,9 @@
 mock_provider "aws" {
   mock_resource "aws_apigatewayv2_api" {
     defaults = {
-      id           = "abc123"
-      api_endpoint = "https://abc123.execute-api.us-east-1.amazonaws.com"
+      id            = "abc123"
+      api_endpoint  = "https://abc123.execute-api.us-east-1.amazonaws.com"
+      execution_arn = "arn:aws:execute-api:us-east-1:111111111111:abc123"
     }
   }
 
@@ -17,6 +18,17 @@ mock_provider "aws" {
   mock_resource "aws_cloudwatch_log_group" {
     defaults = { arn = "arn:aws:logs:us-east-1:111111111111:log-group:/aws/apigateway/agentic-hr-test-api" }
   }
+
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::111111111111:role/agentic-hr-test-inbox-api" }
+  }
+
+  mock_resource "aws_lambda_function" {
+    defaults = {
+      arn        = "arn:aws:lambda:us-east-1:111111111111:function:agentic-hr-test-inbox-api"
+      invoke_arn = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:111111111111:function:agentic-hr-test-inbox-api/invocations"
+    }
+  }
 }
 
 variables {
@@ -24,6 +36,11 @@ variables {
   issuer_url  = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_TEST"
   client_id   = "client-123"
   runtime_arn = "arn:aws:bedrock-agentcore:us-east-1:111111111111:runtime/agentic_hr_test_agent-abc"
+
+  table_name     = "agentic-hr-test"
+  table_arn      = "arn:aws:dynamodb:us-east-1:111111111111:table/agentic-hr-test"
+  kms_key_arn    = "arn:aws:kms:us-east-1:111111111111:key/test"
+  tools_zip_path = "versions.tf"
 }
 
 run "chat_route_requires_the_jwt_authorizer" {
@@ -134,5 +151,63 @@ run "cors_allows_only_the_given_origins" {
   assert {
     condition     = aws_apigatewayv2_api.this.cors_configuration[0].allow_origins == toset(["https://hr.example.com"])
     error_message = "CORS must allow only the configured origins."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_api.this.cors_configuration[0].allow_methods == toset(["GET", "POST", "OPTIONS"])
+    error_message = "CORS must allow GET, POST and OPTIONS."
+  }
+
+  assert {
+    condition = aws_apigatewayv2_api.this.cors_configuration[0].allow_headers == toset([
+      "authorization", "content-type", "x-amzn-bedrock-agentcore-runtime-session-id",
+    ])
+    error_message = "CORS must allow the authorization, content-type and session id headers."
+  }
+}
+
+run "inbox_routes_use_the_jwt_authorizer" {
+  command = apply
+
+  assert {
+    condition     = aws_apigatewayv2_route.inbox_list.route_key == "GET /inbox"
+    error_message = "The API must expose GET /inbox."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_route.inbox_decide.route_key == "POST /inbox/{request_id}/decision"
+    error_message = "The API must expose POST /inbox/{request_id}/decision."
+  }
+
+  assert {
+    condition = alltrue([
+      for r in [aws_apigatewayv2_route.inbox_list, aws_apigatewayv2_route.inbox_decide] :
+      r.authorization_type == "JWT" && r.authorizer_id == aws_apigatewayv2_authorizer.jwt.id
+    ])
+    error_message = "Both inbox routes must use the Cognito JWT authorizer."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_integration.inbox.integration_type == "AWS_PROXY" && aws_apigatewayv2_integration.inbox.payload_format_version == "2.0"
+    error_message = "The inbox integration must be Lambda proxy with payload format 2.0."
+  }
+}
+
+run "only_this_api_can_invoke_the_inbox_lambda" {
+  command = apply
+
+  assert {
+    condition     = aws_lambda_permission.inbox.principal == "apigateway.amazonaws.com"
+    error_message = "Only API Gateway may invoke the inbox function."
+  }
+
+  assert {
+    condition     = startswith(aws_lambda_permission.inbox.source_arn, "arn:aws:execute-api:us-east-1:111111111111:abc123/")
+    error_message = "The invoke permission must be limited to this API's execution ARN."
+  }
+
+  assert {
+    condition     = aws_lambda_function.inbox.handler == "tools.inbox_api.handler.handler"
+    error_message = "The inbox function must run tools.inbox_api.handler.handler."
   }
 }

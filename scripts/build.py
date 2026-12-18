@@ -69,6 +69,8 @@ TOOLS_SOURCES: Final = (
     "tools/decide_request/handler.py",
     "tools/get_team_calendar/__init__.py",
     "tools/get_team_calendar/handler.py",
+    "tools/inbox_api/__init__.py",
+    "tools/inbox_api/handler.py",
     "tools/shared/audit.py",
     "tools/shared/hours.py",
     "tools/shared/requests.py",

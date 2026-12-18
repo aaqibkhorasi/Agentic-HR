@@ -19,6 +19,10 @@ mock_provider "aws" {
     }
   }
 
+  mock_data "aws_region" {
+    defaults = { region = "us-east-1" }
+  }
+
   mock_resource "aws_cloudwatch_log_group" {
     defaults = {
       arn = "arn:aws:logs:us-east-1:111111111111:log-group:/aws/lambda/agentic-hr-test-pre-token"
@@ -196,5 +200,59 @@ run "outputs_point_at_the_pool" {
   assert {
     condition     = output.client_id != "" && output.user_pool_id != ""
     error_message = "client_id and user_pool_id must be set."
+  }
+}
+
+run "hosted_sign_in_uses_the_code_flow" {
+  variables {
+    callback_urls = ["https://site.example.com/index.html", "http://localhost:8000/index.html"]
+    logout_urls   = ["https://site.example.com/index.html"]
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool_client.web.allowed_oauth_flows == toset(["code"])
+    error_message = "Only the authorization code flow may be enabled."
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool_client.web.allowed_oauth_flows_user_pool_client
+    error_message = "OAuth flows must be enabled on the web client."
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool_client.web.allowed_oauth_scopes == toset(["openid", "email", "profile"])
+    error_message = "Scopes must be openid, email and profile."
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool_client.web.supported_identity_providers == toset(["COGNITO"])
+    error_message = "Only the user pool itself may sign users in."
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool_client.web.callback_urls == toset(var.callback_urls)
+    error_message = "Callback URLs must come from the variable."
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool_client.web.logout_urls == toset(var.logout_urls)
+    error_message = "Logout URLs must come from the variable."
+  }
+}
+
+run "hosted_domain_has_a_random_suffix" {
+  assert {
+    condition     = startswith(aws_cognito_user_pool_domain.this.domain, "agentic-hr-test-")
+    error_message = "The domain prefix must start with the name prefix."
+  }
+
+  assert {
+    condition     = aws_cognito_user_pool_domain.this.managed_login_version == 1
+    error_message = "The classic hosted UI (managed login version 1) is expected."
+  }
+
+  assert {
+    condition     = endswith(output.domain, ".auth.us-east-1.amazoncognito.com")
+    error_message = "The domain output must be the full hosted sign-in host."
   }
 }

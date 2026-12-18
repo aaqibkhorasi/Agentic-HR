@@ -22,3 +22,8 @@ output "jwks_url" {
   description = "JSON Web Key Set URL for verifying tokens."
   value       = "https://${aws_cognito_user_pool.this.endpoint}/.well-known/jwks.json"
 }
+
+output "domain" {
+  description = "Hosted sign-in host, without https://."
+  value       = "${aws_cognito_user_pool_domain.this.domain}.auth.${data.aws_region.current.region}.amazoncognito.com"
+}

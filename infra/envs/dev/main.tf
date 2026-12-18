@@ -4,12 +4,24 @@ locals {
   name_prefix = "${local.project}-${local.environment}"
 }
 
+# The site has no dependency on auth or api (its CSP uses regional wildcards), so
+# auth can take the CloudFront address for its callback and logout URLs.
+module "web" {
+  source = "../../modules/web"
+
+  name_prefix   = local.name_prefix
+  site_dir      = "${path.root}/../../../web"
+  force_destroy = true
+}
+
 module "auth" {
   source = "../../modules/auth"
 
   name_prefix         = local.name_prefix
   deletion_protection = false
   lambda_source_dir   = "${path.root}/../../../auth"
+  callback_urls       = ["${module.web.site_url}/index.html", "http://localhost:8000/index.html"]
+  logout_urls         = ["${module.web.site_url}/index.html", "http://localhost:8000/index.html"]
 }
 
 module "data" {
@@ -65,4 +77,28 @@ module "api" {
   runtime_arn    = module.agent.runtime_arn
   throttle_rate  = 5
   throttle_burst = 10
+
+  cors_allow_origins = [module.web.site_url, "http://localhost:8000"]
+  table_name         = module.data.table_name
+  table_arn          = module.data.table_arn
+  kms_key_arn        = module.data.kms_key_arn
+
+  # Built by make build.
+  tools_zip_path = "${path.root}/../../../dist/tools.zip"
+}
+
+# Settings the web app reads at start-up. Written here, not in the web module,
+# because it needs the outputs of auth and api, and auth needs the site URL.
+resource "aws_s3_object" "config" {
+  bucket        = module.web.bucket_name
+  key           = "config.json"
+  content_type  = "application/json"
+  cache_control = "no-store"
+  content = jsonencode({
+    api_url        = module.api.api_endpoint
+    cognito_domain = module.auth.domain
+    client_id      = module.auth.client_id
+    redirect_uri   = "${module.web.site_url}/index.html"
+    logout_uri     = "${module.web.site_url}/index.html"
+  })
 }

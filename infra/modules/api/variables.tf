@@ -37,7 +37,27 @@ variable "log_retention_days" {
 }
 
 variable "cors_allow_origins" {
-  description = "Browser origins allowed to call the API. Empty means no CORS (no web UI yet)."
+  description = "Browser origins allowed to call the API. Empty means no CORS."
   type        = list(string)
   default     = []
+}
+
+variable "table_name" {
+  description = "Application DynamoDB table the inbox Lambda reads and writes."
+  type        = string
+}
+
+variable "table_arn" {
+  description = "ARN of the application table."
+  type        = string
+}
+
+variable "kms_key_arn" {
+  description = "KMS key that encrypts the table."
+  type        = string
+}
+
+variable "tools_zip_path" {
+  description = "Path to dist/tools.zip (built by make build); the inbox handler is in it."
+  type        = string
 }

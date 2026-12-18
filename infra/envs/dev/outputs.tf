@@ -72,3 +72,13 @@ output "notices_topic_arn" {
   description = "SNS topic for approval notices."
   value       = module.workflows.notices_topic_arn
 }
+
+output "site_url" {
+  description = "Web app address (CloudFront)."
+  value       = module.web.site_url
+}
+
+output "cognito_domain" {
+  description = "Hosted sign-in domain."
+  value       = module.auth.domain
+}

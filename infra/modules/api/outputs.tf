@@ -12,3 +12,8 @@ output "access_log_group" {
   description = "CloudWatch log group with the API access logs."
   value       = aws_cloudwatch_log_group.access.name
 }
+
+output "api_endpoint" {
+  description = "Base URL of the API (no path); the web app adds /chat and /inbox."
+  value       = aws_apigatewayv2_api.this.api_endpoint
+}
