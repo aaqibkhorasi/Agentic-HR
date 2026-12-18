@@ -320,3 +320,36 @@ def test_a_token_stored_after_the_read_is_still_sent(
     ]
     [item] = requests_of(table, LIAM)
     assert "task_token" not in item
+
+
+def test_a_token_removal_on_a_vanished_item_is_logged_and_sends_nothing(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = use_sfn(monkeypatch, FakeSfn())
+    request_id = book(table)
+    hold_token(table)
+    real = module.own_requests
+
+    def read_then_fail_condition(*args: Any) -> Any:
+        items = real(*args)
+        monkeypatch.setattr(
+            table.meta.client,
+            "update_item",
+            lambda **kw: (
+                (_ for _ in ()).throw(
+                    ClientError(
+                        {"Error": {"Code": "ConditionalCheckFailedException", "Message": "x"}},
+                        "UpdateItem",
+                    )
+                )
+                if kw.get("ConditionExpression") == "attribute_exists(PK)"
+                else {}
+            ),
+        )
+        return items
+
+    monkeypatch.setattr(module, "own_requests", read_then_fail_condition)
+    result = cancel(LIAM, {"request_id": request_id}, table, NOW)
+
+    assert result["status"] == "CANCELLED"
+    assert fake.calls == []

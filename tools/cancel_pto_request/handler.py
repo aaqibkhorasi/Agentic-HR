@@ -154,6 +154,7 @@ def _resume_workflow(table: Any, item: Mapping[str, Any]) -> None:
         old = table.update_item(
             Key={"PK": item["PK"], "SK": item["SK"]},
             UpdateExpression="REMOVE task_token",
+            ConditionExpression="attribute_exists(PK)",
             ReturnValues="UPDATED_OLD",
         ).get("Attributes", {})
         token = old.get("task_token")

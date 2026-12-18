@@ -80,6 +80,30 @@ run "retries_only_lambda_service_errors" {
   }
 }
 
+run "first_state_unwraps_the_pipe_array" {
+  assert {
+    condition     = jsondecode(aws_sfn_state_machine.approval.definition).StartAt == "Unwrap"
+    error_message = "The machine must start at Unwrap."
+  }
+
+  assert {
+    condition     = jsondecode(aws_sfn_state_machine.approval.definition).States.Unwrap.InputPath == "$[0]" && jsondecode(aws_sfn_state_machine.approval.definition).States.Unwrap.Next == "WaitForManager"
+    error_message = "Pipes sends a one-element array; Unwrap must take its first item."
+  }
+}
+
+run "notify_decision_retries_task_failures" {
+  assert {
+    condition = (
+      jsondecode(aws_sfn_state_machine.approval.definition).States.NotifyDecision.Retry[0].ErrorEquals == ["States.TaskFailed"] &&
+      jsondecode(aws_sfn_state_machine.approval.definition).States.NotifyDecision.Retry[0].IntervalSeconds == 2 &&
+      jsondecode(aws_sfn_state_machine.approval.definition).States.NotifyDecision.Retry[0].MaxAttempts == 3 &&
+      jsondecode(aws_sfn_state_machine.approval.definition).States.NotifyDecision.Retry[0].BackoffRate == 2
+    )
+    error_message = "The decision notice retries task failures with backoff."
+  }
+}
+
 run "machine_is_standard_logged_and_traced" {
   assert {
     condition     = aws_sfn_state_machine.approval.type == "STANDARD"
@@ -236,7 +260,7 @@ run "machine_and_pipe_roles_are_narrow" {
   assert {
     condition = join(",", sort(flatten([
       for s in jsondecode(aws_iam_role_policy.pipe.policy).Statement : s.Action
-    ]))) == "dynamodb:DescribeStream,dynamodb:GetRecords,dynamodb:GetShardIterator,dynamodb:ListStreams,kms:Decrypt,states:StartExecution"
+    ]))) == "dynamodb:DescribeStream,dynamodb:GetRecords,dynamodb:GetShardIterator,kms:Decrypt,states:StartExecution"
     error_message = "The pipe reads the stream, decrypts and starts executions."
   }
 }

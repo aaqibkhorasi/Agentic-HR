@@ -61,8 +61,16 @@ def pending(table: Any) -> dict[str, Any]:
     return requests_of(table, LIAM)[0]
 
 
-def event(item: dict[str, Any], stage: str = "MANAGER", token: str = "tok-1") -> dict[str, Any]:
-    return {"pk": item["PK"], "sk": item["SK"], "stage": stage, "task_token": token}
+def event(
+    item: dict[str, Any], stage: str = "MANAGER", token: str = "tok-1", eid: str = "exec-1"
+) -> dict[str, Any]:
+    return {
+        "pk": item["PK"],
+        "sk": item["SK"],
+        "stage": stage,
+        "task_token": token,
+        "execution_id": eid,
+    }
 
 
 def stored(table: Any, item: dict[str, Any]) -> dict[str, Any]:
@@ -157,6 +165,7 @@ def test_missing_request_closes_the_task(table: Any, sns_topic: Any) -> None:
         "sk": "REQ#2027-04-05#r_nope",
         "stage": "MANAGER",
         "task_token": "t",
+        "execution_id": "x",
     }
 
     result = hold.hold(table, sns, sfn, ev, NOW)
@@ -207,13 +216,39 @@ def test_other_update_errors_are_raised(table: Any, sns_topic: Any) -> None:
 @pytest.mark.parametrize(
     "bad",
     [
-        {"sk": "REQ#x", "stage": "MANAGER", "task_token": "t"},
-        {"pk": "TENANT#acme#EMP#e005", "stage": "MANAGER", "task_token": "t"},
-        {"pk": "TENANT#acme#EMP#e005", "sk": "REQ#x", "task_token": "t"},
-        {"pk": "TENANT#acme#EMP#e005", "sk": "REQ#x", "stage": "MANAGER"},
-        {"pk": "TENANT#acme#EMP#e005", "sk": "REQ#x", "stage": "LATER", "task_token": "t"},
-        {"pk": "EMP#e005", "sk": "REQ#x", "stage": "MANAGER", "task_token": "t"},
-        {"pk": "TENANT#", "sk": "REQ#x", "stage": "MANAGER", "task_token": "t"},
+        {"sk": "REQ#x", "stage": "MANAGER", "task_token": "t", "execution_id": "x"},
+        {"pk": "TENANT#acme#EMP#e005", "stage": "MANAGER", "task_token": "t", "execution_id": "x"},
+        {"pk": "TENANT#acme#EMP#e005", "sk": "REQ#x", "task_token": "t", "execution_id": "x"},
+        {"pk": "TENANT#acme#EMP#e005", "sk": "REQ#x", "stage": "MANAGER", "execution_id": "x"},
+        {"pk": "TENANT#acme#EMP#e005", "sk": "REQ#x", "stage": "MANAGER", "task_token": "t"},
+        {
+            "pk": "TENANT#acme#EMP#e005",
+            "sk": "REQ#x",
+            "stage": "MANAGER",
+            "task_token": "t",
+            "execution_id": 5,
+        },
+        {
+            "pk": "TENANT#acme#EMP#e005",
+            "sk": "REQ#x",
+            "stage": "LATER",
+            "task_token": "t",
+            "execution_id": "x",
+        },
+        {
+            "pk": "EMP#e005",
+            "sk": "REQ#x",
+            "stage": "MANAGER",
+            "task_token": "t",
+            "execution_id": "x",
+        },
+        {
+            "pk": "TENANT#",
+            "sk": "REQ#x",
+            "stage": "MANAGER",
+            "task_token": "t",
+            "execution_id": "x",
+        },
     ],
 )
 def test_bad_input_raises_value_error(table: Any, sns_topic: Any, bad: dict[str, Any]) -> None:
@@ -229,6 +264,7 @@ def test_another_tenants_pk_is_used_only_as_given(table: Any, sns_topic: Any) ->
         "sk": "REQ#2027-04-05#r_x",
         "stage": "MANAGER",
         "task_token": "t",
+        "execution_id": "x",
     }
 
     result = hold.hold(table, sns, sfn, ev, NOW)
@@ -250,3 +286,85 @@ def test_handler_reads_env_and_uses_utc_now(
     assert handler(event(item, "ESCALATED"), None)["held"] is True
     assert len(messages(sqs, url)) == 1
     assert stored(table, item)["escalated_at"] == NOW.isoformat(timespec="milliseconds")
+
+
+def test_a_second_execution_closes_as_duplicate_and_publishes_nothing(
+    table: Any, sns_topic: Any
+) -> None:
+    sns, sqs, _, url = sns_topic
+    item = pending(table)
+    hold.hold(table, sns, FakeSfn(), event(item), NOW)
+    messages(sqs, url)
+    sfn = FakeSfn()
+
+    result = hold.hold(table, sns, sfn, event(item, token="tok-2", eid="exec-2"), NOW)
+
+    assert result["held"] is False
+    assert sfn.calls == [{"token": "tok-2", "output": {"outcome": "CLOSED", "status": "DUPLICATE"}}]
+    assert messages(sqs, url) == []
+    row = stored(table, item)
+    assert row["task_token"] == "tok-1"
+    assert row["execution_id"] == "exec-1"
+
+
+def test_a_duplicate_that_loses_the_update_race_closes_as_duplicate(
+    table: Any, sns_topic: Any
+) -> None:
+    sns, sqs, _, url = sns_topic
+    item = pending(table)
+    sfn = FakeSfn()
+
+    class Racing:
+        """Another execution takes the request just before this update."""
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(table, name)
+
+        def update_item(self, **kwargs: Any) -> Any:
+            table.update_item(
+                Key={"PK": item["PK"], "SK": item["SK"]},
+                UpdateExpression="SET execution_id = :e",
+                ExpressionAttributeValues={":e": "exec-1"},
+            )
+            return table.update_item(**kwargs)
+
+    result = hold.hold(Racing(), sns, sfn, event(item, eid="exec-2"), NOW)
+
+    assert result["held"] is False
+    assert sfn.calls[0]["output"] == {"outcome": "CLOSED", "status": "DUPLICATE"}
+    assert messages(sqs, url) == []
+
+
+def test_the_same_execution_at_the_escalated_stage_holds_again(table: Any, sns_topic: Any) -> None:
+    sns, sqs, _, url = sns_topic
+    item = pending(table)
+    hold.hold(table, sns, FakeSfn(), event(item), NOW)
+    messages(sqs, url)
+
+    result = hold.hold(table, sns, FakeSfn(), event(item, "ESCALATED", "tok-2"), NOW)
+
+    assert result["held"] is True
+    row = stored(table, item)
+    assert row["task_token"] == "tok-2"
+    assert row["execution_id"] == "exec-1"
+    assert len(messages(sqs, url)) == 1
+
+
+@pytest.mark.parametrize("remove_attribute_only", [True, False])
+def test_escalation_without_a_top_approver_raises_and_writes_no_token(
+    table: Any, sns_topic: Any, remove_attribute_only: bool
+) -> None:
+    sns, sqs, _, url = sns_topic
+    item = pending(table)
+    if remove_attribute_only:
+        table.update_item(
+            Key={"PK": "TENANT#acme", "SK": "META"}, UpdateExpression="REMOVE top_approver_id"
+        )
+    else:
+        table.delete_item(Key={"PK": "TENANT#acme", "SK": "META"})
+
+    with pytest.raises(RuntimeError, match="top_approver_id"):
+        hold.hold(table, sns, FakeSfn(), event(item, "ESCALATED", "tok-2"), NOW)
+
+    assert "task_token" not in stored(table, item)
+    assert messages(sqs, url) == []

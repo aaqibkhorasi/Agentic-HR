@@ -227,7 +227,7 @@ resource "aws_iam_role_policy" "pipe" {
       {
         Sid      = "ReadStream"
         Effect   = "Allow"
-        Action   = ["dynamodb:DescribeStream", "dynamodb:GetRecords", "dynamodb:GetShardIterator", "dynamodb:ListStreams"]
+        Action   = ["dynamodb:DescribeStream", "dynamodb:GetRecords", "dynamodb:GetShardIterator"]
         Resource = var.table_stream_arn
       },
       {

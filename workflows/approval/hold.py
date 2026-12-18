@@ -36,15 +36,26 @@ def utc_now() -> datetime:
 
 
 def hold(table: Any, sns: Any, sfn: Any, event: dict[str, Any], now: datetime) -> dict[str, Any]:
-    pk, sk, stage, token = _parse(event)
+    pk, sk, stage, token, execution_id = _parse(event)
     tenant_id = pk.split("#")[1]
 
     item = table.get_item(Key={"PK": pk, "SK": sk}, ConsistentRead=True).get("Item")
     if item is None or item.get("status") != PENDING:
-        return _close(sfn, token, stage, item)
+        return _close(sfn, token, stage, item, tenant_id)
+    owner = item.get("execution_id")
+    if owner not in (None, execution_id):
+        return _close_duplicate(sfn, token, stage, item, tenant_id)
 
-    names = "SET task_token = :t"
-    values: dict[str, Any] = {":t": token, ":p": PENDING}
+    recipient = item["approver_id"]
+    if stage == ESCALATED:
+        meta = table.get_item(Key={"PK": f"TENANT#{tenant_id}", "SK": "META"}, ConsistentRead=True)
+        top = meta.get("Item", {}).get("top_approver_id")
+        if not isinstance(top, str) or not top:
+            raise RuntimeError(f"tenant {tenant_id} has no top_approver_id for escalation")
+        recipient = top
+
+    names = "SET task_token = :t, execution_id = :eid"
+    values: dict[str, Any] = {":t": token, ":p": PENDING, ":eid": execution_id}
     if stage == ESCALATED:
         names += ", escalated_at = :now"
         values[":now"] = now.isoformat(timespec="milliseconds")
@@ -52,7 +63,9 @@ def hold(table: Any, sns: Any, sfn: Any, event: dict[str, Any], now: datetime) -
         table.update_item(
             Key={"PK": pk, "SK": sk},
             UpdateExpression=names,
-            ConditionExpression="#s = :p",
+            ConditionExpression=(
+                "#s = :p AND (attribute_not_exists(execution_id) OR execution_id = :eid)"
+            ),
             ExpressionAttributeNames={"#s": "status"},
             ExpressionAttributeValues=values,
         )
@@ -60,12 +73,10 @@ def hold(table: Any, sns: Any, sfn: Any, event: dict[str, Any], now: datetime) -
         if exc.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
             raise
         current = table.get_item(Key={"PK": pk, "SK": sk}, ConsistentRead=True).get("Item")
-        return _close(sfn, token, stage, current)
+        if current and current.get("status") == PENDING:
+            return _close_duplicate(sfn, token, stage, current, tenant_id)
+        return _close(sfn, token, stage, current, tenant_id)
 
-    recipient = item["approver_id"]
-    if stage == ESCALATED:
-        meta = table.get_item(Key={"PK": f"TENANT#{tenant_id}", "SK": "META"}, ConsistentRead=True)
-        recipient = meta["Item"]["top_approver_id"]
     employee_id = pk.split("#EMP#", 1)[-1]
     employee = table.get_item(
         Key={"PK": f"TENANT#{tenant_id}", "SK": f"EMP#{employee_id}"}, ConsistentRead=True
@@ -103,28 +114,42 @@ def hold(table: Any, sns: Any, sfn: Any, event: dict[str, Any], now: datetime) -
     return {"held": True, "stage": stage, "request_id": item["request_id"]}
 
 
-def _parse(event: dict[str, Any]) -> tuple[str, str, str, str]:
+def _parse(event: dict[str, Any]) -> tuple[str, str, str, str, str]:
     values = []
-    for key in ("pk", "sk", "stage", "task_token"):
+    for key in ("pk", "sk", "stage", "task_token", "execution_id"):
         value = event.get(key)
         if not isinstance(value, str) or not value:
             raise ValueError(f"{key} is required")
         values.append(value)
-    pk, sk, stage, token = values
+    pk, sk, stage, token, execution_id = values
     if stage not in STAGES:
         raise ValueError("stage must be MANAGER or ESCALATED")
     parts = pk.split("#")
     if len(parts) < 2 or parts[0] != "TENANT" or not parts[1]:
         raise ValueError("pk must start with TENANT#<tenant_id>")
-    return pk, sk, stage, token
+    return pk, sk, stage, token, execution_id
 
 
-def _close(sfn: Any, token: str, stage: str, item: dict[str, Any] | None) -> dict[str, Any]:
-    status = item["status"] if item else "MISSING"
+def _close_duplicate(
+    sfn: Any, token: str, stage: str, item: dict[str, Any], tenant_id: str
+) -> dict[str, Any]:
+    """Another execution already holds this request: close this one, notify nobody."""
+    return _close(sfn, token, stage, item, tenant_id, status="DUPLICATE")
+
+
+def _close(
+    sfn: Any,
+    token: str,
+    stage: str,
+    item: dict[str, Any] | None,
+    tenant_id: str,
+    status: str | None = None,
+) -> dict[str, Any]:
+    status = status or (item["status"] if item else "MISSING")
     sfn.send_task_success(
         taskToken=token, output=json.dumps({"outcome": "CLOSED", "status": status})
     )
-    log_event("approval_hold", stage=stage, held=False, status=status)
+    log_event("approval_hold", tenant_id=tenant_id, stage=stage, held=False, status=status)
     return {"held": False, "stage": stage, "request_id": item["request_id"] if item else None}
 
 

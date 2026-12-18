@@ -1,7 +1,12 @@
 {
   "Comment": "PTO approval: wait for a decision, escalate after a timeout, notify the employee.",
-  "StartAt": "WaitForManager",
+  "StartAt": "Unwrap",
   "States": {
+    "Unwrap": {
+      "Type": "Pass",
+      "InputPath": "$[0]",
+      "Next": "WaitForManager"
+    },
     "WaitForManager": {
       "Type": "Task",
       "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
@@ -11,6 +16,7 @@
           "pk.$": "$.pk",
           "sk.$": "$.sk",
           "stage": "MANAGER",
+          "execution_id.$": "$$.Execution.Id",
           "task_token.$": "$$.Task.Token"
         }
       },
@@ -47,6 +53,7 @@
           "pk.$": "$.pk",
           "sk.$": "$.sk",
           "stage": "ESCALATED",
+          "execution_id.$": "$$.Execution.Id",
           "task_token.$": "$$.Task.Token"
         }
       },
@@ -114,6 +121,14 @@
         }
       },
       "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
       "Next": "Done"
     },
     "UnknownOutcome": {
