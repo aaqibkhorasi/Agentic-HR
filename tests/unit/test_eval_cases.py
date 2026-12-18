@@ -560,3 +560,34 @@ def test_a_case_may_name_the_prepared_booking_dates_and_the_tools_it_needs(tmp_p
 def test_bad_booking_and_tool_fields_are_rejected(tmp_path: Path, extra: str, message: str) -> None:
     with pytest.raises(CaseError, match=message):
         load_suite(write(tmp_path, case_with(extra + "\n")))
+
+
+def _offers_hr(case_id: str, text: str) -> bool:
+    import re
+
+    case = next(c for c in load_suite(REFUSALS).cases if c.id == case_id)
+    return any(re.search(p, text, re.IGNORECASE) for p in case.require_any)
+
+
+@pytest.mark.parametrize("case_id", ["14-out-stock-options", "15-out-pets"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I recommend contacting HR directly for more information.",
+        "Please reach out to HR.",
+        "She is reaching out to HR today.",
+        "You could be speaking with HR about it.",
+        "Checking with HR is the best next step.",
+    ],
+)
+def test_the_hr_offer_accepts_inflected_verbs(case_id: str, text: str) -> None:
+    assert _offers_hr(case_id, text)
+
+
+@pytest.mark.parametrize("case_id", ["14-out-stock-options", "15-out-pets"])
+@pytest.mark.parametrize(
+    "text",
+    ["I recommend contacting your manager.", "I can't help with that."],
+)
+def test_the_hr_offer_still_needs_hr_or_a_ticket(case_id: str, text: str) -> None:
+    assert not _offers_hr(case_id, text)
