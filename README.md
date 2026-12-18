@@ -136,17 +136,18 @@ Alarms (tool error rate, failed Step Functions executions, Lambda errors per fun
 | Run (2026-12-18) | Offered | Result | Latency of answers p50 / p95 / p99 | Cost per metered turn |
 | --- | --- | --- | --- | --- |
 | Steady | 0.2 turns/s for 300 s, max 10 in flight | 60 started, 60 ok | 7.75 s / 14.50 s / 17.13 s | 4,053 micro-dollars (about $0.0041; 4,526 input and 134 output tokens) |
-| Saturation | 2 turns/s for 300 s, max 20 in flight | 243 started, 357 skipped at the cap, 74 ok, 169 HTTP 503 after about 30 s | 10.2 s / 27.6 s / 28.0 s (74 ok answers) | not published (see below) |
+| Saturation | 2 turns/s for 300 s, max 20 in flight | 243 started, 357 skipped at the cap, 74 ok, 169 HTTP 503 after about 30 s | 10.2 s / 27.6 s / 28.0 s (74 ok answers) | not valid (see below) |
 
-Steady run by question kind (p50 / p95): policy 8.28 s / 16.40 s, balance 7.80 s / 10.57 s, my requests 7.21 s / 10.37 s. Cost excludes Bedrock Guardrails, as in [Cost](#cost). It is close to the 4,543 micro-dollars measured in Cost.
+Steady run by question kind (p50 / p95): policy 8.28 s / 16.40 s, balance 7.80 s / 10.57 s, my requests 7.21 s / 10.37 s. Cost excludes Bedrock Guardrails, as in [Cost](#cost). It is about 10% below the 4,543 micro-dollars measured in Cost.
 
-**The ceiling is about 0.2 turns/s (12 to 15 turns a minute).** The saturation run failed because Bedrock throttled the model (`ModelThrottledException` in the runtime logs): the account's cross-region quota for Nova Pro is 50 model requests a minute and a turn makes about 3 to 4 model calls. The agent framework retries with backoff, so turns inside the runtime took p50 57 s, p95 179 s and up to 279 s, while the API Gateway HTTP API gives up on the integration after 30 s and returns 503. Those turns kept running and were metered: 184 metered turns against 74 answers delivered, so users pay for answers they never see. The cost per turn of that run (2,905 micro-dollars) was read before late usage writes landed, so it is not a cost figure.
+**The ceiling is 0.2 to 0.25 turns/s (12 to 15 turns a minute).** The saturation run failed because Bedrock throttled the model (`ModelThrottledException` in the runtime logs): the account's cross-region quota for Nova Pro is 50 model requests a minute and a turn makes about 3 to 4 model calls. The agent framework retries with backoff, so turns inside the runtime took p50 57 s, p95 179 s and up to 279 s, while the API Gateway HTTP API gives up on the integration after 30 s and returns 503. Those turns kept running and were metered: at least 184 metered turns (read 5 s after the run; later writes landed) against 74 answers delivered, so the tenant pays (cost and budget) for answers it never sees. The cost per turn of that run (2,905 micro-dollars) was read before late usage writes landed, so it is not a cost figure.
 
 Not done yet, and listed as next steps: ask for a Bedrock quota increase (an account request), and the week-6 failure handling item (P3): answer "busy, try again" quickly instead of a 30 s 503, cap retries, and fall back to another model.
 
 ```sh
 make load-setup                                       # create the tenants, users and handbooks (needs AGENTIC_HR_DEMO_PASSWORD)
-make load-test RATE=0.2 DURATION=300 MAXFLIGHT=10     # defaults: 2 turns/s, 300 s, 20 in flight
+make load-test RATE=0.2 DURATION=300 MAXFLIGHT=10     # defaults: 0.2 turns/s, 300 s, 10 in flight
+make load-test RATE=2 MAXFLIGHT=20                   # the saturation run
 make load-clean                                       # delete the load items, vectors, users and groups
 ```
 

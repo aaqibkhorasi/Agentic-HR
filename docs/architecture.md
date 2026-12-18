@@ -219,7 +219,7 @@ These six items cover what breaks agents in production: unwanted actions, risky 
 | P5. HR admin console | HR can fix things and see why the agent acted | Balance adjustments with a required reason (audited); policy upload with indexing status; per-conversation trace of tools called, results and cited sections |
 | P6. Data privacy lifecycle | Data is kept only as long as needed | DynamoDB TTL on conversations; employee deletion removes rows, vector chunks and log references; tenant offboarding with a verification report |
 
-Measured ceiling today: about 0.2 turns/s, set by the account's Bedrock quota for Nova Pro (50 model requests a minute, 3 to 4 per turn); above it turns hit the 30 s API Gateway limit and still run and cost money. P3 and a quota increase address it (see the README load test).
+Measured ceiling today: about 0.2 turns/s, set by the account's Bedrock quota for Nova Pro (50 model requests a minute, 3 to 4 per turn); above it turns hit the 30 s API Gateway limit and still run and cost money. P3 and a quota increase would address it (see the README load test).
 
 Smaller real-world details: approval delegation when a manager is away, holidays and time zones per tenant, half days, a nightly accrual job, and thumbs-down answers turned into new eval cases.
 

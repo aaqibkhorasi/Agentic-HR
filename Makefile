@@ -134,7 +134,7 @@ load-setup:
 
 # Drives the dev chat API with the load users (needs load-setup first and AGENTIC_HR_DEMO_PASSWORD).
 # Read-only questions, so balances stay intact. Results go to loadtest/results/. For example:
-#   make load-test                      2 turns/s for 300 s, max 20 in flight
+#   make load-test                      0.2 turns/s for 300 s, max 10 in flight
 #   make load-test RATE=1 DURATION=10 MAXFLIGHT=5
 load-test:
 	@$(LOAD_DEMO_ENV); \
