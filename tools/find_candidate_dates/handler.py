@@ -19,8 +19,6 @@ from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 
-from boto3.dynamodb.conditions import Key
-
 from auth.pre_token import Identity
 from rules.candidates import MAX_DAYS, MIN_DAYS, Candidate, find_candidates
 from rules.engine import Requester
@@ -37,6 +35,7 @@ from tools.shared.requests import (
     employee_pk,
     employee_requests,
     own_requests,
+    peer_ids,
     tenant_pk,
 )
 from tools.shared.tenant_data import tenant_table
@@ -101,28 +100,6 @@ def _parse(args: Mapping[str, Any], today: date) -> tuple[tuple[int, int], int, 
 def _get(table: Any, pk: str, sk: str) -> dict[str, Any] | None:
     item = table.get_item(Key={"PK": pk, "SK": sk}, ConsistentRead=True).get("Item")
     return dict(item) if item else None
-
-
-def peer_ids(table: Any, identity: Identity, manager_id: str | None) -> list[str]:
-    """The caller's peers: same manager, not the caller, not the manager."""
-    if manager_id is None:
-        return []
-    page = {
-        "KeyConditionExpression": Key("PK").eq(tenant_pk(identity)) & Key("SK").begins_with("EMP#"),
-        "ConsistentRead": True,
-    }
-    employees: list[dict[str, Any]] = []
-    while True:
-        result = table.query(**page)
-        employees.extend(result["Items"])
-        if "LastEvaluatedKey" not in result:
-            break
-        page["ExclusiveStartKey"] = result["LastEvaluatedKey"]
-    return [
-        str(e["SK"]).removeprefix("EMP#")
-        for e in employees
-        if e.get("manager_id") == manager_id and e["SK"] != f"EMP#{identity.employee_id}"
-    ]
 
 
 def team_load(

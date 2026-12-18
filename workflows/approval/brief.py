@@ -9,6 +9,12 @@ Leave types the tenant's policy protects get only a label and no model call.
 The summary is kept only when validate_summary accepts it; otherwise the facts
 and flags stand alone and summary_status says why (rejected, error, skipped).
 
+Keys the step writes (the Lambda's data role needs UpdateItem on the first and third,
+PutItem on the second), see WRITTEN_KEYS:
+- the request item itself, TENANT#<t>#EMP#<e> / REQ#...  (SET briefing, if PENDING)
+- the audit record, TENANT#<t>#AUDIT#<yyyy-mm-dd> / TS#...
+- the usage item, TENANT#<t>#USAGE#<yyyy-mm> / DAY#<dd>  (token counts)
+
 A request that is missing or no longer PENDING is not briefed: nothing is
 written and no audit record is made. Keys come only from the event's pk and sk.
 One audit record per briefing holds counts and codes only, never text or names.
@@ -25,17 +31,21 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from agent.usage import over_budget, record_usage
 from auth.pre_token import Identity
 from rules.briefing import Briefing, PeerLeave, build_briefing, validate_summary
 from rules.events import events_from_list
 from rules.policy import policy_from_dict
-from tools.find_candidate_dates.handler import peer_ids
 from tools.shared.audit import audit_item
 from tools.shared.logs import log_event
-from tools.shared.requests import PENDING, employee_requests, new_event_id
+from tools.shared.requests import PENDING, employee_requests, new_event_id, peer_ids
 from tools.shared.tenant_data import tenant_table
+from tools.shared.usage import over_budget, record_usage
 
+WRITTEN_KEYS: Final = (
+    "TENANT#<t>#EMP#<e> / REQ#<start>#<request_id>",
+    "TENANT#<t>#AUDIT#<yyyy-mm-dd> / TS#<timestamp>#<event_id>",
+    "TENANT#<t>#USAGE#<yyyy-mm> / DAY#<dd>",
+)
 MAX_TOKENS: Final = 200
 SYSTEM_PROMPT: Final = (
     "You write a short note for a manager about a leave request. Write one or two plain "
@@ -49,11 +59,20 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+BEDROCK_CONFIG: Final = Config(
+    read_timeout=8, connect_timeout=3, retries={"mode": "standard", "total_max_attempts": 2}
+)
+EVENT_FLAG: Final = "TEAM_EVENT"
+EVENT_FLAG_PROMPT_TEXT: Final = "A team event overlaps this request."
+_client: Any = None
+
+
 def bedrock_client() -> Any:
-    return boto3.client(
-        "bedrock-runtime",
-        config=Config(read_timeout=10, connect_timeout=3, retries={"max_attempts": 2}),
-    )
+    """The bedrock-runtime client, built once per container."""
+    global _client
+    if _client is None:
+        _client = boto3.client("bedrock-runtime", config=BEDROCK_CONFIG)
+    return _client
 
 
 def brief(
@@ -189,7 +208,9 @@ def _summary(
     prompt = json.dumps(
         {
             "facts": facts.display_values(),
-            "flags": [f.text for f in briefing.flags],
+            "flags": [
+                EVENT_FLAG_PROMPT_TEXT if f.code == EVENT_FLAG else f.text for f in briefing.flags
+            ],
         }
     )
     try:
@@ -199,9 +220,6 @@ def _summary(
             messages=[{"role": "user", "content": [{"text": prompt}]}],
             inferenceConfig={"maxTokens": MAX_TOKENS, "temperature": 0},
         )
-        text = "".join(
-            str(part.get("text", "")) for part in response["output"]["message"]["content"]
-        ).strip()
         usage = response.get("usage") or {}
         record_usage(
             identity,
@@ -210,6 +228,9 @@ def _summary(
             table=table,
             now=now,
         )
+        text = "".join(
+            str(part.get("text", "")) for part in response["output"]["message"]["content"]
+        ).strip()
     except Exception as exc:  # noqa: BLE001 - a failed summary must never block the briefing
         log_event("brief_summary_failed", tenant_id=identity.tenant_id, error=type(exc).__name__)
         return None, "error"

@@ -12,7 +12,8 @@ from auth.pre_token import Identity
 from tests.unit.request_helpers import AVA, LIAM, NOW, audit_items, table
 from tests.unit.request_helpers import submit_confirmed as submit
 from tests.unit.tool_helpers import tool_context
-from tools.find_candidate_dates.handler import find_dates, handler, peer_ids, team_load
+from tools.find_candidate_dates.handler import find_dates, handler, team_load
+from tools.shared.requests import peer_ids
 
 __all__ = ["table"]
 

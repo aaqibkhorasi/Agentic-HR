@@ -42,6 +42,7 @@ AGENT_SOURCES: Final = (
     "tools/shared/identity.py",
     "tools/shared/logs.py",
     "tools/shared/tenant_data.py",
+    "tools/shared/usage.py",
 )
 TOOLS_SOURCES: Final = (
     "auth/__init__.py",
@@ -93,6 +94,7 @@ TOOLS_SOURCES: Final = (
     "tools/shared/requests.py",
     "tools/shared/roles.py",
     "tools/shared/tenant_data.py",
+    "tools/shared/usage.py",
     "tools/shared/workflow.py",
     "rules/__init__.py",
     "rules/calendar.py",

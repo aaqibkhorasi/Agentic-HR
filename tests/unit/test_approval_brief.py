@@ -319,3 +319,63 @@ def test_handler_uses_the_tenant_table_and_env_model(
     assert brief_module.handler(event(item), None)["briefed"] is True
     assert seen == [("acme", "brief")]
     assert model.calls[0]["modelId"] == "env-model"
+
+
+def test_client_config_keeps_the_step_under_its_timeout() -> None:
+    config = brief_module.BEDROCK_CONFIG
+    assert config.read_timeout == 8
+    assert config.connect_timeout == 3
+    assert config.retries == {"mode": "standard", "total_max_attempts": 2}
+
+
+def test_bedrock_client_is_built_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[Any] = []
+    monkeypatch.setattr(brief_module, "_client", None)
+    monkeypatch.setattr(
+        brief_module.boto3, "client", lambda *a, **k: built.append((a, k)) or object()
+    )
+
+    assert brief_module.bedrock_client() is brief_module.bedrock_client()
+    assert len(built) == 1
+    assert built[0][1]["config"] is brief_module.BEDROCK_CONFIG
+    monkeypatch.setattr(brief_module, "_client", None)
+
+
+def test_malformed_reply_still_counts_tokens_and_is_an_error(table: Any) -> None:
+    item = pending(table)
+
+    class Malformed(FakeBedrock):
+        def converse(self, **kwargs: Any) -> dict[str, Any]:
+            return {"output": {}, "usage": {"inputTokens": 77, "outputTokens": 5}}
+
+    brief(table, Malformed(), event(item), NOW, MODEL)
+
+    assert stored(table, item)["briefing"]["summary_status"] == "error"
+    usage = usage_items(table)
+    assert (int(usage[0]["input_tokens"]), int(usage[0]["output_tokens"])) == (77, 5)
+
+
+def test_event_names_never_reach_the_prompt(table: Any) -> None:
+    item = pending(table)
+    table.update_item(
+        Key={"PK": "TENANT#acme", "SK": "META"},
+        UpdateExpression="SET team_events = :e",
+        ExpressionAttributeValues={
+            ":e": [
+                {
+                    "name": "Quarterly Offsite Zebra",
+                    "start": "2027-04-06",
+                    "end": "2027-04-07",
+                    "departments": [],
+                }
+            ]
+        },
+    )
+    model = FakeBedrock()
+
+    brief(table, model, event(item), NOW, MODEL)
+
+    b = stored(table, item)["briefing"]
+    assert "Zebra" in json.dumps(b["facts"]["team_events"])
+    assert "TEAM_EVENT" in [f["code"] for f in b["flags"]]
+    assert "Zebra" not in json.dumps(model.calls[0], default=str)

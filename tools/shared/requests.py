@@ -161,3 +161,25 @@ def failed_conditions(exc: ClientError) -> list[bool]:
         raise exc
     reasons = exc.response.get("CancellationReasons") or []
     return [r.get("Code") == "ConditionalCheckFailed" for r in reasons]
+
+
+def peer_ids(table: Any, identity: Identity, manager_id: str | None) -> list[str]:
+    """The caller's peers: same manager, not the caller, not the manager."""
+    if manager_id is None:
+        return []
+    page = {
+        "KeyConditionExpression": Key("PK").eq(tenant_pk(identity)) & Key("SK").begins_with("EMP#"),
+        "ConsistentRead": True,
+    }
+    employees: list[dict[str, Any]] = []
+    while True:
+        result = table.query(**page)
+        employees.extend(result["Items"])
+        if "LastEvaluatedKey" not in result:
+            break
+        page["ExclusiveStartKey"] = result["LastEvaluatedKey"]
+    return [
+        str(e["SK"]).removeprefix("EMP#")
+        for e in employees
+        if e.get("manager_id") == manager_id and e["SK"] != f"EMP#{identity.employee_id}"
+    ]
