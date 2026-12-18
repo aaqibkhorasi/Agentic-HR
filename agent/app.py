@@ -41,8 +41,66 @@ MAX_HISTORY_MESSAGES: Final = 40
 MAX_TOKENS: Final = 1024
 GUARDRAIL_STOP_REASON: Final = "guardrail_intervened"
 
+ACTED_ON: Final = ("BLOCKED", "ANONYMIZED")
+
 app = BedrockAgentCoreApp()
 history: dict[str, Messages] = {}
+
+
+class GuardrailTrace:
+    """Agent callback handler that keeps only the names of the guardrail policies that fired.
+
+    Strands passes every raw stream chunk to the callback as ``event=chunk``; the guardrail trace
+    arrives in ``metadata.trace.guardrail``. Only policy names, types and actions are kept: the
+    trace's ``match`` values (the text that triggered a policy) are never read. One instance
+    belongs to one agent, which lives for one request, so nothing carries over between requests.
+    """
+
+    def __init__(self) -> None:
+        self.policies: list[str] = []
+        self.actions: set[str] = set()
+
+    def __call__(self, **kwargs: Any) -> None:
+        chunk = kwargs.get("event")
+        if not isinstance(chunk, dict):
+            return
+        metadata = chunk.get("metadata")
+        trace = metadata.get("trace") if isinstance(metadata, dict) else None
+        guardrail = trace.get("guardrail") if isinstance(trace, dict) else None
+        if not isinstance(guardrail, dict):
+            return
+        for assessment in (guardrail.get("inputAssessment") or {}).values():
+            self._collect("input", assessment)
+        for assessments in (guardrail.get("outputAssessments") or {}).values():
+            for assessment in assessments or []:
+                self._collect("output", assessment)
+
+    def _collect(self, side: str, assessment: Any) -> None:
+        if not isinstance(assessment, dict):
+            return
+        found = [
+            ("topic", assessment.get("topicPolicy"), "topics", "name"),
+            ("content", assessment.get("contentPolicy"), "filters", "type"),
+            ("pii", assessment.get("sensitiveInformationPolicy"), "piiEntities", "type"),
+            ("regex", assessment.get("sensitiveInformationPolicy"), "regexes", "name"),
+        ]
+        for kind, policy, key, name_field in found:
+            for item in (policy or {}).get(key) or []:
+                action = item.get("action")
+                name = item.get(name_field)
+                if action in ACTED_ON and name:
+                    label = f"{side}:{kind}:{name}:{action}"
+                    self.actions.add(action)
+                    if label not in self.policies:
+                        self.policies.append(label)
+
+    @property
+    def action(self) -> str:
+        if "BLOCKED" in self.actions:
+            return "BLOCKED"
+        if "ANONYMIZED" in self.actions:
+            return "ANONYMIZED"
+        return "UNKNOWN"
 
 
 def make_mcp(authorization: str, role: str, session_id: str | None = None) -> Any:
@@ -77,7 +135,7 @@ def make_agent(tools: list[Any], messages: Messages) -> Any:
         tools=tools,
         system_prompt=system_prompt(datetime.now(UTC).date()),
         messages=messages,
-        callback_handler=None,
+        callback_handler=GuardrailTrace(),
     )
 
 
@@ -113,14 +171,19 @@ def answer(
         history[key] = trim_history(list(agent.messages))
 
     if getattr(result, "stop_reason", None) == GUARDRAIL_STOP_REASON:
-        # Bedrock puts the guardrail's blocked message (or the masked reply) in the output text,
-        # so the answer below is already safe to return. Strands does not expose the trace, so
-        # only the stop reason is logged: never the prompt or the reply.
+        # Bedrock reports this stop reason for blocks and for masked replies alike, and puts the
+        # blocked message (or the masked reply) in the output text, so the answer below is
+        # already safe to return. The log names the policies and the action, never the prompt,
+        # the reply or the matched text.
+        trace = getattr(agent, "callback_handler", None)
+        found = trace if isinstance(trace, GuardrailTrace) else GuardrailTrace()
         log_event(
             "guardrail_intervened",
             tenant_id=identity.tenant_id,
             role=identity.role,
             session_id=session_id,
+            action=found.action,
+            policies=found.policies,
             stop_reason=GUARDRAIL_STOP_REASON,
         )
 

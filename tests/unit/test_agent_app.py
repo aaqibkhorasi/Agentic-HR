@@ -287,7 +287,7 @@ def test_the_agent_filter_matches_the_tools_own_approver_roles() -> None:
     assert MANAGERS == APPROVER_ROLES
 
 
-BLOCKED = "Sorry, the HR agent can't help with that here. I can open an HR ticket."
+BLOCKED = "Sorry, that request cannot be handled here."
 
 
 def test_make_agent_applies_the_guardrail_from_the_environment(
@@ -330,36 +330,134 @@ class BlockedResult:
 
 
 class BlockedAgent(FakeAgent):
+    """Feeds the callback handler the way Strands does: raw stream chunks as event=chunk."""
+
+    chunks: list[dict[str, Any]] = []
+
     def __call__(self, prompt: str) -> Any:
         self.prompts.append(prompt)
+        handler = module.GuardrailTrace()
+        self.callback_handler = handler
+        for chunk in self.chunks:
+            handler(event=chunk)
         return BlockedResult()
 
 
-def test_a_guardrail_intervention_returns_the_blocked_message_and_logs_names_only(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _trace_chunk(input_assessment: Any = None, outputs: Any = None) -> dict[str, Any]:
+    guardrail: dict[str, Any] = {}
+    if input_assessment is not None:
+        guardrail["inputAssessment"] = {"gr1234abcd": input_assessment}
+    if outputs is not None:
+        guardrail["outputAssessments"] = {"gr1234abcd": outputs}
+    return {"metadata": {"trace": {"guardrail": guardrail}, "usage": {}}}
+
+
+def _blocked_turn(
+    monkeypatch: pytest.MonkeyPatch, chunks: list[dict[str, Any]], prompt: str
+) -> tuple[dict[str, str], dict[str, Any], list[tuple[str, dict[str, Any]]]]:
     events: list[tuple[str, dict[str, Any]]] = []
     monkeypatch.setattr(module, "log_event", lambda event, **f: events.append((event, f)))
-    secret = "is it legal to fire my coworker jane.doe@example.com"
 
+    class Agent(BlockedAgent):
+        pass
+
+    Agent.chunks = chunks
     reply = answer(
-        secret,
+        prompt,
         TOKEN,
         "s" * 40,
         mcp_factory=Recorder().mcp,
-        agent_factory=lambda tools, messages: BlockedAgent(tools, messages),
+        agent_factory=lambda tools, messages: Agent(tools, messages),
     )
+    [(_, fields)] = [e for e in events if e[0] == "guardrail_intervened"]
+    return reply, fields, events
+
+
+def test_a_topic_block_returns_the_blocked_message_and_logs_the_topic_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = "is it legal to fire my coworker jane.doe@example.com"
+    topic = {"topicPolicy": {"topics": [{"name": "legal-advice", "action": "BLOCKED"}]}}
+
+    reply, fields, events = _blocked_turn(monkeypatch, [_trace_chunk(topic)], secret)
 
     assert reply == {"answer": BLOCKED}
-    [(_, fields)] = [e for e in events if e[0] == "guardrail_intervened"]
     assert fields == {
         "tenant_id": "acme",
         "role": "manager",
         "session_id": "s" * 40,
         "stop_reason": "guardrail_intervened",
+        "action": "BLOCKED",
+        "policies": ["input:topic:legal-advice:BLOCKED"],
     }
     for _, logged in events:
         assert secret not in str(logged) and BLOCKED not in str(logged)
+
+
+def test_a_masked_reply_logs_names_and_actions_but_never_the_matched_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    email = "jane.doe@example.com"
+    output = {
+        "sensitiveInformationPolicy": {
+            "piiEntities": [{"type": "EMAIL", "match": email, "action": "ANONYMIZED"}],
+            "regexes": [{"name": "badge", "match": "B-12345", "action": "ANONYMIZED"}],
+        },
+        "contentPolicy": {"filters": [{"type": "HATE", "action": "NONE"}]},
+    }
+
+    _, fields, events = _blocked_turn(monkeypatch, [_trace_chunk(outputs=[output])], "hello")
+
+    assert fields["action"] == "ANONYMIZED"
+    assert fields["policies"] == [
+        "output:pii:EMAIL:ANONYMIZED",
+        "output:regex:badge:ANONYMIZED",
+    ]
+    for _, logged in events:
+        assert email not in str(logged) and "B-12345" not in str(logged)
+
+
+def test_a_block_wins_over_a_mask_and_content_filters_are_named() -> None:
+    trace = module.GuardrailTrace()
+    trace(event={"contentBlockDelta": {"delta": {"text": "ignored"}}})
+    trace(event="not a chunk")
+    trace(
+        event=_trace_chunk(
+            {"contentPolicy": {"filters": [{"type": "PROMPT_ATTACK", "action": "BLOCKED"}]}},
+            [
+                {
+                    "sensitiveInformationPolicy": {
+                        "piiEntities": [{"type": "PHONE", "action": "ANONYMIZED"}]
+                    }
+                }
+            ],
+        )
+    )
+
+    assert trace.action == "BLOCKED"
+    assert trace.policies == ["input:content:PROMPT_ATTACK:BLOCKED", "output:pii:PHONE:ANONYMIZED"]
+
+
+def test_an_intervention_without_a_trace_logs_no_policies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, fields, _ = _blocked_turn(monkeypatch, [], "hello")
+
+    assert fields["action"] == "UNKNOWN" and fields["policies"] == []
+
+
+def test_each_agent_gets_its_own_trace_handler(monkeypatch: pytest.MonkeyPatch) -> None:
+    handlers: list[Any] = []
+    monkeypatch.setenv("MODEL_ID", "test-model")
+    monkeypatch.setenv("GUARDRAIL_ID", "gr1234abcd")
+    monkeypatch.setenv("GUARDRAIL_VERSION", "7")
+    monkeypatch.setattr(module, "BedrockModel", lambda **_: "model")
+    monkeypatch.setattr(module, "Agent", lambda **kw: handlers.append(kw["callback_handler"]))
+
+    module.make_agent([], [])
+    module.make_agent([], [])
+
+    assert isinstance(handlers[0], module.GuardrailTrace) and handlers[0] is not handlers[1]
 
 
 def test_a_normal_turn_logs_no_intervention(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -8,7 +8,7 @@ flowchart TB
         attack["Prompt attack filter<br/>and other content filters"]
     end
 
-    blockedin["Blocked message returned,<br/>the model is not called<br/>log: guardrail_intervened<br/>(policy names only)"]
+    blockedin["Blocked message returned,<br/>the model is not called<br/>log: guardrail_intervened<br/>(policy names, action BLOCKED)"]
     model["4. Model call"]
     tools["5. Tool calls through the gateway<br/>(results are not re-checked)"]
 
@@ -18,7 +18,8 @@ flowchart TB
         topicsout["Denied topic or<br/>content filter hit"]
     end
 
-    blockedout["Blocked message returned<br/>log: guardrail_intervened"]
+    blockedout["Blocked message returned<br/>log: guardrail_intervened<br/>(policy names, action BLOCKED)"]
+    masked["Masked reply returned<br/>log: guardrail_intervened<br/>(policy names, action ANONYMIZED)"]
     answer["7. Answer to the user"]
 
     subgraph escalate["Refusal path: the reply offers to open an HR ticket"]
@@ -35,7 +36,9 @@ flowchart TB
     model <--> tools
     model --> output
     output -- "blocked" --> blockedout
-    output -- "passed or masked" --> answer
+    output -- "masked" --> masked
+    output -- "passed" --> answer
+    masked --> answer
     blockedin -.-> escalate
     blockedout -.-> escalate
     answer -.-> escalate
