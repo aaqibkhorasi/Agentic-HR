@@ -1,0 +1,128 @@
+"""list_pending_approvals: the caller's own approval queue, oldest first."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+from auth.pre_token import Identity, InvalidIdentityError
+from tests.unit.request_helpers import AVA, LIAM, NOW, table
+from tests.unit.tool_helpers import tool_context
+from tools.list_pending_approvals.handler import MAX_PENDING, handler, list_pending
+from tools.submit_pto_request.handler import submit
+
+__all__ = ["table"]
+
+SOFIA = Identity("acme", "e004", "manager")
+GRACE = Identity("acme", "e012", "manager")
+
+
+def book(who: Identity, start: str, end: str, table: Any, minutes: int = 0) -> dict[str, Any]:
+    args = {"start": start, "end": end, "leave_type": "VACATION", "note": "family trip"}
+    return submit(who, args, table, NOW + timedelta(minutes=minutes))
+
+
+def test_lists_only_the_callers_queue_oldest_first(table: Any) -> None:
+    later = book(AVA, "2027-05-03", "2027-05-04", table, minutes=5)
+    first = book(LIAM, "2027-04-05", "2027-04-09", table, minutes=1)
+    owen = Identity("acme", "e013", "employee")  # managed by Grace
+    book(owen, "2027-04-05", "2027-04-06", table)
+
+    result = list_pending(SOFIA, table)
+
+    assert [r["request_id"] for r in result["requests"]] == [
+        first["request_id"],
+        later["request_id"],
+    ]
+    assert result["requests"][0] == {
+        "request_id": first["request_id"],
+        "employee": "Liam Chen",
+        "leave_type": "VACATION",
+        "start": "2027-04-05",
+        "end": "2027-04-09",
+        "hours": "40.00",
+        "note": "family trip",
+        "created_at": "2027-03-01T09:31:00.000+00:00",
+        "escalated": False,
+    }
+    assert "message" not in result
+
+
+def test_another_managers_requests_never_appear(table: Any) -> None:
+    book(LIAM, "2027-04-05", "2027-04-09", table)
+    assert list_pending(GRACE, table) == {
+        "requests": [],
+        "message": "Nothing is waiting for your approval.",
+    }
+
+
+def test_decided_requests_leave_the_queue(table: Any) -> None:
+    done = book(LIAM, "2027-04-05", "2027-04-09", table)
+    table.update_item(
+        Key={"PK": "TENANT#acme#EMP#e005", "SK": f"REQ#2027-04-05#{done['request_id']}"},
+        UpdateExpression="SET #s = :a REMOVE GSI1PK, GSI1SK",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":a": "APPROVED"},
+    )
+    assert list_pending(SOFIA, table)["requests"] == []
+
+
+def test_escalated_flag_and_no_workflow_fields(table: Any) -> None:
+    sent = book(LIAM, "2027-04-05", "2027-04-09", table)
+    table.update_item(
+        Key={"PK": "TENANT#acme#EMP#e005", "SK": f"REQ#2027-04-05#{sent['request_id']}"},
+        UpdateExpression="SET task_token = :t, execution_id = :x, escalated_at = :e",
+        ExpressionAttributeValues={":t": "secret-token", ":x": "exec-arn", ":e": "2027-03-04"},
+    )
+
+    result = list_pending(SOFIA, table)
+
+    assert result["requests"][0]["escalated"] is True
+    assert "secret-token" not in str(result)
+    assert "exec-arn" not in str(result)
+    assert "GSI1" not in str(result)
+
+
+def test_the_queue_is_capped_with_a_message(table: Any) -> None:
+    for n in range(MAX_PENDING + 3):
+        table.put_item(
+            Item={
+                "PK": "TENANT#acme#EMP#e005",
+                "SK": f"REQ#2027-06-01#r_{n:012x}",
+                "request_id": f"r_{n:012x}",
+                "leave_type": "SICK",
+                "start": "2027-06-01",
+                "end": "2027-06-01",
+                "hours": 800,
+                "status": "PENDING",
+                "approver_id": "e004",
+                "note": "",
+                "created_at": f"2027-03-01T10:{n:02d}:00.000+00:00",
+                "GSI1PK": "TENANT#acme#APPROVER#e004",
+                "GSI1SK": f"STATUS#PENDING#2027-03-01T10:{n:02d}:00.000+00:00",
+            }
+        )
+    result = list_pending(SOFIA, table)
+    assert len(result["requests"]) == MAX_PENDING
+    assert result["requests"][0]["request_id"] == f"r_{0:012x}"
+    assert f"{MAX_PENDING + 3} requests" in result["message"]
+    assert f"oldest {MAX_PENDING}" in result["message"]
+
+
+def test_the_handler_reads_identity_from_headers_only(table: Any) -> None:
+    book(LIAM, "2027-04-05", "2027-04-09", table)
+    forged = {"employee_id": "e004", "tenant_id": "acme", "role": "manager"}
+    headers = {"x-tenant-id": "acme", "x-employee-id": "e012", "x-role": "manager"}
+    result = handler(forged, tool_context(headers, "approvals___list_pending_approvals"))
+    assert result["requests"] == []
+
+    headers = {"x-tenant-id": "acme", "x-employee-id": "e004", "x-role": "manager"}
+    result = handler({"employee_id": "e012"}, tool_context(headers))
+    assert len(result["requests"]) == 1
+
+
+def test_the_handler_refuses_a_call_without_identity(table: Any) -> None:
+    with pytest.raises(InvalidIdentityError):
+        handler({}, tool_context(None))

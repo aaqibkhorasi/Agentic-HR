@@ -100,6 +100,23 @@ def own_requests(table: Any, identity: Identity) -> list[dict[str, Any]]:
         kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
 
+def pending_for_approver(table: Any, identity: Identity) -> list[dict[str, Any]]:
+    """The caller's approval queue (GSI1), oldest first. Eventually consistent."""
+    items: list[dict[str, Any]] = []
+    kwargs: dict[str, Any] = {
+        "IndexName": "GSI1",
+        "KeyConditionExpression": Key("GSI1PK").eq(approver_pk(identity, identity.employee_id))
+        & Key("GSI1SK").begins_with(f"STATUS#{PENDING}#"),
+        "ScanIndexForward": True,
+    }
+    while True:
+        page = table.query(**kwargs)
+        items.extend(page["Items"])
+        if "LastEvaluatedKey" not in page:
+            return items
+        kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+
 def request_view(item: Mapping[str, Any]) -> dict[str, Any]:
     """What the model sees of a request: no note, no ids of other people."""
     return {

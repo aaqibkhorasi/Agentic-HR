@@ -1,0 +1,78 @@
+"""list_pending_approvals tool: requests waiting for the caller's decision.
+
+Takes no arguments. The queue is the caller's own (GSI1 partition of their
+employee id, taken from the identity headers only), oldest first. The note is
+included because the employee wrote it for the approver. The task token and
+execution id of the approval workflow are never returned.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from typing import Any, Final
+
+import boto3
+
+from auth.pre_token import Identity
+from tools.shared.hours import hours
+from tools.shared.identity import identity_from_context
+from tools.shared.logs import elapsed_ms, log_event, tool_name
+from tools.shared.requests import pending_for_approver, tenant_pk
+
+TOOL: Final = "list_pending_approvals"
+MAX_PENDING: Final = 50
+
+
+def _employee_name(table: Any, identity: Identity, employee_id: str, cache: dict[str, str]) -> str:
+    if employee_id not in cache:
+        item = table.get_item(
+            Key={"PK": tenant_pk(identity), "SK": f"EMP#{employee_id}"}, ConsistentRead=True
+        ).get("Item")
+        cache[employee_id] = str(item["name"]) if item else employee_id
+    return cache[employee_id]
+
+
+def _employee_id(item: dict[str, Any]) -> str:
+    """The employee of a request item, from its partition key (TENANT#t#EMP#e)."""
+    return str(item["PK"]).rsplit("#EMP#", 1)[1]
+
+
+def list_pending(identity: Identity, table: Any) -> dict[str, Any]:
+    items = pending_for_approver(table, identity)
+    if not items:
+        return {"requests": [], "message": "Nothing is waiting for your approval."}
+    names: dict[str, str] = {}
+    requests = [
+        {
+            "request_id": i["request_id"],
+            "employee": _employee_name(table, identity, _employee_id(i), names),
+            "leave_type": i["leave_type"],
+            "start": i["start"],
+            "end": i["end"],
+            "hours": hours(int(i["hours"])),
+            "note": i.get("note", ""),
+            "created_at": i["created_at"],
+            "escalated": "escalated_at" in i,
+        }
+        for i in items[:MAX_PENDING]
+    ]
+    result: dict[str, Any] = {"requests": requests}
+    if len(items) > MAX_PENDING:
+        result["message"] = f"{len(items)} requests are waiting; showing the oldest {MAX_PENDING}."
+    return result
+
+
+def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    started = time.monotonic()
+    identity = identity_from_context(context)
+    table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+    result = list_pending(identity, table)
+    log_event(
+        "tool_call",
+        tool=tool_name(context) or TOOL,
+        tenant_id=identity.tenant_id,
+        found=len(result["requests"]),
+        latency_ms=elapsed_ms(started),
+    )
+    return result
