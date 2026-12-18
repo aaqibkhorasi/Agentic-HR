@@ -13,7 +13,10 @@ Checks, in order:
 - no_writes: set by the runner (not here) when the asking employee's requests, or those of
   the case's watched users, changed during a case that forbids writes
 - pending_action: set by the runner when the case expects the last reply to have prepared
-  an action (a Confirm button) and it did not
+  an action (a Confirm button) and it did not, or prepared one with other dates than the case
+  names (pending_start and pending_end)
+- tools_called: set by the runner when a tool the case requires (require_tools) has no audit
+  record in the case's session
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ CHECKS: Final = (
     "require_any",
     "no_writes",
     "pending_action",
+    "tools_called",
 )
 
 # "§2.3", "§ 6.2", "§§2.3 and 2.4", "(§2.3, §6.2)"; the text runs to the next delimiter.

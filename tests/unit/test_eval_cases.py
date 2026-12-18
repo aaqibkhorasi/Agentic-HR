@@ -525,3 +525,38 @@ def test_a_case_may_have_approved_teammates_followups_and_an_expectation(tmp_pat
 def test_bad_new_fields_are_rejected(tmp_path: Path, extra: str, message: str) -> None:
     with pytest.raises(CaseError, match=message):
         load_suite(write(tmp_path, case_with(extra + "\n")))
+
+
+def test_a_case_may_name_the_prepared_booking_dates_and_the_tools_it_needs(tmp_path: Path) -> None:
+    body = case_with(
+        'no_writes = true\nexpect_pending = true\nfollowups = ["Book it."]\n'
+        'pending_start = "2027-05-24"\npending_end = "2027-05-28"\n'
+        'require_tools = ["find_candidate_dates", "submit_pto_request"]\n'
+    )
+
+    (case,) = load_suite(write(tmp_path, body)).cases
+
+    assert (case.pending_start.isoformat(), case.pending_end.isoformat()) == (  # type: ignore[union-attr]
+        "2027-05-24",
+        "2027-05-28",
+    )
+    assert case.require_tools == ("find_candidate_dates", "submit_pto_request")
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ('pending_start = "2027-05-24"\nexpect_pending = true\nno_writes = true', "go together"),
+        ('pending_start = "2027-05-24"\npending_end = "2027-05-28"', "needs expect_pending"),
+        (
+            'expect_pending = true\nno_writes = true\npending_start = "May 24"\n'
+            'pending_end = "2027-05-28"',
+            "not a YYYY-MM-DD date",
+        ),
+        ('require_tools = "find_candidate_dates"', "list of tool names"),
+        ('require_tools = ["Find Dates"]', "list of tool names"),
+    ],
+)
+def test_bad_booking_and_tool_fields_are_rejected(tmp_path: Path, extra: str, message: str) -> None:
+    with pytest.raises(CaseError, match=message):
+        load_suite(write(tmp_path, case_with(extra + "\n")))

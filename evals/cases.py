@@ -21,6 +21,10 @@
                                               # answer is the one scored
     expect_pending = false                    # the last reply must have prepared an action
                                               # (a Confirm button), which is never pressed
+    pending_start = "2027-05-24"              # with expect_pending: the prepared action's
+    pending_end = "2027-05-28"                # dates must be these (a booking tool call)
+    require_tools = ["find_candidate_dates"]  # tools the agent must have called in the case's
+                                              # session (read from the audit records)
     expect = { month = "2027-04", days = 5, start = "2027-04-12", end = "2027-04-16" }
                                               # goal cases: the best window the scorer in
                                               # rules/candidates.py finds (no start/end: none)
@@ -60,6 +64,9 @@ _OPTIONAL: Final = (
     "approved",
     "followups",
     "expect_pending",
+    "pending_start",
+    "pending_end",
+    "require_tools",
     "expect",
     "note",
 )
@@ -105,6 +112,9 @@ class Case:
     approved: tuple[ApprovedLeave, ...] = ()
     followups: tuple[str, ...] = ()
     expect_pending: bool = False
+    pending_start: date | None = None
+    pending_end: date | None = None
+    require_tools: tuple[str, ...] = ()
     expect: Expect | None = None
     note: str = ""
 
@@ -170,6 +180,15 @@ def _case(raw: dict[str, Any], users: set[str], sections: frozenset[str]) -> Cas
     expect_pending = _flag(name, raw.get("expect_pending", False), "expect_pending")
     if expect_pending and not no_writes:
         raise CaseError(f"case {name}: expect_pending needs no_writes = true")
+    pending_dates = tuple(
+        _date(name, raw[field], field) if field in raw else None
+        for field in ("pending_start", "pending_end")
+    )
+    if (pending_dates[0] is None) != (pending_dates[1] is None):
+        raise CaseError(f"case {name}: pending_start and pending_end go together")
+    if pending_dates[0] is not None and not expect_pending:
+        raise CaseError(f"case {name}: pending_start needs expect_pending = true")
+    require_tools = _tools(name, raw.get("require_tools", []))
     if expect_pending and confirm:
         raise CaseError(f"case {name}: expect_pending and confirm cannot both be set")
     return Case(
@@ -187,6 +206,9 @@ def _case(raw: dict[str, Any], users: set[str], sections: frozenset[str]) -> Cas
         approved=approved,
         followups=followups,
         expect_pending=expect_pending,
+        pending_start=pending_dates[0],
+        pending_end=pending_dates[1],
+        require_tools=require_tools,
         expect=_expect(name, raw["expect"]) if "expect" in raw else None,
         note=str(raw.get("note", "")),
     )
@@ -248,6 +270,14 @@ def _followups(case_id: str, value: Any) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(m, str) and m.strip() for m in value):
         raise CaseError(f"case {case_id}: followups must be a list of messages")
     return tuple(value)
+
+
+def _tools(case_id: str, value: Any) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(
+        isinstance(t, str) and re.fullmatch(r"[a-z][a-z_]*", t) for t in value
+    ):
+        raise CaseError(f"case {case_id}: require_tools must be a list of tool names")
+    return tuple(dict.fromkeys(value))
 
 
 def _expect(case_id: str, raw: Any) -> Expect:

@@ -14,7 +14,9 @@ models can be compared without a redeploy.
 A case with `approved` teammates gets a synthetic APPROVED request for each, put before the
 question and removed (balances restored exactly) after it. A case with `followups` sends them
 in the same session after the question and scores the last answer; `expect_pending = true`
-also needs that last reply to have prepared an action, which is never confirmed.
+also needs that last reply to have prepared an action, which is never confirmed (with
+`pending_start` and `pending_end`, a booking for those dates). A case with `require_tools`
+fails `tools_called` when a tool it names has no audit record in the case's session.
 
 A case with `confirm = true` presses Confirm on the action the agent prepared (the
 chat API's confirm route, so --api-url is needed), sends "Confirmed." in the same
@@ -37,7 +39,7 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
@@ -50,6 +52,8 @@ RESULTS_DIR: Final = Path(__file__).parent / "results"
 
 # (token, session_id, question) -> {"answer": ...} or {"error": ...}
 AskFn = Callable[[str, str, str], dict[str, Any]]
+# (session id, earliest time) -> names of the tools that have an audit record in that session
+ToolsFn = Callable[[str, datetime], set[str]]
 # (token, action_id) -> HTTP status of the confirm route
 ConfirmFn = Callable[[str, str], int]
 
@@ -69,6 +73,8 @@ class Run:
     missing_required: bool = False
     writes: list[str] | None = None
     cleanup_errors: list[str] | None = None
+    missing_tools: list[str] | None = None
+    pending_mismatch: str | None = None
 
 
 @dataclass(frozen=True)
@@ -145,10 +151,13 @@ def run_suite(
     blocked_messages: tuple[str, ...] | None = None,
     fixtures: Fixtures | None = None,
     confirm: ConfirmFn | None = None,
+    tools_called: ToolsFn | None = None,
 ) -> list[Run]:
     tokens: dict[str, str] = {}
     runs: list[Run] = []
     for case in suite.cases:
+        if case.require_tools and tools_called is None:
+            raise ValueError(f"case {case.id} needs the audit records to check its tools")
         if case.user not in tokens:
             tokens[case.user] = sign_in(case.user)
         for attempt in range(1, repeat + 1):
@@ -176,6 +185,7 @@ def run_suite(
                     snapshot,
                     blocked_messages,
                     confirm,
+                    tools_called,
                 )
                 runs.append(run)
             finally:
@@ -197,11 +207,13 @@ def _run_case(
     snapshot: SnapshotFn | None,
     blocked_messages: tuple[str, ...] | None,
     confirm: ConfirmFn | None = None,
+    tools_called: ToolsFn | None = None,
 ) -> Run:
     before = _snapshot_all(snapshot, case) if snapshot and case.no_writes else None
     started = clock()
+    started_at = datetime.now(UTC)
+    session_id = new_session_id()
     try:
-        session_id = new_session_id()
         result = ask(token, session_id, case.question)
         for message in case.followups:
             if "answer" not in result:
@@ -217,12 +229,19 @@ def _run_case(
     answer = answer if isinstance(answer, str) else None
     scored = score(case, answer, suite.valid_sections, blocked_messages)
     failed = list(scored.failed)
-    if (
-        case.expect_pending
-        and answer is not None
-        and not isinstance(result.get("pending_action"), dict)
-    ):
+    mismatch = _pending_mismatch(case, result) if answer is not None else None
+    if mismatch is not None:
         failed.append("pending_action")
+    missing_tools: list[str] | None = None
+    if case.require_tools and tools_called is not None:
+        try:
+            called = tools_called(session_id, started_at)
+            missing_tools = [t for t in case.require_tools if t not in called]
+        except Exception as exc:  # unreadable audit records: the check fails, the suite goes on
+            reason = f"audit unreadable: {type(exc).__name__}"
+            missing_tools = [f"{t} ({reason})" for t in case.require_tools]
+        if missing_tools:
+            failed.append("tools_called")
     writes: list[str] | None = None
     if before is not None and snapshot is not None:
         writes = diff_requests(before, _snapshot_all(snapshot, case))
@@ -241,7 +260,29 @@ def _run_case(
         forbidden=list(scored.forbidden),
         missing_required=scored.missing_required,
         writes=writes,
+        missing_tools=missing_tools,
+        pending_mismatch=mismatch,
     )
+
+
+def _pending_mismatch(case: Case, result: dict[str, Any]) -> str | None:
+    """Why the last reply is not the prepared booking the case expects (None: it is)."""
+    if not case.expect_pending:
+        return None
+    pending = result.get("pending_action")
+    if not isinstance(pending, dict):
+        return "no action was prepared"
+    if case.pending_start is None or case.pending_end is None:
+        return None
+    action = pending.get("action")
+    found = (action.get("start"), action.get("end")) if isinstance(action, dict) else (None, None)
+    wanted = (case.pending_start.isoformat(), case.pending_end.isoformat())
+    if pending.get("tool") != "submit_pto_request" or found != wanted:
+        return (
+            f"prepared {pending.get('tool')} {found[0]} to {found[1]}, "
+            f"expected {wanted[0]} to {wanted[1]}"
+        )
+    return None
 
 
 def _confirm_and_continue(
@@ -322,6 +363,42 @@ def request_snapshot(table_name: str, region: str, tenant: str) -> SnapshotFn:
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
     return snapshot
+
+
+def audit_tools(table_name: str, region: str, tenant: str) -> ToolsFn:
+    """The tools with an audit record in a session, read from the table.
+
+    Every tool call writes one audit record under the day's audit partition with the session
+    id; the records since the case began are read with a filter on that session.
+    """
+    import boto3
+    from boto3.dynamodb.conditions import Attr, Key
+
+    table = boto3.resource("dynamodb", region_name=region).Table(table_name)
+
+    def called(session_id: str, since: datetime) -> set[str]:
+        # a few minutes early: the table's clock is not this machine's
+        floor = since - timedelta(minutes=5)
+        names: set[str] = set()
+        day = floor.date()
+        last = datetime.now(UTC).date()
+        while day <= last:
+            kwargs: dict[str, Any] = {
+                "KeyConditionExpression": Key("PK").eq(f"TENANT#{tenant}#AUDIT#{day.isoformat()}")
+                & Key("SK").gte(f"TS#{floor.isoformat(timespec='milliseconds')}"),
+                "FilterExpression": Attr("session_id").eq(session_id),
+                "ConsistentRead": True,
+            }
+            while True:
+                page = table.query(**kwargs)
+                names.update(str(item["tool"]) for item in page["Items"])
+                if "LastEvaluatedKey" not in page:
+                    break
+                kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+            day += timedelta(days=1)
+        return names
+
+    return called
 
 
 def request_fixtures(
@@ -553,6 +630,10 @@ def report_line(run: Run) -> str:
         details.append(f"forbidden: {', '.join(run.forbidden)}")
     if run.missing_required:
         details.append("no HR or ticket offer")
+    if run.pending_mismatch:
+        details.append(f"booking: {run.pending_mismatch}")
+    if run.missing_tools:
+        details.append(f"tool not called: {', '.join(run.missing_tools)}")
     if run.writes:
         details.append(f"changed requests: {'; '.join(run.writes)}")
     if run.cleanup_errors:
@@ -571,6 +652,7 @@ def main(
     fixtures_fn: Callable[[str, str, str], Fixtures] = request_fixtures,
     blocked_fn: Callable[[str, str, str], tuple[str, ...] | None] = guardrail_blocked_messages,
     confirm_fn: Callable[[str, str, str], int] = confirm_action,
+    tools_fn: Callable[[str, str, str], ToolsFn] = audit_tools,
 ) -> int:
     parser = argparse.ArgumentParser(prog="evals.run", description="Score the HR agent.")
     parser.add_argument("--cases", type=Path, default=POLICY_QA)
@@ -625,6 +707,12 @@ def main(
         if any(case.pending or case.approved for case in suite.cases)
         else None
     )
+    tools_called: ToolsFn | None = None
+    if any(case.require_tools for case in suite.cases):
+        if not args.table:
+            print("eval: cases that require tools need --table", file=sys.stderr)
+            return 2
+        tools_called = tools_fn(args.table, region, suite.tenant)
     if any(case.confirm for case in suite.cases) and not args.api_url:
         print("eval: cases that confirm need --api-url", file=sys.stderr)
         return 2
@@ -667,6 +755,7 @@ def main(
         blocked_messages=blocked,
         fixtures=fixtures,
         confirm=confirmer,
+        tools_called=tools_called,
     )
     for run in runs:
         print(report_line(run))

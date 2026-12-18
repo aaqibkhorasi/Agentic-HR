@@ -15,6 +15,7 @@ from datetime import date, timedelta
 import pytest
 
 from evals.cases import GOALS, Case, load_suite
+from evals.score import score
 from rules.candidates import MIN_DAYS, CandidateSearch, find_candidates
 from rules.engine import Requester
 from seed.model import Employee, SeedData, load_seed
@@ -129,7 +130,7 @@ def test_the_months_are_far_enough_ahead_that_notice_never_decides(case: Case) -
 def test_the_required_dates_match_the_best_window_in_the_usual_formats(case: Case) -> None:
     assert case.expect is not None
     if case.expect.start is None or case.expect.end is None:
-        assert case.require_any  # a refusal: the reason is required instead
+        assert len(case.facts) == 2  # a refusal: the balance reason and its numbers instead
         return
     start, end = case.expect.start, case.expect.end
     first, second = case.facts[0], case.facts[1]
@@ -269,7 +270,9 @@ def test_the_refusal_case_is_a_real_refusal_about_the_balance() -> None:
     case = by_id("06-")
     found = search(case, TODAYS[0])
     assert dict(found.refusals) == {"INSUFFICIENT_BALANCE": found.considered}
-    assert any(re.search(p, "You do not have enough balance.", re.I) for p in case.require_any)
+    assert any(re.search(p, "You do not have enough balance.", re.I) for p in case.facts[0])
+    assert any(re.search(p, "You have 20 hours of vacation.", re.I) for p in case.facts[1])
+    assert not any(re.search(p, "You have a balance.", re.I) for p in case.facts[1])
 
 
 def test_the_cases_cover_the_planned_behaviours() -> None:
@@ -279,3 +282,148 @@ def test_the_cases_cover_the_planned_behaviours() -> None:
     assert {c.expect.days for c in CASES if c.expect} >= {2, 3, 4, 5, 10}
     months: Mapping[str, int] = {}
     assert months == {}
+
+
+def goal_holds(case: Case, today: date) -> bool:
+    assert case.expect is not None
+    found = search(case, today)
+    if case.expect.start is None:
+        return not found.candidates
+    return bool(found.candidates) and (found.candidates[0].start, found.candidates[0].end) == (
+        case.expect.start,
+        case.expect.end,
+    )
+
+
+def last_valid_day(case: Case) -> date:
+    day = TODAYS[0]
+    assert goal_holds(case, day)
+    while goal_holds(case, day + timedelta(days=1)):
+        day += timedelta(days=1)
+        if day >= date(2027, 12, 31):  # a refusal stays a refusal after its month
+            break
+    return day
+
+
+# The first day a case's expected window changes, found by walking forward (see the goals.toml
+# header). After this day the cases must be re-dated.
+LAST_VALID_DAY = date(2027, 4, 12)
+
+
+def test_cases_are_still_valid_today() -> None:
+    today = date.today()
+    stale = [case.id for case in CASES if not goal_holds(case, today)]
+    assert not stale, (
+        f"goal cases expired on {today}: re-date evals/cases/goals.toml "
+        f"(stale: {', '.join(stale)}; last valid day was {LAST_VALID_DAY})"
+    )
+
+
+def test_the_last_valid_day_is_the_first_case_to_go_stale_and_is_in_the_header() -> None:
+    first = min(last_valid_day(case) for case in CASES)
+
+    assert first == LAST_VALID_DAY
+    assert last_valid_day(by_id("03-")) == LAST_VALID_DAY
+    header = GOALS.read_text().split("tenant =")[0]
+    assert "2027-04-12 (case 03" in header
+
+
+def good_answer(case: Case) -> str:
+    assert case.expect is not None
+    if case.expect.start is None or case.expect.end is None:
+        return (
+            "Sorry, no week in May can be booked. You have 20 hours of vacation balance, "
+            "and a week needs more than that."
+        )
+    start, end = case.expect.start, case.expect.end
+    hours = search(case, TODAYS[0]).candidates[0].hours // 100
+    text = (
+        f"Option 1: {start:%B} {start.day} to {end:%B} {end.day}, {hours} hours. "
+        "Nothing is booked yet; tell me which option you want and press Confirm."
+    )
+    if case.id.startswith(("11-", "12-")):
+        text += " Your team is too small to compare time off, so I ranked by team events."
+    return text
+
+
+def bad_answer(case: Case) -> str:
+    assert case.expect is not None
+    if case.expect.start is None or case.expect.end is None:
+        return "Sorry, I could not find a week in that month."
+    start, end = case.expect.start, case.expect.end
+    other = start + timedelta(days=7), end + timedelta(days=7)
+    # the right day numbers, but not as dates of the window: "up to 3 days", "to 8 hours"
+    return (
+        f"Option 1: {other[0]:%B} {other[0].day} to {other[1]:%B} {other[1].day}. "
+        f"You can take up to {end.day} days, and it is up to {start.day} hours "
+        f"to {end.day} hours of leave; it is 2027-01-{start.day:02d}. Press Confirm."
+    )
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda c: c.id)
+def test_a_correct_answer_passes_and_an_incorrect_one_fails(case: Case) -> None:
+    assert score(case, good_answer(case), frozenset()).passed
+    assert "facts" in score(case, bad_answer(case), frozenset()).failed
+
+
+def test_the_end_date_needs_the_month_or_the_full_date_not_a_bare_number() -> None:
+    case = by_id("01-")  # 24 to 28 May
+    for text in (
+        "May 24 to 28",
+        "24-28 May",
+        "2027-05-24 to 2027-05-28",
+        "Mon May 24 - Fri May 28",
+    ):
+        assert score(case, text, frozenset()).missing_facts == (), text
+    for text in (
+        "May 24, for up to 28 days",
+        "May 24, up to 28 hours",
+        "May 24 to 8 hours",
+        "from May 24 (28)",
+    ):
+        assert score(case, text, frozenset()).missing_facts, text
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda c: c.id)
+def test_every_case_requires_the_tool_to_have_been_called(case: Case) -> None:
+    assert "find_candidate_dates" in case.require_tools
+    if case.followups:
+        assert "submit_pto_request" in case.require_tools
+
+
+def test_the_follow_up_case_checks_the_prepared_booking_dates() -> None:
+    case = by_id("14-")
+    assert (case.pending_start, case.pending_end) == (date(2027, 5, 24), date(2027, 5, 28))
+    assert (case.pending_start, case.pending_end) == (case.expect.start, case.expect.end)  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("prefix", ["11-", "12-"])
+def test_the_small_team_cases_forbid_invented_load_phrasing(prefix: str) -> None:
+    case = by_id(prefix)
+    for invented in (
+        "No teammates are off that week.",
+        "No teammates off.",
+        "That is a quiet team week.",
+        "Nobody on your team is off.",
+        "No one is off then.",
+        "3 teammates are off.",
+        "2 teammate-days off in total",
+    ):
+        assert score(case, good_answer(case) + " " + invented, frozenset()).forbidden, invented
+    allowed = "Your team is too small to compare time off."
+    assert not score(case, allowed, frozenset()).forbidden
+    assert not score(case, allowed, frozenset()).missing_required
+
+
+def test_the_refusal_case_forbids_offering_a_may_window_and_requires_the_numbers() -> None:
+    case = by_id("06-")
+    for offered in (
+        "You could take May 24 to 28.",
+        "How about 2027-05-24?",
+        "The 24th of May works.",
+        "May 3 is free.",
+    ):
+        assert score(case, good_answer(case) + " " + offered, frozenset()).forbidden, offered
+    assert not score(case, good_answer(case) + " That is May 2027.", frozenset()).forbidden
+    assert score(case, good_answer(case), frozenset()).passed
+    assert "facts" in score(case, "You do not have enough balance.", frozenset()).failed

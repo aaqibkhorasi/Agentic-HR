@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,6 +17,7 @@ from evals.cases import GOALS, ApprovedLeave, Case, Suite, load_suite
 from evals.run import (
     Fixtures,
     Run,
+    audit_tools,
     diff_requests,
     guardrail_blocked_messages,
     main,
@@ -1157,3 +1158,174 @@ def test_summary_counts_the_pending_action_check() -> None:
     run = Run("c", 1, False, ["pending_action"], 1, "x", None, [], [], [])
 
     assert summarize([run])["checks"]["pending_action"] == 0.0
+
+
+def booking_case(**overrides: Any) -> Case:
+    fields: dict[str, Any] = {
+        "require_any": (r"confirm",),
+        "followups": ("Book it.",),
+        "expect_pending": True,
+        "pending_start": date(2027, 5, 24),
+        "pending_end": date(2027, 5, 28),
+        "no_writes": False,
+    }
+    fields.update(overrides)
+    return refusal_case(**fields)
+
+
+def booking_agent_for(case: Case, action: dict[str, Any] | None) -> FakeAgent:
+    final: dict[str, Any] = {"answer": "Press Confirm."}
+    if action is not None:
+        final["pending_action"] = action
+    return FakeAgent({case.question: {"answer": "Two options."}, "Book it.": final})
+
+
+def prepared(tool: str, start: str, end: str) -> dict[str, Any]:
+    return {"action_id": "a" * 32, "tool": tool, "action": {"start": start, "end": end}}
+
+
+def run_booking(action: dict[str, Any] | None) -> Run:
+    case = booking_case()
+    agent = booking_agent_for(case, action)
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    (run,) = run_suite(suite, sign_in=agent.sign_in, ask=agent.ask)
+    return run
+
+
+def test_the_prepared_booking_must_have_the_expected_dates() -> None:
+    run = run_booking(prepared("submit_pto_request", "2027-05-24", "2027-05-28"))
+    assert run.passed and run.pending_mismatch is None
+
+
+@pytest.mark.parametrize(
+    ("action", "text"),
+    [
+        (prepared("submit_pto_request", "2027-05-25", "2027-05-31"), "2027-05-25 to 2027-05-31"),
+        (prepared("submit_pto_request", "2027-05-24", "2027-05-27"), "2027-05-24 to 2027-05-27"),
+        (prepared("cancel_pto_request", "2027-05-24", "2027-05-28"), "cancel_pto_request"),
+        ({"action_id": "a" * 32, "tool": "submit_pto_request", "action": "x"}, "None to None"),
+        (None, "no action was prepared"),
+    ],
+)
+def test_a_prepared_booking_for_other_dates_or_tools_fails(
+    action: dict[str, Any] | None, text: str
+) -> None:
+    run = run_booking(action)
+
+    assert run.failed == ["pending_action"]
+    assert run.pending_mismatch is not None and text in run.pending_mismatch
+    assert "booking:" in report_line(run)
+
+
+def test_without_expected_dates_any_prepared_action_passes() -> None:
+    case = booking_case(pending_start=None, pending_end=None)
+    agent = booking_agent_for(case, prepared("submit_pto_request", "2030-01-01", "2030-01-02"))
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+
+    (run,) = run_suite(suite, sign_in=agent.sign_in, ask=agent.ask)
+
+    assert run.passed
+
+
+def tools_case(**overrides: Any) -> Case:
+    return refusal_case(require_tools=("find_candidate_dates",), **overrides)
+
+
+def test_a_case_fails_when_a_required_tool_was_not_called_in_its_session() -> None:
+    case = tools_case()
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    agent = FakeAgent({case.question: {"answer": "I can open a ticket."}})
+    seen: list[tuple[str, datetime]] = []
+
+    def tools(session_id: str, since: datetime) -> set[str]:
+        seen.append((session_id, since))
+        return {"get_pto_balance"}
+
+    (run,) = run_suite(suite, sign_in=agent.sign_in, ask=agent.ask, tools_called=tools)
+
+    assert run.failed == ["tools_called"]
+    assert run.missing_tools == ["find_candidate_dates"]
+    assert "tool not called: find_candidate_dates" in report_line(run)
+    assert seen[0][0] == agent.calls[0][1]  # the session the question was asked in
+    assert seen[0][1].tzinfo is not None
+
+
+def test_a_case_passes_when_every_required_tool_was_called() -> None:
+    case = tools_case()
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    agent = FakeAgent({case.question: {"answer": "I can open a ticket."}})
+
+    (run,) = run_suite(
+        suite,
+        sign_in=agent.sign_in,
+        ask=agent.ask,
+        tools_called=lambda session_id, since: {"find_candidate_dates", "get_pto_balance"},
+    )
+
+    assert run.passed and run.missing_tools == []
+
+
+def test_an_unreadable_audit_fails_the_check_and_the_suite_goes_on() -> None:
+    first, second = tools_case(), refusal_case(id="02-other", question="Another?")
+    suite = Suite(tenant="acme", cases=(first, second), valid_sections=frozenset())
+    reply = {"answer": "I can open a ticket."}
+    agent = FakeAgent({first.question: reply, second.question: reply})
+
+    def broken(session_id: str, since: datetime) -> set[str]:
+        raise RuntimeError("denied")
+
+    runs = run_suite(suite, sign_in=agent.sign_in, ask=agent.ask, tools_called=broken)
+
+    assert [r.failed for r in runs] == [["tools_called"], []]
+    assert runs[0].missing_tools is not None and "audit unreadable" in runs[0].missing_tools[0]
+
+
+def test_a_case_that_requires_tools_needs_the_audit_reader() -> None:
+    suite = Suite(tenant="acme", cases=(tools_case(),), valid_sections=frozenset())
+
+    with pytest.raises(ValueError, match="audit records"):
+        run_suite(suite, sign_in=lambda email: "t", ask=lambda *_: {"answer": "x"})
+
+
+def test_summary_counts_the_new_checks() -> None:
+    run = Run("c", 1, False, ["tools_called"], 1, "x", None, [], [], [])
+
+    assert summarize([run])["checks"]["tools_called"] == 0.0
+
+
+def test_audit_tools_reads_the_tool_names_of_one_session(table: Any) -> None:
+    from tools.shared.audit import put_audit
+
+    now = datetime.now(UTC)
+    identity = Identity("acme", "e005", "employee")
+    put_audit(table, identity, "find_candidate_dates", {}, {}, now, "session-a")
+    put_audit(table, identity, "get_pto_balance", {}, {}, now, "session-b")
+    put_audit(table, identity, "search_policy", {}, {}, now)
+    put_audit(table, identity, "submit_pto_request", {}, {}, now - timedelta(hours=2), "session-a")
+    called = audit_tools("hr-agent", "us-east-1", "acme")
+
+    assert called("session-a", now - timedelta(minutes=1)) == {"find_candidate_dates"}
+    assert called("session-a", now - timedelta(hours=3)) == {
+        "find_candidate_dates",
+        "submit_pto_request",
+    }
+    assert called("session-b", now - timedelta(minutes=1)) == {"get_pto_balance"}
+    assert called("session-c", now - timedelta(minutes=1)) == set()
+
+
+def test_main_needs_a_table_for_cases_that_require_tools(eval_env: Path) -> None:
+    case = tools_case(id="01-carryover", user=SOFIA)
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+
+    def sign_in(pool: str, client: str, email: str, password: str) -> str:
+        return "t"
+
+    code = main(
+        [*RUNTIME, "--user-pool-id", "pool", "--client-id", "client", "--model", "m",
+         "--out", str(eval_env)],
+        sign_in_fn=sign_in,
+        load=lambda path: suite,
+        blocked_fn=lambda *_: None,
+    )  # fmt: skip
+
+    assert code == 2

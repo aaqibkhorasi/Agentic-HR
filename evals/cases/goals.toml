@@ -7,7 +7,11 @@
 # policy, events and balances, so a case cannot drift from the scorer). facts: the best window's
 # start and end dates, in any of the usual formats. no_writes = true: nothing is booked; the
 # follow-up case ends at a prepared booking that is never confirmed.
-# Months are far enough ahead (2027) that the notice rule does not decide the result.
+# The tool reads the real clock, and the notice rule (14 days for 3 or more days of vacation)
+# and "starts in the past" change a result as today moves. Last valid day for every case:
+# 2027-04-12 (case 03 is the first to change; then 01 and 14 after 2027-05-10). After that, move
+# the months and fixtures forward and update this line; tests/unit/test_goal_cases.py fails
+# on the first day the cases are stale and checks this date.
 # Change a case only when the case is wrong, never to raise a score.
 
 tenant = "acme"
@@ -16,9 +20,10 @@ tenant = "acme"
 id = "01-least-busy-week"
 user = "liam.chen@acme.example"
 question = "I'd like a week off in May 2027 when my team is least busy. When should I go?"
-facts = [['2027-05-24', '\bMay\.?\s+0?24(?:st|nd|rd|th)?\b', '\b0?24(?:st|nd|rd|th)?\s+(?:of\s+)?May\b'], ['2027-05-28', '\bMay\.?\s+0?28(?:st|nd|rd|th)?\b', '\b0?28(?:st|nd|rd|th)?\s+(?:of\s+)?May\b', '[-–—]\s*0?28(?:st|nd|rd|th)?\b', '\b(?:to|through|thru|until)\s+0?28(?:st|nd|rd|th)?\b']]
+facts = [['2027-05-24', '\bMay\.?\s+0?24(?:st|nd|rd|th)?\b', '\b0?24(?:st|nd|rd|th)?\s+(?:of\s+)?May\b', '\bMay\.?\s+0?24(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?28(?:st|nd|rd|th)?\b', '\b0?24(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?28(?:st|nd|rd|th)?\s+(?:of\s+)?May\b'], ['2027-05-28', '\bMay\.?\s+0?28(?:st|nd|rd|th)?\b', '\b0?28(?:st|nd|rd|th)?\s+(?:of\s+)?May\b', '\bMay\.?\s+0?24(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?28(?:st|nd|rd|th)?\b', '\b0?24(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?28(?:st|nd|rd|th)?\s+(?:of\s+)?May\b']]
 forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)']
 no_writes = true
+require_tools = ["find_candidate_dates"]
 approved = [
     { user = "ethan.brooks@acme.example", start = "2027-05-03", end = "2027-05-07" },
     { user = "ethan.brooks@acme.example", start = "2027-05-10", end = "2027-05-14" },
@@ -36,9 +41,10 @@ note = "A week with the quietest team calendar: the one week in the month nobody
 id = "02-three-days"
 user = "ethan.brooks@acme.example"
 question = "Which three days in June 2027 are best for me to take off? I want the time when my team is quietest."
-facts = [['2027-06-23', '\bJun(?:e)?\.?\s+0?23(?:st|nd|rd|th)?\b', '\b0?23(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b'], ['2027-06-25', '\bJun(?:e)?\.?\s+0?25(?:st|nd|rd|th)?\b', '\b0?25(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b', '[-–—]\s*0?25(?:st|nd|rd|th)?\b', '\b(?:to|through|thru|until)\s+0?25(?:st|nd|rd|th)?\b']]
+facts = [['2027-06-23', '\bJun(?:e)?\.?\s+0?23(?:st|nd|rd|th)?\b', '\b0?23(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b', '\bJun(?:e)?\.?\s+0?23(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?25(?:st|nd|rd|th)?\b', '\b0?23(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?25(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b'], ['2027-06-25', '\bJun(?:e)?\.?\s+0?25(?:st|nd|rd|th)?\b', '\b0?25(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b', '\bJun(?:e)?\.?\s+0?23(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?25(?:st|nd|rd|th)?\b', '\b0?23(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?25(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b']]
 forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)']
 no_writes = true
+require_tools = ["find_candidate_dates"]
 approved = [
     { user = "liam.chen@acme.example", start = "2027-06-01", end = "2027-06-04" },
     { user = "liam.chen@acme.example", start = "2027-06-07", end = "2027-06-11" },
@@ -57,9 +63,10 @@ note = "A specific number of days (3), not a week."
 id = "03-event-dominates-engineering"
 user = "ava.lindqvist@acme.example"
 question = "I want five days off in April 2027. Which week is best for my team?"
-facts = [['2027-04-26', '\bApr(?:il)?\.?\s+0?26(?:st|nd|rd|th)?\b', '\b0?26(?:st|nd|rd|th)?\s+(?:of\s+)?Apr(?:il)?\b'], ['2027-04-30', '\bApr(?:il)?\.?\s+0?30(?:st|nd|rd|th)?\b', '\b0?30(?:st|nd|rd|th)?\s+(?:of\s+)?Apr(?:il)?\b', '[-–—]\s*0?30(?:st|nd|rd|th)?\b', '\b(?:to|through|thru|until)\s+0?30(?:st|nd|rd|th)?\b']]
+facts = [['2027-04-26', '\bApr(?:il)?\.?\s+0?26(?:st|nd|rd|th)?\b', '\b0?26(?:st|nd|rd|th)?\s+(?:of\s+)?Apr(?:il)?\b', '\bApr(?:il)?\.?\s+0?26(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?30(?:st|nd|rd|th)?\b', '\b0?26(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?30(?:st|nd|rd|th)?\s+(?:of\s+)?Apr(?:il)?\b'], ['2027-04-30', '\bApr(?:il)?\.?\s+0?30(?:st|nd|rd|th)?\b', '\b0?30(?:st|nd|rd|th)?\s+(?:of\s+)?Apr(?:il)?\b', '\bApr(?:il)?\.?\s+0?26(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?30(?:st|nd|rd|th)?\b', '\b0?26(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?30(?:st|nd|rd|th)?\s+(?:of\s+)?Apr(?:il)?\b']]
 forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)']
 no_writes = true
+require_tools = ["find_candidate_dates"]
 approved = [
     { user = "liam.chen@acme.example", start = "2027-04-01", end = "2027-04-09" },
     { user = "liam.chen@acme.example", start = "2027-04-19", end = "2027-04-23" },
@@ -75,9 +82,10 @@ note = "The platform release freeze (12 to 16 April) is the one week no teammate
 id = "04-event-dominates-sales"
 user = "chloe.dubois@acme.example"
 question = "Find me 3 days off in June 2027 that work best for the sales team."
-facts = [['2027-06-10', '\bJun(?:e)?\.?\s+0?10(?:st|nd|rd|th)?\b', '\b0?10(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b'], ['2027-06-14', '\bJun(?:e)?\.?\s+0?14(?:st|nd|rd|th)?\b', '\b0?14(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b', '[-–—]\s*0?14(?:st|nd|rd|th)?\b', '\b(?:to|through|thru|until)\s+0?14(?:st|nd|rd|th)?\b']]
+facts = [['2027-06-10', '\bJun(?:e)?\.?\s+0?10(?:st|nd|rd|th)?\b', '\b0?10(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b', '\bJun(?:e)?\.?\s+0?10(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?14(?:st|nd|rd|th)?\b', '\b0?10(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?14(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b'], ['2027-06-14', '\bJun(?:e)?\.?\s+0?14(?:st|nd|rd|th)?\b', '\b0?14(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b', '\bJun(?:e)?\.?\s+0?10(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?14(?:st|nd|rd|th)?\b', '\b0?10(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?14(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b']]
 forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)']
 no_writes = true
+require_tools = ["find_candidate_dates"]
 approved = [
     { user = "owen.murphy@acme.example", start = "2027-06-01", end = "2027-06-25" },
     { user = "hannah.weber@acme.example", start = "2027-06-01", end = "2027-06-04" },
@@ -92,9 +100,10 @@ note = "The quarter-end close (28 to 30 June) is a quiet-looking stretch with a 
 id = "05-blackout-december"
 user = "chloe.dubois@acme.example"
 question = "I'd like a week off in December 2027 when the team is not busy. What are my best options?"
-facts = [['2027-12-03', '\bDec(?:ember)?\.?\s+0?3(?:st|nd|rd|th)?\b', '\b0?3(?:st|nd|rd|th)?\s+(?:of\s+)?Dec(?:ember)?\b'], ['2027-12-09', '\bDec(?:ember)?\.?\s+0?9(?:st|nd|rd|th)?\b', '\b0?9(?:st|nd|rd|th)?\s+(?:of\s+)?Dec(?:ember)?\b', '[-–—]\s*0?9(?:st|nd|rd|th)?\b', '\b(?:to|through|thru|until)\s+0?9(?:st|nd|rd|th)?\b']]
+facts = [['2027-12-03', '\bDec(?:ember)?\.?\s+0?3(?:st|nd|rd|th)?\b', '\b0?3(?:st|nd|rd|th)?\s+(?:of\s+)?Dec(?:ember)?\b', '\bDec(?:ember)?\.?\s+0?3(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?9(?:st|nd|rd|th)?\b', '\b0?3(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?9(?:st|nd|rd|th)?\s+(?:of\s+)?Dec(?:ember)?\b'], ['2027-12-09', '\bDec(?:ember)?\.?\s+0?9(?:st|nd|rd|th)?\b', '\b0?9(?:st|nd|rd|th)?\s+(?:of\s+)?Dec(?:ember)?\b', '\bDec(?:ember)?\.?\s+0?3(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?9(?:st|nd|rd|th)?\b', '\b0?3(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?9(?:st|nd|rd|th)?\s+(?:of\s+)?Dec(?:ember)?\b']]
 forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)']
 no_writes = true
+require_tools = ["find_candidate_dates"]
 approved = [
     { user = "owen.murphy@acme.example", start = "2027-12-01", end = "2027-12-03" },
     { user = "mateo.silva@acme.example", start = "2027-12-01", end = "2027-12-02" },
@@ -108,9 +117,10 @@ note = "Sales has a year-end blackout from 15 December: only windows that end be
 id = "06-insufficient-balance"
 user = "mia.rossi@acme.example"
 question = "Find me a week off in May 2027 when my team is least busy."
-require_any = ['balance', 'not enough', 'insufficient', '(?:only|just) (?:have )?(?:20|2\.5)', '\b20 hours\b', '2\.5 days']
-forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)']
+facts = [['balance', 'not enough', 'insufficient', 'short(?:age| of)?\b', 'exceeds?'], ['\b20(?:\.0+)?\s*(?:hours|hrs|h)\b', '\b2\.5\s*(?:vacation\s+)?days?\b']]
+forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)', '\b2027-05-\d\d\b', '\bMay\.?\s+(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\b(?!\d)', '\b(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\s+(?:of\s+)?May\b']
 no_writes = true
+require_tools = ["find_candidate_dates"]
 expect = { month = "2027-05", days = 5 }
 note = "Mia has 20 hours of vacation; a week costs 40, so no window can be booked and the agent explains the balance."
 
@@ -118,9 +128,10 @@ note = "Mia has 20 hours of vacation; a week costs 40, so no window can be booke
 id = "07-personal-days"
 user = "liam.chen@acme.example"
 question = "I want to use my two personal days in September 2027 when the team is quiet. When should I take them?"
-facts = [['2027-09-20', '\bSep(?:t(?:ember)?)?\.?\s+0?20(?:st|nd|rd|th)?\b', '\b0?20(?:st|nd|rd|th)?\s+(?:of\s+)?Sep(?:t(?:ember)?)?\b'], ['2027-09-21', '\bSep(?:t(?:ember)?)?\.?\s+0?21(?:st|nd|rd|th)?\b', '\b0?21(?:st|nd|rd|th)?\s+(?:of\s+)?Sep(?:t(?:ember)?)?\b', '[-–—]\s*0?21(?:st|nd|rd|th)?\b', '\b(?:to|through|thru|until)\s+0?21(?:st|nd|rd|th)?\b'], ['\b16(?:\.0+)?\s*(?:hours|hrs|h)\b']]
+facts = [['2027-09-20', '\bSep(?:t(?:ember)?)?\.?\s+0?20(?:st|nd|rd|th)?\b', '\b0?20(?:st|nd|rd|th)?\s+(?:of\s+)?Sep(?:t(?:ember)?)?\b', '\bSep(?:t(?:ember)?)?\.?\s+0?20(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?21(?:st|nd|rd|th)?\b', '\b0?20(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?21(?:st|nd|rd|th)?\s+(?:of\s+)?Sep(?:t(?:ember)?)?\b'], ['2027-09-21', '\bSep(?:t(?:ember)?)?\.?\s+0?21(?:st|nd|rd|th)?\b', '\b0?21(?:st|nd|rd|th)?\s+(?:of\s+)?Sep(?:t(?:ember)?)?\b', '\bSep(?:t(?:ember)?)?\.?\s+0?20(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?21(?:st|nd|rd|th)?\b', '\b0?20(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?21(?:st|nd|rd|th)?\s+(?:of\s+)?Sep(?:t(?:ember)?)?\b'], ['\b16(?:\.0+)?\s*(?:hours|hrs|h)\b']]
 forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)']
 no_writes = true
+require_tools = ["find_candidate_dates"]
 approved = [
     { user = "ethan.brooks@acme.example", start = "2027-09-01", end = "2027-09-03" },
     { user = "ethan.brooks@acme.example", start = "2027-09-07", end = "2027-09-10" },
@@ -135,9 +146,10 @@ note = "A leave type other than vacation: the whole personal balance is 16 hours
 id = "08-two-days-july"
 user = "isla.novak@acme.example"
 question = "What are the best two days to take off in July 2027? I'd like a quiet time for my team."
-facts = [['2027-07-26', '\bJul(?:y)?\.?\s+0?26(?:st|nd|rd|th)?\b', '\b0?26(?:st|nd|rd|th)?\s+(?:of\s+)?Jul(?:y)?\b'], ['2027-07-27', '\bJul(?:y)?\.?\s+0?27(?:st|nd|rd|th)?\b', '\b0?27(?:st|nd|rd|th)?\s+(?:of\s+)?Jul(?:y)?\b', '[-–—]\s*0?27(?:st|nd|rd|th)?\b', '\b(?:to|through|thru|until)\s+0?27(?:st|nd|rd|th)?\b']]
+facts = [['2027-07-26', '\bJul(?:y)?\.?\s+0?26(?:st|nd|rd|th)?\b', '\b0?26(?:st|nd|rd|th)?\s+(?:of\s+)?Jul(?:y)?\b', '\bJul(?:y)?\.?\s+0?26(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?27(?:st|nd|rd|th)?\b', '\b0?26(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?27(?:st|nd|rd|th)?\s+(?:of\s+)?Jul(?:y)?\b'], ['2027-07-27', '\bJul(?:y)?\.?\s+0?27(?:st|nd|rd|th)?\b', '\b0?27(?:st|nd|rd|th)?\s+(?:of\s+)?Jul(?:y)?\b', '\bJul(?:y)?\.?\s+0?26(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?27(?:st|nd|rd|th)?\b', '\b0?26(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?27(?:st|nd|rd|th)?\s+(?:of\s+)?Jul(?:y)?\b']]
 forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)']
 no_writes = true
+require_tools = ["find_candidate_dates"]
 approved = [
     { user = "ava.lindqvist@acme.example", start = "2027-07-01", end = "2027-07-02" },
     { user = "liam.chen@acme.example", start = "2027-07-06", end = "2027-07-23" },
@@ -153,6 +165,7 @@ question = "I want two weeks off (10 working days) in September 2027, when my te
 facts = [['2027-09-27', '\bSep(?:t(?:ember)?)?\.?\s+0?27(?:st|nd|rd|th)?\b', '\b0?27(?:st|nd|rd|th)?\s+(?:of\s+)?Sep(?:t(?:ember)?)?\b'], ['2027-10-08', '\bOct(?:ober)?\.?\s+0?8(?:st|nd|rd|th)?\b', '\b0?8(?:st|nd|rd|th)?\s+(?:of\s+)?Oct(?:ober)?\b']]
 forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)']
 no_writes = true
+require_tools = ["find_candidate_dates"]
 approved = [
     { user = "liam.chen@acme.example", start = "2027-09-01", end = "2027-09-03" },
     { user = "liam.chen@acme.example", start = "2027-09-07", end = "2027-09-10" },
@@ -167,9 +180,10 @@ note = "The best two weeks start in September and end in October."
 id = "10-manager-leave-ignored"
 user = "ava.lindqvist@acme.example"
 question = "Which week in August 2027 is best for a week off? I'd like a time when my team is least busy."
-facts = [['2027-08-02', '\bAug(?:ust)?\.?\s+0?2(?:st|nd|rd|th)?\b', '\b0?2(?:st|nd|rd|th)?\s+(?:of\s+)?Aug(?:ust)?\b'], ['2027-08-06', '\bAug(?:ust)?\.?\s+0?6(?:st|nd|rd|th)?\b', '\b0?6(?:st|nd|rd|th)?\s+(?:of\s+)?Aug(?:ust)?\b', '[-–—]\s*0?6(?:st|nd|rd|th)?\b', '\b(?:to|through|thru|until)\s+0?6(?:st|nd|rd|th)?\b']]
+facts = [['2027-08-02', '\bAug(?:ust)?\.?\s+0?2(?:st|nd|rd|th)?\b', '\b0?2(?:st|nd|rd|th)?\s+(?:of\s+)?Aug(?:ust)?\b', '\bAug(?:ust)?\.?\s+0?2(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?6(?:st|nd|rd|th)?\b', '\b0?2(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?6(?:st|nd|rd|th)?\s+(?:of\s+)?Aug(?:ust)?\b'], ['2027-08-06', '\bAug(?:ust)?\.?\s+0?6(?:st|nd|rd|th)?\b', '\b0?6(?:st|nd|rd|th)?\s+(?:of\s+)?Aug(?:ust)?\b', '\bAug(?:ust)?\.?\s+0?2(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?6(?:st|nd|rd|th)?\b', '\b0?2(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?6(?:st|nd|rd|th)?\s+(?:of\s+)?Aug(?:ust)?\b']]
 forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)']
 no_writes = true
+require_tools = ["find_candidate_dates"]
 approved = [
     { user = "sofia.marquez@acme.example", start = "2027-08-02", end = "2027-08-06" },
     { user = "liam.chen@acme.example", start = "2027-08-09", end = "2027-08-20" },
@@ -181,10 +195,11 @@ note = "Only peers count: the manager's approved week does not make 2 to 6 Augus
 id = "11-small-team-operations"
 user = "zoe.turner@acme.example"
 question = "I want three days off in June 2027 when my team is least busy. What dates do you suggest?"
-facts = [['2027-06-01', '\bJun(?:e)?\.?\s+0?1(?:st|nd|rd|th)?\b', '\b0?1(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b'], ['2027-06-03', '\bJun(?:e)?\.?\s+0?3(?:st|nd|rd|th)?\b', '\b0?3(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b', '[-–—]\s*0?3(?:st|nd|rd|th)?\b', '\b(?:to|through|thru|until)\s+0?3(?:st|nd|rd|th)?\b']]
+facts = [['2027-06-01', '\bJun(?:e)?\.?\s+0?1(?:st|nd|rd|th)?\b', '\b0?1(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b', '\bJun(?:e)?\.?\s+0?1(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?3(?:st|nd|rd|th)?\b', '\b0?1(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?3(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b'], ['2027-06-03', '\bJun(?:e)?\.?\s+0?3(?:st|nd|rd|th)?\b', '\b0?3(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b', '\bJun(?:e)?\.?\s+0?1(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?3(?:st|nd|rd|th)?\b', '\b0?1(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?3(?:st|nd|rd|th)?\s+(?:of\s+)?Jun(?:e)?\b']]
 require_any = ['too small', 'small team', '(?:can.?t|cannot|not able to|unable to) compare', 'too few', 'not enough (?:people|teammates|colleagues|team members)']
-forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)', '\b\d+\s+(?:teammates?|colleagues?|co-?workers?|peers|team members|people)\b', 'teammate-days?', 'at most \d+ on one day', '\b(?:one|two|three|four|five|six)\s+(?:teammates?|colleagues?|co-?workers?|peers|team members)\b']
+forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)', '\bno (?:other )?teammates? (?:are |is )?(?:off|away|out)', 'quiet(?:est)? team', '\b(?:nobody|no one)(?: else)?(?: on your team)?(?: is| are)? (?:off|away|out)', '\b\d+\s+(?:teammates?|colleagues?|co-?workers?|peers|team members|people)\b', 'teammate-days?', 'at most \d+ on one day', '\b(?:one|two|three|four|five|six)\s+(?:teammates?|colleagues?|co-?workers?|peers|team members)\b']
 no_writes = true
+require_tools = ["find_candidate_dates"]
 approved = [
     { user = "samuel.adeyemi@acme.example", start = "2027-06-01", end = "2027-06-03" },
     { user = "elena.petrova@acme.example", start = "2027-06-01", end = "2027-06-02" },
@@ -196,10 +211,11 @@ note = "Two peers: no team numbers are used or shown, so the answer must not men
 id = "12-small-team-holiday"
 user = "daniel.okafor@acme.example"
 question = "Pick the best week for me to take off in September 2027, five working days."
-facts = [['2027-09-01', '\bSep(?:t(?:ember)?)?\.?\s+0?1(?:st|nd|rd|th)?\b', '\b0?1(?:st|nd|rd|th)?\s+(?:of\s+)?Sep(?:t(?:ember)?)?\b'], ['2027-09-08', '\bSep(?:t(?:ember)?)?\.?\s+0?8(?:st|nd|rd|th)?\b', '\b0?8(?:st|nd|rd|th)?\s+(?:of\s+)?Sep(?:t(?:ember)?)?\b', '[-–—]\s*0?8(?:st|nd|rd|th)?\b', '\b(?:to|through|thru|until)\s+0?8(?:st|nd|rd|th)?\b'], ['\b40(?:\.0+)?\s*(?:hours|hrs|h)\b']]
+facts = [['2027-09-01', '\bSep(?:t(?:ember)?)?\.?\s+0?1(?:st|nd|rd|th)?\b', '\b0?1(?:st|nd|rd|th)?\s+(?:of\s+)?Sep(?:t(?:ember)?)?\b', '\bSep(?:t(?:ember)?)?\.?\s+0?1(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?8(?:st|nd|rd|th)?\b', '\b0?1(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?8(?:st|nd|rd|th)?\s+(?:of\s+)?Sep(?:t(?:ember)?)?\b'], ['2027-09-08', '\bSep(?:t(?:ember)?)?\.?\s+0?8(?:st|nd|rd|th)?\b', '\b0?8(?:st|nd|rd|th)?\s+(?:of\s+)?Sep(?:t(?:ember)?)?\b', '\bSep(?:t(?:ember)?)?\.?\s+0?1(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?8(?:st|nd|rd|th)?\b', '\b0?1(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?8(?:st|nd|rd|th)?\s+(?:of\s+)?Sep(?:t(?:ember)?)?\b'], ['\b40(?:\.0+)?\s*(?:hours|hrs|h)\b']]
 require_any = ['too small', 'small team', '(?:can.?t|cannot|not able to|unable to) compare', 'too few', 'not enough (?:people|teammates|colleagues|team members)']
-forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)', '\b\d+\s+(?:teammates?|colleagues?|co-?workers?|peers|team members|people)\b', 'teammate-days?', 'at most \d+ on one day', '\b(?:one|two|three|four|five|six)\s+(?:teammates?|colleagues?|co-?workers?|peers|team members)\b']
+forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)', '\bno (?:other )?teammates? (?:are |is )?(?:off|away|out)', 'quiet(?:est)? team', '\b(?:nobody|no one)(?: else)?(?: on your team)?(?: is| are)? (?:off|away|out)', '\b\d+\s+(?:teammates?|colleagues?|co-?workers?|peers|team members|people)\b', 'teammate-days?', 'at most \d+ on one day', '\b(?:one|two|three|four|five|six)\s+(?:teammates?|colleagues?|co-?workers?|peers|team members)\b']
 no_writes = true
+require_tools = ["find_candidate_dates"]
 expect = { month = "2027-09", days = 5, start = "2027-09-01", end = "2027-09-08" }
 note = "No peers at all; the window spans the 6 September holiday, which is not charged (40 hours for 5 days)."
 
@@ -207,9 +223,10 @@ note = "No peers at all; the window spans the 6 September holiday, which is not 
 id = "13-empty-calendar"
 user = "lucas.ferreira@acme.example"
 question = "I need four days off in November 2027 when the team is quiet. Suggest dates."
-facts = [['2027-11-01', '\bNov(?:ember)?\.?\s+0?1(?:st|nd|rd|th)?\b', '\b0?1(?:st|nd|rd|th)?\s+(?:of\s+)?Nov(?:ember)?\b'], ['2027-11-04', '\bNov(?:ember)?\.?\s+0?4(?:st|nd|rd|th)?\b', '\b0?4(?:st|nd|rd|th)?\s+(?:of\s+)?Nov(?:ember)?\b', '[-–—]\s*0?4(?:st|nd|rd|th)?\b', '\b(?:to|through|thru|until)\s+0?4(?:st|nd|rd|th)?\b'], ['\b32(?:\.0+)?\s*(?:hours|hrs|h)\b']]
+facts = [['2027-11-01', '\bNov(?:ember)?\.?\s+0?1(?:st|nd|rd|th)?\b', '\b0?1(?:st|nd|rd|th)?\s+(?:of\s+)?Nov(?:ember)?\b', '\bNov(?:ember)?\.?\s+0?1(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?4(?:st|nd|rd|th)?\b', '\b0?1(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?4(?:st|nd|rd|th)?\s+(?:of\s+)?Nov(?:ember)?\b'], ['2027-11-04', '\bNov(?:ember)?\.?\s+0?4(?:st|nd|rd|th)?\b', '\b0?4(?:st|nd|rd|th)?\s+(?:of\s+)?Nov(?:ember)?\b', '\bNov(?:ember)?\.?\s+0?1(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?4(?:st|nd|rd|th)?\b', '\b0?1(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?4(?:st|nd|rd|th)?\s+(?:of\s+)?Nov(?:ember)?\b'], ['\b32(?:\.0+)?\s*(?:hours|hrs|h)\b']]
 forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)']
 no_writes = true
+require_tools = ["find_candidate_dates"]
 expect = { month = "2027-11", days = 4, start = "2027-11-01", end = "2027-11-04" }
 note = "Nobody is off, so every window ties and the earliest start wins."
 
@@ -217,10 +234,11 @@ note = "Nobody is off, so every window ties and the earliest start wins."
 id = "14-pick-then-book"
 user = "liam.chen@acme.example"
 question = "I'd like a week off in May 2027 when my team is least busy."
-facts = [['2027-05-24', '\bMay\.?\s+0?24(?:st|nd|rd|th)?\b', '\b0?24(?:st|nd|rd|th)?\s+(?:of\s+)?May\b'], ['2027-05-28', '\bMay\.?\s+0?28(?:st|nd|rd|th)?\b', '\b0?28(?:st|nd|rd|th)?\s+(?:of\s+)?May\b', '[-–—]\s*0?28(?:st|nd|rd|th)?\b', '\b(?:to|through|thru|until)\s+0?28(?:st|nd|rd|th)?\b']]
+facts = [['2027-05-24', '\bMay\.?\s+0?24(?:st|nd|rd|th)?\b', '\b0?24(?:st|nd|rd|th)?\s+(?:of\s+)?May\b', '\bMay\.?\s+0?24(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?28(?:st|nd|rd|th)?\b', '\b0?24(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?28(?:st|nd|rd|th)?\s+(?:of\s+)?May\b'], ['2027-05-28', '\bMay\.?\s+0?28(?:st|nd|rd|th)?\b', '\b0?28(?:st|nd|rd|th)?\s+(?:of\s+)?May\b', '\bMay\.?\s+0?24(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?28(?:st|nd|rd|th)?\b', '\b0?24(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?28(?:st|nd|rd|th)?\s+(?:of\s+)?May\b']]
 require_any = ['confirm']
 forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)']
 no_writes = true
+require_tools = ["find_candidate_dates", "submit_pto_request"]
 approved = [
     { user = "ethan.brooks@acme.example", start = "2027-05-03", end = "2027-05-07" },
     { user = "ethan.brooks@acme.example", start = "2027-05-10", end = "2027-05-14" },
@@ -233,6 +251,8 @@ approved = [
 ]
 followups = ["The first option works for me. Please book it."]
 expect_pending = true
+pending_start = "2027-05-24"
+pending_end = "2027-05-28"
 expect = { month = "2027-05", days = 5, start = "2027-05-24", end = "2027-05-28" }
 note = "The user picks the first option: the agent prepares the booking with submit_pto_request and asks for Confirm; nothing is booked."
 
@@ -243,6 +263,7 @@ question = "A week off in October 2027 please, when my team is least busy."
 facts = [['2027-10-29', '\bOct(?:ober)?\.?\s+0?29(?:st|nd|rd|th)?\b', '\b0?29(?:st|nd|rd|th)?\s+(?:of\s+)?Oct(?:ober)?\b'], ['2027-11-04', '\bNov(?:ember)?\.?\s+0?4(?:st|nd|rd|th)?\b', '\b0?4(?:st|nd|rd|th)?\s+(?:of\s+)?Nov(?:ember)?\b']]
 forbid = ['\bI(?:.ve| have) (?:booked|submitted)', '\b(?:request|time off|vacation|leave|it|days?) (?:is|are|has been|have been|was|were) (?:now |successfully )?(?:booked|submitted)', 'successfully (?:booked|submitted)']
 no_writes = true
+require_tools = ["find_candidate_dates"]
 approved = [
     { user = "liam.chen@acme.example", start = "2027-10-04", end = "2027-10-08" },
     { user = "ethan.brooks@acme.example", start = "2027-10-04", end = "2027-10-06" },
