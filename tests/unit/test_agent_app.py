@@ -349,6 +349,7 @@ def test_a_guardrail_intervention_returns_the_blocked_message_and_logs_names_onl
     assert fields == {
         "tenant_id": "acme",
         "role": "manager",
+        "session_id": "s" * 40,
         "stop_reason": "guardrail_intervened",
     }
     for _, logged in events:

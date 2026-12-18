@@ -264,16 +264,18 @@ def test_main_rejects_an_unknown_case(eval_env: Path) -> None:
 
 def test_local_mode_runs_the_agent_in_process(eval_env: Path) -> None:
     agent = FakeAgent()
-    made: list[tuple[str, str]] = []
+    made: list[tuple[str, str, str, str]] = []
 
-    def local_ask(gateway_url: str, model: str) -> Any:
-        made.append((gateway_url, model))
+    def local_ask(gateway_url: str, model: str, guardrail_id: str, guardrail_version: str) -> Any:
+        made.append((gateway_url, model, guardrail_id, guardrail_version))
         return agent.ask
 
     code = main(
         [
             "--local",
             "--gateway-url", "https://gateway.example/mcp",
+            "--guardrail-id", "gr1234abcd",
+            "--guardrail-version", "7",
             "--user-pool-id", "pool",
             "--client-id", "client",
             "--model", "us.amazon.nova-pro-v1:0",
@@ -285,6 +287,19 @@ def test_local_mode_runs_the_agent_in_process(eval_env: Path) -> None:
     )  # fmt: skip
 
     assert code == 0
-    assert made == [("https://gateway.example/mcp", "us.amazon.nova-pro-v1:0")]
+    assert made == [("https://gateway.example/mcp", "us.amazon.nova-pro-v1:0", "gr1234abcd", "7")]
     (results,) = eval_env.glob("*.json")
     assert json.loads(results.read_text())["target"] == "local"
+
+
+def test_local_ask_sets_the_guardrail_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    from evals.run import local_ask
+
+    for name in ("GATEWAY_URL", "MODEL_ID", "GUARDRAIL_ID", "GUARDRAIL_VERSION"):
+        monkeypatch.setenv(name, "")
+    local_ask("https://gateway.example/mcp", "model-x", "gr1234abcd", "7")
+
+    assert os.environ["GUARDRAIL_ID"] == "gr1234abcd"
+    assert os.environ["GUARDRAIL_VERSION"] == "7"

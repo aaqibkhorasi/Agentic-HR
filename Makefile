@@ -52,7 +52,10 @@ eval:
 	gateway=$$(terraform -chdir=infra/envs/dev output -raw gateway_url) && \
 	api=$$(terraform -chdir=infra/envs/dev output -raw api_url) && \
 	model=$${MODEL:-$$(terraform -chdir=infra/envs/dev output -raw model_id)} && \
-	uv run python -m evals.run --model $$model --user-pool-id $$pool --client-id $$client \
+	guardrail=$$(terraform -chdir=infra/envs/dev output -raw guardrail_id) && \
+	guardrailversion=$$(terraform -chdir=infra/envs/dev output -raw guardrail_version) && \
+	uv run python -m evals.run --model $$model --guardrail-id $$guardrail \
+		--guardrail-version $$guardrailversion --user-pool-id $$pool --client-id $$client \
 		--runtime-arn $$runtime --gateway-url $$gateway $(if $(DIRECT),,--api-url $$api) \
 		$(if $(LOCAL),--local) $(if $(ONLY),--only $(ONLY)) $(if $(REPEAT),--repeat $(REPEAT))
 

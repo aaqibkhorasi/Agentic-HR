@@ -48,6 +48,16 @@ output "gateway_url" {
   value       = module.agent.gateway_url
 }
 
+output "guardrail_id" {
+  description = "Id of the agent guardrail (make eval LOCAL=1 applies it)."
+  value       = module.agent.guardrail_id
+}
+
+output "guardrail_version" {
+  description = "Numbered guardrail version the agent applies."
+  value       = module.agent.guardrail_version
+}
+
 output "model_id" {
   description = "Inference profile the agent runs on (labels eval results)."
   value       = module.agent.model_id

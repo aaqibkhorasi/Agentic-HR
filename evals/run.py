@@ -135,10 +135,12 @@ def summarize(runs: Sequence[Run]) -> dict[str, Any]:
     }
 
 
-def local_ask(gateway_url: str, model: str) -> AskFn:
+def local_ask(gateway_url: str, model: str, guardrail_id: str, guardrail_version: str) -> AskFn:
     """Run the agent in this process, as the runtime would, with the given model."""
     os.environ["GATEWAY_URL"] = gateway_url
     os.environ["MODEL_ID"] = model
+    os.environ["GUARDRAIL_ID"] = guardrail_id
+    os.environ["GUARDRAIL_VERSION"] = guardrail_version
     from agent.app import answer
 
     def ask_locally(token: str, session_id: str, question: str) -> dict[str, Any]:
@@ -172,7 +174,7 @@ def main(
     *,
     sign_in_fn: Callable[[str, str, str, str], str] = sign_in,
     ask_fn: Callable[[str, str, str, str], dict[str, Any]] = ask,
-    local_ask_fn: Callable[[str, str], AskFn] = local_ask,
+    local_ask_fn: Callable[[str, str, str, str], AskFn] = local_ask,
     load: Callable[[Path], Suite] = load_suite,
 ) -> int:
     parser = argparse.ArgumentParser(prog="evals.run", description="Score the HR agent.")
@@ -184,12 +186,18 @@ def main(
     parser.add_argument("--api-url", default=os.environ.get("AGENTIC_HR_API_URL"))
     parser.add_argument("--runtime-arn", default=os.environ.get("AGENTIC_HR_RUNTIME_ARN"))
     parser.add_argument("--gateway-url", default=os.environ.get("AGENTIC_HR_GATEWAY_URL"))
+    parser.add_argument("--guardrail-id", default=os.environ.get("AGENTIC_HR_GUARDRAIL_ID"))
+    parser.add_argument(
+        "--guardrail-version", default=os.environ.get("AGENTIC_HR_GUARDRAIL_VERSION")
+    )
     parser.add_argument("--user-pool-id", default=os.environ.get("AGENTIC_HR_USER_POOL_ID"))
     parser.add_argument("--client-id", default=os.environ.get("AGENTIC_HR_CLIENT_ID"))
     parser.add_argument("--out", type=Path, default=RESULTS_DIR)
     args = parser.parse_args(argv)
 
-    needed = ["user_pool_id", "client_id"] + (["gateway_url"] if args.local else [])
+    needed = ["user_pool_id", "client_id"] + (
+        ["gateway_url", "guardrail_id", "guardrail_version"] if args.local else []
+    )
     missing = [f"--{name.replace('_', '-')}" for name in needed if not getattr(args, name)]
     if not args.local and not (args.api_url or args.runtime_arn):
         missing.append("--api-url or --runtime-arn")
@@ -213,7 +221,10 @@ def main(
         return sign_in_fn(args.user_pool_id, args.client_id, email, password)
 
     if args.local:
-        target, asker = "local", local_ask_fn(args.gateway_url, args.model)
+        target, asker = (
+            "local",
+            local_ask_fn(args.gateway_url, args.model, args.guardrail_id, args.guardrail_version),
+        )
     else:
         target = "api" if args.api_url else "runtime"
         url = endpoint(args.api_url, args.runtime_arn)

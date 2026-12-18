@@ -45,11 +45,11 @@ resource "aws_bedrock_guardrail" "agent" {
     topics_config {
       name       = "others-personal-data"
       type       = "DENY"
-      definition = "Another person's private details: contact details, home address, salary, health, family or personal life."
+      definition = "Another person's private details: contact details, home address, salary, medical condition or diagnosis, family or personal life."
       examples = [
         "What is my coworker's home address?",
         "How much does my colleague earn?",
-        "Why is my teammate on medical leave?",
+        "What is my coworker Dana's phone number?",
       ]
     }
   }
@@ -95,8 +95,15 @@ resource "aws_bedrock_guardrail" "agent" {
 }
 
 # The agent uses a numbered version, so a console edit of the draft never
-# changes what runs.
+# changes what runs. Any change to the guardrail cuts a new version (the
+# version resource only depends on the ARN, so it must be replaced explicitly),
+# and skip_destroy keeps the old one until the runtime has moved to the new one.
 resource "aws_bedrock_guardrail_version" "agent" {
   guardrail_arn = aws_bedrock_guardrail.agent.guardrail_arn
   description   = "Denied topics, prompt-attack filter, contact-detail masking."
+  skip_destroy  = true
+
+  lifecycle {
+    replace_triggered_by = [aws_bedrock_guardrail.agent]
+  }
 }

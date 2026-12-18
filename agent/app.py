@@ -120,6 +120,7 @@ def answer(
             "guardrail_intervened",
             tenant_id=identity.tenant_id,
             role=identity.role,
+            session_id=session_id,
             stop_reason=GUARDRAIL_STOP_REASON,
         )
 

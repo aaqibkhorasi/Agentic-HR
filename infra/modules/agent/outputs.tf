@@ -13,6 +13,16 @@ output "gateway_url" {
   value       = aws_bedrockagentcore_gateway.tools.gateway_url
 }
 
+output "guardrail_id" {
+  description = "Id of the agent guardrail."
+  value       = aws_bedrock_guardrail.agent.guardrail_id
+}
+
+output "guardrail_version" {
+  description = "Numbered guardrail version the runtime applies."
+  value       = aws_bedrock_guardrail_version.agent.version
+}
+
 output "gateway_id" {
   description = "Id of the tools gateway."
   value       = aws_bedrockagentcore_gateway.tools.gateway_id

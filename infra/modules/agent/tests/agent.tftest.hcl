@@ -691,6 +691,11 @@ run "guardrail_masks_email_and_phone_in_replies" {
 
 run "runtime_uses_the_numbered_guardrail_version" {
   assert {
+    condition     = aws_bedrock_guardrail_version.agent.skip_destroy == true
+    error_message = "Old guardrail versions must stay for rollback."
+  }
+
+  assert {
     condition     = aws_bedrockagentcore_agent_runtime.agent.environment_variables["GUARDRAIL_ID"] == "gr1234abcd"
     error_message = "The runtime needs the guardrail id."
   }
