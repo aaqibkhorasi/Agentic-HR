@@ -66,8 +66,8 @@ def test_policy_numbers_differ_from_acme(globex: SeedData, acme: SeedData) -> No
 
 
 def test_budget_defaults_and_is_read(globex: SeedData, acme: SeedData) -> None:
-    assert acme.tenant.budget_daily_tokens == 2000000
-    assert globex.tenant.budget_daily_tokens == 2000000
+    assert acme.tenant.budget_daily_tokens == 200000
+    assert globex.tenant.budget_daily_tokens == 200000
 
 
 def test_budget_is_not_a_table_item(globex: SeedData) -> None:

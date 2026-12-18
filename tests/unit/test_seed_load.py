@@ -332,9 +332,9 @@ def test_main_writes_the_budget_item(table: Any, capsys: pytest.CaptureFixture[s
     assert run() == 0
 
     item = budget_item(table)
-    assert item["daily_tokens"] == 2000000
+    assert item["daily_tokens"] == 200000
     assert item["updated_at"].endswith("Z")
-    assert "budget 2000000 tokens a day (written)" in capsys.readouterr().out
+    assert "budget 200000 tokens a day (written)" in capsys.readouterr().out
 
 
 def test_main_rerun_leaves_the_budget_alone_and_fixes_a_different_one(table: Any) -> None:
@@ -351,7 +351,7 @@ def test_main_rerun_leaves_the_budget_alone_and_fixes_a_different_one(table: Any
 
     table.put_item(Item={"PK": "TENANT#acme", "SK": "BUDGET", "daily_tokens": 5})
     run()
-    assert budget_item(table)["daily_tokens"] == 2000000
+    assert budget_item(table)["daily_tokens"] == 200000
 
 
 def test_write_budget_returns_whether_it_wrote(table: Any) -> None:
