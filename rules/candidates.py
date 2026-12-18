@@ -5,6 +5,7 @@ a window is offered only when check_request allows it; this module only scores
 the windows that pass. Lower score is better, and all numbers are integers.
 
 Score = team_load_total * 10 + event_business_days * 25; ties go to the earlier start.
+When the team load is None (a team too small to compare) it adds nothing.
 """
 
 from __future__ import annotations
@@ -33,8 +34,8 @@ class Candidate:
     end: date
     business_days: int
     hours: int  # hours x 100
-    team_load_total: int
-    team_load_max: int
+    team_load_total: int | None  # None: the team is too small to compare
+    team_load_max: int | None
     events: tuple[str, ...]
     holidays: tuple[date, ...]
     score: int
@@ -54,7 +55,7 @@ def find_candidates(
     requester: Requester,
     available_hours: int,
     existing: Sequence[tuple[date, date]],
-    team_load: Mapping[date, int],
+    team_load: Mapping[date, int] | None,
     team_events: Sequence[TeamEvent],
     month: tuple[int, int],
     days: int,
@@ -109,11 +110,15 @@ def _candidate(
     start: date,
     end: date,
     hours: int,
-    team_load: Mapping[date, int],
+    team_load: Mapping[date, int] | None,
     events: Sequence[TeamEvent],
 ) -> Candidate:
-    loads = [team_load.get(day, 0) for day in window]
-    total, peak = sum(loads), max(loads)
+    if team_load is None:
+        total: int | None = None
+        peak: int | None = None
+    else:
+        loads = [team_load.get(day, 0) for day in window]
+        total, peak = sum(loads), max(loads)
     event_days = sum(1 for day in window if any(e.covers(day) for e in events))
     names = tuple(sorted({e.name for e in events if any(e.covers(day) for day in window)}))
     holidays = tuple(
@@ -130,13 +135,17 @@ def _candidate(
         team_load_max=peak,
         events=names,
         holidays=holidays,
-        score=total * LOAD_WEIGHT + event_days * EVENT_WEIGHT,
+        score=(total or 0) * LOAD_WEIGHT + event_days * EVENT_WEIGHT,
         reason=_reason(len(window), total, peak, names, len(holidays)),
     )
 
 
-def _reason(days: int, total: int, peak: int, events: tuple[str, ...], holidays: int) -> str:
-    if total == 0:
+def _reason(
+    days: int, total: int | None, peak: int | None, events: tuple[str, ...], holidays: int
+) -> str:
+    if total is None or peak is None:
+        load = "the team is too small to compare time off"
+    elif total == 0:
         load = "no teammates are off"
     else:
         load = f"{total} teammate-days off in total, at most {peak} on one day"

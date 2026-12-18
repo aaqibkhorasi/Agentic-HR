@@ -4,9 +4,10 @@ Everyone may call it, for themselves only. Arguments: month (YYYY-MM), days (1 t
 days) and leave_type (default VACATION). Identity comes only from the interceptor's headers.
 
 The rules engine checks every window (see rules/candidates.py), so only bookable windows are
-offered. The team is the caller's peers (same manager) and the manager. Others' time off
-reaches the answer only as counts per day; no name, id or request id of another person is
-read into the reply. One audit record per call holds the inputs and counts only.
+offered. Team load is the count of the caller's peers (same manager; not the manager) with
+APPROVED leave on each day, and is used only with at least MIN_PEERS_FOR_LOAD peers. No name,
+id or request id of another person is read into the reply. One audit record per call holds
+the inputs and counts only.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from tools.shared.hours import hours
 from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
 from tools.shared.requests import (
-    ACTIVE_STATUSES,
+    APPROVED,
     active_ranges,
     employee_pk,
     employee_requests,
@@ -42,6 +43,11 @@ from tools.shared.tenant_data import tenant_table
 
 TOOL: Final = "find_candidate_dates"
 _MONTH: Final = re.compile(r"(\d{4})-(\d{2})")
+_DIGITS: Final = re.compile(r"[0-9]{1,3}")
+YEARS_BACK: Final = 1
+YEARS_AHEAD: Final = 2
+# Below this many peers the team's time off could identify a person, so it is not used.
+MIN_PEERS_FOR_LOAD: Final = 3
 
 
 class InvalidInput(ValueError):
@@ -52,13 +58,37 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _parse(args: Mapping[str, Any]) -> tuple[tuple[int, int], int, str]:
+def _days(value: Any) -> int:
+    """A whole number of days: an int, an integral float (5.0) or a digit string ("5")."""
+    if isinstance(value, bool):
+        raise ValueError
+    if isinstance(value, float):
+        if not value.is_integer():
+            raise ValueError
+        return int(value)
+    if isinstance(value, str):
+        if _DIGITS.fullmatch(value) is None:
+            raise ValueError
+        return int(value)
+    if isinstance(value, int):
+        return value
+    raise ValueError
+
+
+def _parse(args: Mapping[str, Any], today: date) -> tuple[tuple[int, int], int, str]:
     month = args.get("month")
     match = _MONTH.fullmatch(month) if isinstance(month, str) else None
-    if match is None or not 1 <= int(match.group(2)) <= 12 or int(match.group(1)) < 1:
+    if match is None or not 1 <= int(match.group(2)) <= 12:
         raise InvalidInput("month must be in YYYY-MM form")
-    days = args.get("days")
-    if type(days) is not int or not MIN_DAYS <= days <= MAX_DAYS:
+    if not today.year - YEARS_BACK <= int(match.group(1)) <= today.year + YEARS_AHEAD:
+        raise InvalidInput(
+            f"month must be from {today.year - YEARS_BACK} to {today.year + YEARS_AHEAD}"
+        )
+    try:
+        days = _days(args.get("days"))
+    except (ValueError, OverflowError):
+        days = 0
+    if not MIN_DAYS <= days <= MAX_DAYS:
         raise InvalidInput(f"days must be a whole number from {MIN_DAYS} to {MAX_DAYS}")
     leave_type = args.get("leave_type")
     if leave_type is None:
@@ -73,16 +103,10 @@ def _get(table: Any, pk: str, sk: str) -> dict[str, Any] | None:
     return dict(item) if item else None
 
 
-def team_load(
-    table: Any, identity: Identity, manager_id: str | None, first: date, last: date
-) -> dict[date, int]:
-    """People of the caller's team off on each day of [first, last]: counts, nothing else.
-
-    The team is the other people with the same manager, and the manager. Only APPROVED and
-    PENDING requests count.
-    """
+def peer_ids(table: Any, identity: Identity, manager_id: str | None) -> list[str]:
+    """The caller's peers: same manager, not the caller, not the manager."""
     if manager_id is None:
-        return {}
+        return []
     page = {
         "KeyConditionExpression": Key("PK").eq(tenant_pk(identity)) & Key("SK").begins_with("EMP#"),
         "ConsistentRead": True,
@@ -94,16 +118,25 @@ def team_load(
         if "LastEvaluatedKey" not in result:
             break
         page["ExclusiveStartKey"] = result["LastEvaluatedKey"]
-    team_ids = [
+    return [
         str(e["SK"]).removeprefix("EMP#")
         for e in employees
-        if e["SK"] != f"EMP#{identity.employee_id}"
-        and (e.get("manager_id") == manager_id or e["SK"] == f"EMP#{manager_id}")
+        if e.get("manager_id") == manager_id and e["SK"] != f"EMP#{identity.employee_id}"
     ]
+
+
+def team_load(
+    table: Any, identity: Identity, peers: list[str], first: date, last: date
+) -> dict[date, int]:
+    """Peers off on each day of [first, last]: counts, nothing else.
+
+    Only APPROVED requests count (the same visibility as the team calendar); pending requests
+    and the manager's own leave never do.
+    """
     load: dict[date, int] = {}
-    for member in team_ids:
-        for r in employee_requests(table, identity, member):
-            if r["status"] not in ACTIVE_STATUSES:
+    for member in peers:
+        for r in employee_requests(table, identity, member, starting_by=last):
+            if r["status"] != APPROVED:
                 continue
             day = max(date.fromisoformat(r["start"]), first)
             end = min(date.fromisoformat(r["end"]), last)
@@ -120,8 +153,11 @@ def _view(c: Candidate) -> dict[str, Any]:
         "business_days": c.business_days,
         "hours": c.hours,
         "hours_display": hours(c.hours),
-        "team_load_total": c.team_load_total,
-        "team_load_max": c.team_load_max,
+        **(
+            {}
+            if c.team_load_total is None
+            else {"team_load_total": c.team_load_total, "team_load_max": c.team_load_max}
+        ),
         "events": list(c.events),
         "holidays": [h.isoformat() for h in c.holidays],
         "reason": c.reason,
@@ -136,7 +172,7 @@ def find_dates(
     session_id: str | None = None,
 ) -> dict[str, Any]:
     try:
-        month, days, leave_type = _parse(args)
+        month, days, leave_type = _parse(args, now.date())
     except InvalidInput as exc:
         invalid = {"status": "INVALID_INPUT", "message": str(exc)}
         _audit(table, identity, {}, invalid, now, session_id)
@@ -151,11 +187,21 @@ def find_dates(
         _audit(table, identity, inputs, missing, now, session_id)
         return missing
 
+    approver = employee.get("manager_id") or meta["top_approver_id"]
+    if approver == identity.employee_id:
+        missing = {"status": "NOT_FOUND", "message": "No approver is set up for you. Contact HR."}
+        _audit(table, identity, inputs, missing, now, session_id)
+        return missing
+
     policy = policy_from_dict(meta["policy"])
     first = date(month[0], month[1], 1)
     # Windows may run past the month end; load is read through the longest possible window.
     last = first + timedelta(days=31 + days * 2 + 14)
-    load = team_load(table, identity, employee.get("manager_id"), first, last)
+    peers = peer_ids(table, identity, employee.get("manager_id"))
+    # With few peers, who is off would identify them: rank by team events and date only.
+    load = (
+        team_load(table, identity, peers, first, last) if len(peers) >= MIN_PEERS_FOR_LOAD else None
+    )
     search = find_candidates(
         policy,
         Requester(date.fromisoformat(employee["start_date"]), employee["department"]),

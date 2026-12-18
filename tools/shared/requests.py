@@ -85,12 +85,20 @@ def stored_result(table: Any, identity: Identity, key: str) -> dict[str, Any] | 
     return dict(item["result"]) if item else None
 
 
-def employee_requests(table: Any, identity: Identity, employee_id: str) -> list[dict[str, Any]]:
-    """The request items of one employee of the caller's tenant, oldest start first."""
+def employee_requests(
+    table: Any, identity: Identity, employee_id: str, starting_by: date | None = None
+) -> list[dict[str, Any]]:
+    """The request items of one employee of the caller's tenant, oldest start first.
+
+    With starting_by, only requests whose start is on or before that day (the sort key is
+    REQ#<start>#<id>); the caller still filters for overlap.
+    """
+    sk = Key("SK").begins_with("REQ#")
+    if starting_by is not None:
+        sk = Key("SK").between("REQ#", f"REQ#{starting_by.isoformat()}#~")
     items: list[dict[str, Any]] = []
     kwargs: dict[str, Any] = {
-        "KeyConditionExpression": Key("PK").eq(f"{tenant_pk(identity)}#EMP#{employee_id}")
-        & Key("SK").begins_with("REQ#"),
+        "KeyConditionExpression": Key("PK").eq(f"{tenant_pk(identity)}#EMP#{employee_id}") & sk,
         "ConsistentRead": True,
     }
     while True:
