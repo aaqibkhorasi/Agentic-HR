@@ -791,3 +791,41 @@ def test_main_needs_an_api_url_for_confirm_cases(eval_env: Path) -> None:
     assert go("--runtime-arn", RUNTIME_ARN) == 2
     assert go("--api-url", API_URL) == 0
     assert go.confirms == [API_URL]  # type: ignore[attr-defined]
+
+
+def test_a_repeat_confirmation_is_confirmed_once_more_then_scored() -> None:
+    again = {"action_id": "b" * 32, "tool": "submit_pto_request", "action": {}}
+    replies = iter(
+        [
+            {"answer": "Expired, press Confirm.", "pending_action": again},
+            {"answer": "It is booked."},
+        ]
+    )
+    agent = FakeAgent({BOOK.question: {"answer": "Press Confirm.", "pending_action": PENDING}})
+    agent.ask = lambda token, session, q: (  # type: ignore[method-assign]
+        agent.answers[q] if q == BOOK.question else next(replies)
+    )
+    confirmed: list[str] = []
+    suite = Suite(tenant="acme", cases=(BOOK,), valid_sections=frozenset())
+    (run,) = run_suite(
+        suite,
+        sign_in=agent.sign_in,
+        ask=agent.ask,
+        confirm=lambda t, a: confirmed.append(a) or 200,
+    )
+    assert confirmed == ["a" * 32, "b" * 32]
+    assert run.passed and run.answer == "It is booked."
+
+
+def test_confirmation_stops_after_one_more_round() -> None:
+    again = {"answer": "Press Confirm.", "pending_action": PENDING}
+    agent = FakeAgent({BOOK.question: again, "Confirmed.": again})
+    confirmed: list[str] = []
+    suite = Suite(tenant="acme", cases=(BOOK,), valid_sections=frozenset())
+    (run,) = run_suite(
+        suite,
+        sign_in=agent.sign_in,
+        ask=agent.ask,
+        confirm=lambda t, a: confirmed.append(a) or 200,
+    )
+    assert len(confirmed) == 2 and not run.passed

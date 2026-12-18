@@ -92,3 +92,8 @@ def test_chat_confirms_through_the_api_and_shows_hours() -> None:
     assert "button.disabled = true" in code  # one click, one use
     assert "value / 100" in code  # stored hundredths are shown as hours
     assert '"Confirmed."' in code
+
+
+def test_chat_reports_a_failed_reply_after_a_good_confirm() -> None:
+    code = (WEB / "chat.js").read_text()
+    assert "Confirmed, but the reply failed" in code

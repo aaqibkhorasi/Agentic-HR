@@ -228,10 +228,19 @@ def _confirm_and_continue(
     """Press Confirm on the prepared action, then send "Confirmed." in the same session."""
     if confirm is None:
         return {"error": "no confirm route (needs --api-url)"}
-    status = confirm(token, action_id)
-    if status != 200:
-        return {"error": f"confirm failed (HTTP {status})"}
-    return ask(token, session_id, "Confirmed.")
+    reply: dict[str, Any] = {}
+    for _ in range(
+        2
+    ):  # a reply that asks again (token expired) is confirmed once more, then scored
+        status = confirm(token, action_id)
+        if status != 200:
+            return {"error": f"confirm failed (HTTP {status})"}
+        reply = ask(token, session_id, "Confirmed.")
+        pending = reply.get("pending_action")
+        if not isinstance(pending, dict):
+            break
+        action_id = str(pending.get("action_id"))
+    return reply
 
 
 def percentile(values: Sequence[int], pct: int) -> int:

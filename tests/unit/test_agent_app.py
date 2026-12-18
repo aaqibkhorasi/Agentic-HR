@@ -720,3 +720,17 @@ def test_a_model_that_claims_it_booked_with_no_tool_result_has_no_pending_action
     rec.agent = lambda tools, messages: Claiming(tools, messages)  # type: ignore[method-assign]
     result = ask(rec, "book Monday")
     assert "pending_action" not in result
+
+
+@pytest.mark.parametrize("name", ["policy___search_policy", "mystery___tool", "get_pto_balance"])
+def test_only_write_tools_can_propose_an_action(name: str) -> None:
+    messages = _proposal_turn([(name, "e" * 32, {"hours": 800})])
+    assert module.pending_action(messages) is None
+
+
+@pytest.mark.parametrize(
+    "tool", ["submit_pto_request", "cancel_pto_request", "decide_request", "escalate_to_hr"]
+)
+def test_prefixed_write_tool_names_are_accepted_and_normalized(tool: str) -> None:
+    pending = module.pending_action(_proposal_turn([(f"target___{tool}", "f" * 32, {})]))
+    assert pending is not None and pending["tool"] == tool

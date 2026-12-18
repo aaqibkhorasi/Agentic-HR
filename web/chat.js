@@ -76,7 +76,11 @@ function addConfirm(config, pending) {
       } else {
         note.textContent = "Confirmed.";
         add("user", "Confirmed.");
-        await ask(config, "Confirmed.");
+        try {
+          await ask(config, "Confirmed.");
+        } catch {
+          note.textContent = "Confirmed, but the reply failed \u2014 ask again.";
+        }
       }
     } catch {
       note.textContent = "The request failed. Try again.";

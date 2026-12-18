@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -26,6 +27,8 @@ import uuid
 from collections.abc import Callable, Sequence
 from typing import Any
 
+MAX_AUTO_CONFIRMS = 2  # with --yes: confirm at most twice, then stop
+MAX_ROUNDS = 5  # interactive: a new action id each time, never more than this
 PASSWORD_ENV = "AGENTIC_HR_DEMO_PASSWORD"
 SESSION_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"
 
@@ -96,16 +99,26 @@ def confirm_action(api_url: str, token: str, action_id: str) -> int:
             return status
     except urllib.error.HTTPError as exc:
         return exc.code
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return 0  # no response at all; reported by the caller without a traceback
+
+
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def plain(value: Any) -> str:
+    """Text for the terminal: control characters (including ESC) are replaced by a space."""
+    return CONTROL.sub(" ", str(value))
 
 
 def describe_action(pending: dict[str, Any]) -> str:
     """The prepared action as lines for a person: hours shown as hours (stored x 100)."""
-    lines = [f"Action: {str(pending.get('tool', 'action')).replace('_', ' ')}"]
+    lines = [f"Action: {plain(pending.get('tool', 'action')).replace('_', ' ')}"]
     action = pending.get("action")
     for key, value in (action if isinstance(action, dict) else {}).items():
         if key == "hours" and isinstance(value, int) and not isinstance(value, bool):
             value = f"{value / 100:g}"
-        lines.append(f"  {key.replace('_', ' ')}: {value}")
+        lines.append(f"  {plain(key).replace('_', ' ')}: {plain(value)}")
     return "\n".join(lines)
 
 
@@ -123,26 +136,36 @@ def confirm_pending(
 ) -> dict[str, Any] | None:
     """Show a pending action, confirm it on a yes, and return the reply to "Confirmed."
 
-    Returns None when there is nothing to confirm or the action was not confirmed.
+    Prints each reply. Returns the last reply to "Confirmed.", or None if nothing was confirmed.
+    A reply that carries a new pending action is shown and asked about again.
     """
-    pending = result.get("pending_action")
-    if not isinstance(pending, dict):
-        return None
-    print(describe_action(pending))
-    if not api_url:
-        print("Cannot confirm without --api-url; the action was not carried out.")
-        return None
-    if not auto_yes and input_fn("Confirm? [y/N] ").strip().lower() not in ("y", "yes"):
-        print("Not confirmed; nothing was done.")
-        return None
-    status = confirm_fn(api_url, token, str(pending.get("action_id")))
-    if status == 404:
-        print("That action expired or was already used. Ask again to start over.")
-        return None
-    if status != 200:
-        print(f"Could not confirm (HTTP {status}).")
-        return None
-    return ask_fn(ask_url, token, session_id, "Confirmed.")
+    last: dict[str, Any] | None = None
+    seen: set[str] = set()
+    limit = MAX_AUTO_CONFIRMS if auto_yes else MAX_ROUNDS
+    while isinstance(pending := result.get("pending_action"), dict):
+        action_id = str(pending.get("action_id"))
+        print(describe_action(pending))
+        if not api_url:
+            print("Cannot confirm without --api-url; the action was not carried out.")
+            return last
+        if action_id in seen or len(seen) >= limit:
+            print("The action still needs confirmation; stopping. Ask again to start over.")
+            return last
+        seen.add(action_id)
+        if not auto_yes and input_fn("Confirm? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Not confirmed; nothing was done.")
+            return last
+        status = confirm_fn(api_url, token, action_id)
+        if status == 404:
+            print("That action expired or was already used. Ask again to start over.")
+            return last
+        if status != 200:
+            detail = f"HTTP {status}" if status else "no response"
+            print(f"Could not confirm ({detail}).")
+            return last
+        result = last = ask_fn(ask_url, token, session_id, "Confirmed.")
+        print(result.get("answer") or f"error: {result.get('error', 'no answer')}")
+    return last
 
 
 def main(
@@ -192,10 +215,8 @@ def main(
             confirm_fn=confirm_fn,
             input_fn=input_fn,
         )
-        if followup is not None:
-            print(followup.get("answer") or f"error: {followup.get('error', 'no answer')}")
-            if "answer" not in followup:
-                return 1
+        if followup is not None and "answer" not in followup:
+            return 1
     print(f"(session {session_id})", file=sys.stderr)
     return 0 if "answer" in result else 1
 

@@ -296,3 +296,78 @@ def test_confirm_action_posts_to_the_confirm_route(monkeypatch: pytest.MonkeyPat
     assert confirm_action("https://api.example/chat", "tok", "a" * 32) == 200
     assert seen[0].full_url == f"https://api.example/actions/{'a' * 32}/confirm"
     assert seen[0].get_header("Authorization") == "Bearer tok"
+
+
+def test_control_characters_are_stripped_before_printing() -> None:
+    text = describe_action(
+        {"tool": "escalate_to_hr", "action": {"topic": "pay\x1b[2J\x07 issue", "note": "a\rb"}}
+    )
+    assert "\x1b" not in text and "\x07" not in text and "\r" not in text
+    assert "pay [2J  issue" in text
+
+
+def test_confirm_action_survives_network_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(request: Any, timeout: int) -> Any:
+        raise urllib.error.URLError("down")
+
+    monkeypatch.setattr("urllib.request.urlopen", boom)
+    assert confirm_action("https://api.example", "tok", "a" * 32) == 0
+    monkeypatch.setattr(
+        "urllib.request.urlopen", lambda r, timeout: (_ for _ in ()).throw(TimeoutError())
+    )
+    assert confirm_action("https://api.example", "tok", "a" * 32) == 0
+
+
+def test_no_response_on_confirm_is_reported(env: None, capsys: pytest.CaptureFixture[str]) -> None:
+    run_chat(Script(confirm_status=0), ["y"])
+    assert "Could not confirm (no response)" in capsys.readouterr().out
+
+
+class Repeating(Script):
+    """Every "Confirmed." reply asks again with a new action id."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.count = 0
+
+    def ask(self, url: str, token: str, session: str, prompt: str) -> dict[str, Any]:
+        self.asked.append((session, prompt))
+        if prompt == "Confirmed.":
+            self.count += 1
+            return {
+                "answer": f"again {self.count}",
+                "pending_action": {**PENDING, "action_id": f"{self.count:032x}"},
+            }
+        return {"answer": "Press Confirm.", "pending_action": PENDING}
+
+
+def test_a_new_pending_action_after_confirmed_is_asked_again(
+    env: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = Script()
+    original = script.ask
+    replies = iter([{"answer": "Booked."}])
+
+    def ask(url: str, token: str, session: str, prompt: str) -> dict[str, Any]:
+        if prompt == "Confirmed." and script.confirmed:
+            if len(script.confirmed) == 1:
+                script.asked.append((session, prompt))
+                return {"answer": "Expired.", "pending_action": {**PENDING, "action_id": "b" * 32}}
+            script.asked.append((session, prompt))
+            return next(replies)
+        return original(url, token, session, prompt)
+
+    script.ask = ask  # type: ignore[method-assign]
+    code, prompts = run_chat(script, ["y", "y"])
+    assert code == 0
+    assert prompts == ["Confirm? [y/N] "] * 2
+    assert [c[2] for c in script.confirmed] == ["a" * 32, "b" * 32]
+    assert "Booked." in capsys.readouterr().out
+
+
+def test_with_yes_it_confirms_at_most_twice(env: None, capsys: pytest.CaptureFixture[str]) -> None:
+    script = Repeating()
+    code, prompts = run_chat(script, [], "--yes")
+    assert code == 0 and prompts == []
+    assert len(script.confirmed) == 2
+    assert "stopping" in capsys.readouterr().out

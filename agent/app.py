@@ -35,7 +35,7 @@ from strands.tools.mcp.mcp_client import ToolFilters
 from strands.types.content import Messages
 
 from agent.prompt import system_prompt
-from agent.tools_by_role import is_allowed
+from agent.tools_by_role import base_name, is_allowed
 from agent.usage import BUDGET_MESSAGE, over_budget, record_usage, tokens_from
 from auth.pre_token import InvalidIdentityError
 from tools.shared.identity import SESSION_HEADER, bearer_claims, header, identity_from_claims
@@ -59,6 +59,9 @@ THINKING_TAG: Final = re.compile(r"</?thinking\s*>", re.IGNORECASE)
 QUOTED_SECTION: Final = re.compile(r'\\?"section\\?"\s*:\s*\\?"(\d+\.\d+)\\?"')
 SEARCH_TOOL: Final = "search_policy"
 NEEDS_CONFIRMATION: Final = "NEEDS_CONFIRMATION"
+WRITE_TOOLS: Final = frozenset(
+    {"submit_pto_request", "cancel_pto_request", "decide_request", "escalate_to_hr"}
+)
 
 app = BedrockAgentCoreApp()
 history: dict[str, Messages] = {}
@@ -258,7 +261,8 @@ def pending_action(messages: Messages) -> dict[str, Any] | None:
 
     Read from tool output only, never from the model's words, so a reply that claims an action
     was prepared or done shows nothing. When one turn prepares several actions the last one is
-    returned (the earlier ones expire unused). The result is ``{action_id, tool, action}``.
+    returned (the earlier ones expire unused). Only the write tools can propose an action.
+    The result is ``{action_id, tool, action}`` with the tool name without its target prefix.
     """
     start = 0
     for index, message in enumerate(messages):
@@ -271,7 +275,7 @@ def pending_action(messages: Messages) -> dict[str, Any] | None:
         for part in message.get("content") or []:
             use = part.get("toolUse")
             if isinstance(use, dict):
-                names[str(use.get("toolUseId"))] = str(use.get("name")).rsplit("___", 1)[-1]
+                names[str(use.get("toolUseId"))] = base_name(str(use.get("name")))
             found = part.get("toolResult")
             if not isinstance(found, dict):
                 continue
@@ -285,6 +289,8 @@ def pending_action(messages: Messages) -> dict[str, Any] | None:
                 and isinstance(action, dict)
             ):
                 tool = names.get(str(found.get("toolUseId")), "")
+                if tool not in WRITE_TOOLS:
+                    continue
                 pending = {"action_id": action_id, "tool": tool, "action": action}
     return pending
 

@@ -71,6 +71,9 @@ def test_prompt_has_no_tenant_specific_content(tenant_specific: str) -> None:
         "to press confirm",
         "never say it is done at that point",
         "call the same tool again with exactly the same values",
+        "if the user declines, do nothing and say so",
+        "confirmation expired or the details changed",
+        "ask them to press confirm again",
         # dates are sent in one form
         "yyyy-mm-dd",
         # refusals come from the tool, explained with the handbook
