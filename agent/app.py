@@ -47,11 +47,14 @@ GUARDRAIL_STOP_REASON: Final = "guardrail_intervened"
 
 ACTED_ON: Final = ("BLOCKED", "ANONYMIZED")
 
-THINKING_BLOCK: Final = re.compile(r"<thinking>.*?</thinking>", re.DOTALL | re.IGNORECASE)
-THINKING_OPEN: Final = re.compile(r"<thinking>.*", re.DOTALL | re.IGNORECASE)
+THINKING_BLOCK: Final = re.compile(
+    r"<thinking\s*>(?:(?!<thinking\s*>).)*?</thinking\s*>", re.DOTALL | re.IGNORECASE
+)
+THINKING_OPEN: Final = re.compile(r"<thinking\s*>.*", re.DOTALL | re.IGNORECASE)
 EMPTY_ANSWER: Final = "Sorry, I could not put together an answer. Please try again or contact HR."
 CITATION: Final = re.compile(r"§\s*(\d+\.\d+)")
-RESULT_SECTION: Final = re.compile(r"section\W+(\d+\.\d+)", re.IGNORECASE)
+THINKING_TAG: Final = re.compile(r"</?thinking\s*>", re.IGNORECASE)
+QUOTED_SECTION: Final = re.compile(r'\\?"section\\?"\s*:\s*\\?"(\d+\.\d+)\\?"')
 SEARCH_TOOL: Final = "search_policy"
 
 app = BedrockAgentCoreApp()
@@ -170,8 +173,34 @@ def make_agent(tools: list[Any], messages: Messages) -> Any:
 
 def strip_thinking(text: str) -> str:
     """Removes the model's thinking blocks, and an unclosed one up to the end, from an answer."""
-    cleaned = THINKING_OPEN.sub("", THINKING_BLOCK.sub("", text)).strip()
+    cleaned = text
+    while True:
+        step = THINKING_BLOCK.sub("", cleaned)
+        if step == cleaned:
+            break
+        cleaned = step
+    cleaned = THINKING_TAG.sub("", THINKING_OPEN.sub("", cleaned)).strip()
     return cleaned or EMPTY_ANSWER
+
+
+def result_sections(content: Any) -> set[str]:
+    """Section ids in one search_policy toolResult's content (the ``results[].section`` values)."""
+    found: set[str] = set()
+    for part in content if isinstance(content, list) else []:
+        raw = part.get("text") if isinstance(part, dict) else None
+        data = part.get("json") if isinstance(part, dict) else None
+        if data is None and isinstance(raw, str):
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                found.update(QUOTED_SECTION.findall(raw))
+                continue
+        results = data.get("results") if isinstance(data, dict) else None
+        for hit in results if isinstance(results, list) else []:
+            section = hit.get("section") if isinstance(hit, dict) else None
+            if isinstance(section, str):
+                found.add(section)
+    return found
 
 
 def searched_sections(messages: Messages) -> set[str]:
@@ -192,7 +221,7 @@ def searched_sections(messages: Messages) -> set[str]:
             if isinstance(found, dict):
                 name = names.get(str(found.get("toolUseId")), "")
                 if name == SEARCH_TOOL or name.endswith(f"___{SEARCH_TOOL}"):
-                    sections.update(RESULT_SECTION.findall(json.dumps(found.get("content"))))
+                    sections.update(result_sections(found.get("content")))
     return sections
 
 

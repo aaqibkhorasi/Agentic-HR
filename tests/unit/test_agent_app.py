@@ -545,3 +545,46 @@ def test_a_fabricated_citation_is_logged_with_numbers_only_and_the_answer_is_unc
     logged = [f for event, f in events if event == "citation_unverified"]
     assert len(logged) == 1 and logged[0]["sections"] == ["2.9"]
     assert "Bonus" not in str(logged[0])
+
+
+def test_strip_thinking_removes_nested_stray_and_spaced_tags() -> None:
+    strip = module.strip_thinking
+    assert strip("<thinking>a<thinking>b</thinking>c</thinking>Answer.") == "Answer."
+    assert strip("Answer.</thinking>") == "Answer."
+    assert strip("<thinking >x</thinking >Answer.") == "Answer."
+    assert strip("Answer.<thinking >") == "Answer."
+
+
+def test_chunk_text_mentioning_a_section_is_not_a_returned_section() -> None:
+    body = '{"results": [{"section": "2.1", "text": "see section 5.1 and section 6.2"}]}'
+    assert module.searched_sections(_search_turn(body)) == {"2.1"}
+    assert module.unverified_citations("(§5.1)", _search_turn(body)) == ["5.1"]
+
+
+def test_json_blocks_and_unparseable_results_are_read() -> None:
+    messages = _search_turn("")
+    messages[-1]["content"][0]["toolResult"]["content"] = [
+        {"json": {"results": [{"section": "3.4", "text": "x"}]}}
+    ]
+    assert module.searched_sections(messages) == {"3.4"}
+    assert module.searched_sections(_search_turn('{"results": [{"section": "7.7", "text"')) == {
+        "7.7"
+    }
+
+
+def test_empty_and_error_search_results_return_no_sections() -> None:
+    empty = '{"results": [], "message": "No relevant policy found."}'
+    assert module.searched_sections(_search_turn(empty)) == set()
+    assert module.searched_sections(_search_turn('{"error": "query must be text"}')) == set()
+
+
+def test_search_results_from_an_earlier_turn_are_not_counted() -> None:
+    old = _search_turn('{"results": [{"section": "2.1", "text": "x"}]}')
+    messages = [
+        *old,
+        {"role": "assistant", "content": [{"text": "answer (§2.1)"}]},
+        {"role": "user", "content": [{"text": "next question"}]},
+        {"role": "assistant", "content": [{"text": "answer (§2.1)"}]},
+    ]
+    assert module.searched_sections(messages) == set()
+    assert module.unverified_citations("(§2.1)", messages) == ["2.1"]
