@@ -72,10 +72,11 @@ def upload_bundle(s3: Any, bucket: str, tenant_id: str) -> list[str]:
 def running_executions(sfn: Any, state_machine_arn: str, tenant_id: str) -> list[str]:
     """Names of RUNNING executions of this tenant's onboarding."""
     names: list[str] = []
+    pattern = re.compile(rf"{re.escape(tenant_id)}-\d{{14}}")
     paginator = sfn.get_paginator("list_executions")
     for page in paginator.paginate(stateMachineArn=state_machine_arn, statusFilter="RUNNING"):
         for execution in page["executions"]:
-            if execution["name"].startswith(f"{tenant_id}-"):
+            if pattern.fullmatch(execution["name"]):
                 names.append(execution["name"])
     return names
 
@@ -85,10 +86,15 @@ def execution_name(tenant_id: str, now: datetime | None = None) -> str:
     return f"{tenant_id}-{stamp}"
 
 
-def start_execution(sfn: Any, state_machine_arn: str, tenant_id: str) -> str:
+def refuse_if_running(sfn: Any, state_machine_arn: str, tenant_id: str) -> None:
     running = running_executions(sfn, state_machine_arn, tenant_id)
     if running:
         raise OnboardError(f"an onboarding for {tenant_id} is already running: {running[0]}")
+
+
+def start_execution(sfn: Any, state_machine_arn: str, tenant_id: str) -> str:
+    # Check-then-start is not atomic; one operator runs this, and every step is idempotent.
+    refuse_if_running(sfn, state_machine_arn, tenant_id)
     response = sfn.start_execution(
         stateMachineArn=state_machine_arn,
         name=execution_name(tenant_id),
@@ -152,6 +158,8 @@ def run_onboarding(
 ) -> int:
     check_tenant_id(tenant_id)
     load_seed(tenant_id)  # fail early on a bad local bundle
+    # Check first: a refused run must not overwrite a bundle a running execution reads.
+    refuse_if_running(sfn, state_machine_arn, tenant_id)
     keys = upload_bundle(s3, bucket, tenant_id)
     print(f"{tenant_id}: uploaded {len(keys)} files")
     arn = start_execution(sfn, state_machine_arn, tenant_id)

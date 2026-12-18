@@ -85,6 +85,16 @@ run "bundle_bucket_is_private_and_encrypted_with_the_data_key" {
   }
 
   assert {
+    condition     = aws_s3_bucket.onboarding.bucket_prefix == "agentic-hr-test-onboarding-"
+    error_message = "The bucket name must be generated from the prefix, so it is unique."
+  }
+
+  assert {
+    condition     = one(aws_s3_bucket_lifecycle_configuration.onboarding.rule).noncurrent_version_expiration[0].noncurrent_days == 30 && one(aws_s3_bucket_lifecycle_configuration.onboarding.rule).abort_incomplete_multipart_upload[0].days_after_initiation == 7
+    error_message = "Old versions expire after 30 days and stale uploads after 7."
+  }
+
+  assert {
     condition     = !aws_s3_bucket.onboarding.force_destroy
     error_message = "force_destroy is off unless the environment asks for it."
   }

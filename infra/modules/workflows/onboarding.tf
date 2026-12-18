@@ -3,14 +3,13 @@
 # activate) over a tenant bundle that the operator uploads to a private bucket.
 
 locals {
-  onboarding_name   = "${var.name_prefix}-onboarding"
-  onboarding_bucket = "${var.name_prefix}-onboarding"
+  onboarding_name = "${var.name_prefix}-onboarding"
 }
 
 # ---- bundle bucket ------------------------------------------------------
 
 resource "aws_s3_bucket" "onboarding" {
-  bucket        = local.onboarding_bucket
+  bucket_prefix = "${local.onboarding_name}-"
   force_destroy = var.onboarding_force_destroy
 }
 
@@ -45,6 +44,27 @@ resource "aws_s3_bucket_versioning" "onboarding" {
   versioning_configuration {
     status = "Enabled"
   }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "onboarding" {
+  bucket = aws_s3_bucket.onboarding.id
+
+  rule {
+    id     = "expire-old-versions"
+    status = "Enabled"
+
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = 30
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.onboarding]
 }
 
 resource "aws_s3_bucket_policy" "onboarding" {

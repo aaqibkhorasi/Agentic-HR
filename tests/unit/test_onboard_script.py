@@ -118,6 +118,25 @@ def test_another_tenant_running_does_not_block_and_prefix_is_exact() -> None:
     assert json.loads(sfn.started[0]["input"]) == {"tenant_id": "globex"}
 
 
+def test_exact_tenant_match_ignores_longer_tenant_names() -> None:
+    sfn = FakeSfn(running=["globex-corp-20260101000000", "globex-2026"])
+    assert onboard.running_executions(sfn, "arn", "globex") == []
+    sfn = FakeSfn(running=["globex-20260101000000"])
+    assert onboard.running_executions(sfn, "arn", "globex") == ["globex-20260101000000"]
+
+
+def test_a_refused_run_uploads_nothing(aws: None) -> None:
+    s3 = boto3.client("s3")
+    s3.create_bucket(Bucket=BUCKET)
+    sfn = FakeSfn(running=["globex-20260101000000"])
+
+    with pytest.raises(OnboardError, match="already running"):
+        onboard.run_onboarding("globex", BUCKET, "arn", s3, sfn, 1, 10, no_sleep)
+
+    assert "Contents" not in s3.list_objects_v2(Bucket=BUCKET)
+    assert sfn.started == []
+
+
 def test_execution_name_uses_utc_stamp() -> None:
     from datetime import UTC, datetime
 
