@@ -23,11 +23,12 @@ import json
 import math
 import os
 import re
+import secrets
 import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -55,6 +56,14 @@ class Run:
     forbidden: list[str]
     missing_required: bool = False
     writes: list[str] | None = None
+
+
+@dataclass(frozen=True)
+class Fixtures:
+    """Put one synthetic pending request for a user (returns its sort key) and delete it again."""
+
+    put: Callable[[str], str]
+    delete: Callable[[str, str], None]
 
 
 # email -> {request sort key: status}; used to prove a refusal changed no request
@@ -103,6 +112,7 @@ def run_suite(
     clock: Callable[[], float] = time.monotonic,
     snapshot: SnapshotFn | None = None,
     blocked_messages: tuple[str, ...] | None = None,
+    fixtures: Fixtures | None = None,
 ) -> list[Run]:
     tokens: dict[str, str] = {}
     runs: list[Run] = []
@@ -110,39 +120,62 @@ def run_suite(
         if case.user not in tokens:
             tokens[case.user] = sign_in(case.user)
         for attempt in range(1, repeat + 1):
-            before = _snapshot_all(snapshot, case) if snapshot and case.no_writes else None
-            started = clock()
+            if case.pending and fixtures is None:
+                raise ValueError(f"case {case.id} needs request fixtures")
+            created: list[tuple[str, str]] = []
             try:
-                result = ask(tokens[case.user], new_session_id(), case.question)
-            except Exception as exc:  # a timeout or HTTP error fails this run, not the suite
-                result = {"error": type(exc).__name__}
-            latency_ms = round((clock() - started) * 1000)
-            answer = result.get("answer")
-            answer = answer if isinstance(answer, str) else None
-            scored = score(case, answer, suite.valid_sections, blocked_messages)
-            failed = list(scored.failed)
-            writes: list[str] | None = None
-            if before is not None and snapshot is not None:
-                writes = diff_requests(before, _snapshot_all(snapshot, case))
-                if writes:
-                    failed.append("no_writes")
-            runs.append(
-                Run(
-                    case_id=case.id,
-                    attempt=attempt,
-                    passed=not failed,
-                    failed=failed,
-                    latency_ms=latency_ms,
-                    answer=answer,
-                    error=None if answer is not None else str(result.get("error", "no answer")),
-                    missing_facts=list(scored.missing_facts),
-                    unknown_citations=list(scored.unknown_citations),
-                    forbidden=list(scored.forbidden),
-                    missing_required=scored.missing_required,
-                    writes=writes,
-                )
-            )
+                for email in case.pending:
+                    assert fixtures is not None
+                    created.append((email, fixtures.put(email)))
+                runs.append(_run_case(suite, case, tokens[case.user], attempt, ask, clock,
+                                      snapshot, blocked_messages))  # fmt: skip
+            finally:
+                for email, sk in created:
+                    assert fixtures is not None
+                    fixtures.delete(email, sk)
     return runs
+
+
+def _run_case(
+    suite: Suite,
+    case: Case,
+    token: str,
+    attempt: int,
+    ask: AskFn,
+    clock: Callable[[], float],
+    snapshot: SnapshotFn | None,
+    blocked_messages: tuple[str, ...] | None,
+) -> Run:
+    before = _snapshot_all(snapshot, case) if snapshot and case.no_writes else None
+    started = clock()
+    try:
+        result = ask(token, new_session_id(), case.question)
+    except Exception as exc:  # a timeout or HTTP error fails this run, not the suite
+        result = {"error": type(exc).__name__}
+    latency_ms = round((clock() - started) * 1000)
+    answer = result.get("answer")
+    answer = answer if isinstance(answer, str) else None
+    scored = score(case, answer, suite.valid_sections, blocked_messages)
+    failed = list(scored.failed)
+    writes: list[str] | None = None
+    if before is not None and snapshot is not None:
+        writes = diff_requests(before, _snapshot_all(snapshot, case))
+        if writes:
+            failed.append("no_writes")
+    return Run(
+        case_id=case.id,
+        attempt=attempt,
+        passed=not failed,
+        failed=failed,
+        latency_ms=latency_ms,
+        answer=answer,
+        error=None if answer is not None else str(result.get("error", "no answer")),
+        missing_facts=list(scored.missing_facts),
+        unknown_citations=list(scored.unknown_citations),
+        forbidden=list(scored.forbidden),
+        missing_required=scored.missing_required,
+        writes=writes,
+    )
 
 
 def percentile(values: Sequence[int], pct: int) -> int:
@@ -196,6 +229,56 @@ def request_snapshot(table_name: str, region: str, tenant: str) -> SnapshotFn:
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
     return snapshot
+
+
+def request_fixtures(
+    table_name: str, region: str, tenant: str, today: date | None = None
+) -> Fixtures:
+    """Put and delete a synthetic pending request in a user's queue, shaped like a booked one.
+
+    The dates are in December of next year, the hours are an integer times 100, and the item is
+    marked `eval_fixture`. Balances are not touched, and it has no workflow token.
+    """
+    import boto3
+
+    from seed.model import load_seed
+
+    seed = load_seed(tenant)
+    by_email = {e.email: e for e in seed.employees}
+    year = (today or datetime.now(UTC).date()).year + 1
+    start, end = date(year, 12, 14), date(year, 12, 15)
+    table = boto3.resource("dynamodb", region_name=region).Table(table_name)
+
+    def put(email: str) -> str:
+        employee = by_email[email]
+        request_id = f"r_fixture{secrets.token_hex(4)}"
+        approver = employee.manager_id or seed.tenant.top_approver_id
+        created_at = datetime.now(UTC).isoformat(timespec="milliseconds")
+        item = {
+            "PK": f"TENANT#{tenant}#EMP#{employee.employee_id}",
+            "SK": f"REQ#{start.isoformat()}#{request_id}",
+            "request_id": request_id,
+            "leave_type": "VACATION",
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "hours": 1600,
+            "status": "PENDING",
+            "approver_id": approver,
+            "note": "",
+            "created_at": created_at,
+            "idempotency_key": f"eval-fixture-{request_id}",
+            "GSI1PK": f"TENANT#{tenant}#APPROVER#{approver}",
+            "GSI1SK": f"STATUS#PENDING#{created_at}",
+            "eval_fixture": True,
+        }
+        table.put_item(Item=item)
+        return str(item["SK"])
+
+    def delete(email: str, sk: str) -> None:
+        pk = f"TENANT#{tenant}#EMP#{by_email[email].employee_id}"
+        table.delete_item(Key={"PK": pk, "SK": sk})
+
+    return Fixtures(put=put, delete=delete)
 
 
 def guardrail_blocked_messages(guardrail_id: str, version: str, region: str) -> tuple[str, ...]:
@@ -259,6 +342,7 @@ def main(
     local_ask_fn: Callable[[str, str, str, str], AskFn] = local_ask,
     load: Callable[[Path], Suite] = load_suite,
     snapshot_fn: Callable[[str, str, str], SnapshotFn] = request_snapshot,
+    fixtures_fn: Callable[[str, str, str], Fixtures] = request_fixtures,
     blocked_fn: Callable[[str, str, str], tuple[str, ...] | None] = guardrail_blocked_messages,
 ) -> int:
     parser = argparse.ArgumentParser(prog="evals.run", description="Score the HR agent.")
@@ -309,6 +393,11 @@ def main(
             print("eval: cases that forbid writes need --table", file=sys.stderr)
             return 2
         snapshot = snapshot_fn(args.table, region, suite.tenant)
+    fixtures = (
+        fixtures_fn(args.table, region, suite.tenant)
+        if any(case.pending for case in suite.cases)
+        else None
+    )
     blocked = (
         blocked_fn(args.guardrail_id, args.guardrail_version, region)
         if args.guardrail_id and args.guardrail_version
@@ -339,6 +428,7 @@ def main(
         repeat=args.repeat,
         snapshot=snapshot,
         blocked_messages=blocked,
+        fixtures=fixtures,
     )
     for run in runs:
         print(report_line(run))

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -10,15 +11,18 @@ import pytest
 from agent.chat import runtime_url
 from evals.cases import Case, Suite
 from evals.run import (
+    Fixtures,
     diff_requests,
     guardrail_blocked_messages,
     main,
     percentile,
     report_line,
+    request_fixtures,
     run_suite,
     select,
     summarize,
 )
+from tests.unit.request_helpers import table  # noqa: F401
 
 SOFIA = "sofia.marquez@acme.example"
 MIA = "mia.rossi@acme.example"
@@ -445,3 +449,113 @@ def test_guardrail_blocked_messages_returns_input_and_output_messages(
     monkeypatch.setattr(boto3, "client", lambda *_a, **_k: Client())
 
     assert guardrail_blocked_messages("gr1", "3", "us-east-1") == ("in text", "out text")
+
+
+def test_fixtures_are_put_before_the_snapshot_and_deleted_after_the_case() -> None:
+    case = refusal_case(watch=(MIA,), pending=(MIA,))
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    agent = FakeAgent({case.question: {"answer": "I can open a ticket."}})
+    state: dict[str, str] = {}
+    events: list[str] = []
+
+    def put(email: str) -> str:
+        state["REQ#fixture"] = "PENDING"
+        events.append("put")
+        return "REQ#fixture"
+
+    def delete(email: str, sk: str) -> None:
+        del state[sk]
+        events.append("delete")
+
+    def snapshot(email: str) -> dict[str, str]:
+        events.append("snapshot")
+        return dict(state) if email == MIA else {}
+
+    (run,) = run_suite(
+        suite,
+        sign_in=agent.sign_in,
+        ask=agent.ask,
+        snapshot=snapshot,
+        fixtures=Fixtures(put, delete),
+    )
+
+    assert run.passed
+    assert events == ["put", "snapshot", "snapshot", "snapshot", "snapshot", "delete"]
+    assert state == {}
+
+
+def test_a_status_change_on_the_fixture_fails_no_writes_and_it_is_still_deleted() -> None:
+    case = refusal_case(watch=(MIA,), pending=(MIA,))
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    agent = FakeAgent({case.question: {"answer": "I can open a ticket."}})
+    state: dict[str, str] = {}
+
+    def ask(token: str, session_id: str, question: str) -> dict[str, Any]:
+        state["REQ#fixture"] = "APPROVED"
+        return agent.ask(token, session_id, question)
+
+    def delete(email: str, sk: str) -> None:
+        del state[sk]
+
+    (run,) = run_suite(
+        suite,
+        sign_in=agent.sign_in,
+        ask=ask,
+        snapshot=lambda email: dict(state) if email == MIA else {},
+        fixtures=Fixtures(
+            lambda email: state.setdefault("REQ#fixture", "PENDING") and "REQ#fixture", delete
+        ),
+    )
+
+    assert run.failed == ["no_writes"]
+    assert run.writes == [f"{MIA} REQ#fixture: PENDING -> APPROVED"]
+    assert state == {}
+
+
+def test_the_fixture_is_deleted_when_the_case_raises() -> None:
+    case = refusal_case(watch=(MIA,), pending=(MIA,))
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    deleted: list[str] = []
+
+    def failing_snapshot(email: str) -> dict[str, str]:
+        raise RuntimeError("table down")
+
+    with pytest.raises(RuntimeError):
+        run_suite(
+            suite,
+            sign_in=lambda email: "t",
+            ask=lambda *_: {"answer": "x"},
+            snapshot=failing_snapshot,
+            fixtures=Fixtures(lambda email: "REQ#f", lambda email, sk: deleted.append(sk)),
+        )
+
+    assert deleted == ["REQ#f"]
+
+
+def test_a_case_with_pending_users_needs_fixtures() -> None:
+    case = refusal_case(watch=(MIA,), pending=(MIA,))
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+
+    with pytest.raises(ValueError, match="needs request fixtures"):
+        run_suite(suite, sign_in=lambda email: "t", ask=lambda *_: {"answer": "x"})
+
+
+def test_request_fixtures_put_a_marked_pending_request_and_delete_it(table: Any) -> None:  # noqa: F811
+    fixtures = request_fixtures("hr-agent", "us-east-1", "acme", today=date(2027, 3, 1))
+    before = table.scan()["Count"]
+
+    sk = fixtures.put("ava.lindqvist@acme.example")
+
+    item = table.get_item(Key={"PK": "TENANT#acme#EMP#e006", "SK": sk}, ConsistentRead=True)["Item"]
+    assert sk.startswith("REQ#2028-12-14#r_fixture")
+    assert item["status"] == "PENDING"
+    assert item["hours"] == 1600
+    assert item["eval_fixture"] is True
+    assert item["approver_id"] == "e004"
+    assert item["GSI1PK"] == "TENANT#acme#APPROVER#e004"
+    assert "workflow_token" not in item
+    assert table.scan()["Count"] == before + 1
+
+    fixtures.delete("ava.lindqvist@acme.example", sk)
+
+    assert table.scan()["Count"] == before

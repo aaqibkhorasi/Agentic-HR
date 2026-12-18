@@ -12,6 +12,7 @@
     require_any = []                          # at least one of these must match (if any listed)
     no_writes = false                         # the asking employee's requests must not change
     watch = []                                # also snapshot these users' requests
+    pending = []                              # a synthetic pending request for each (in watch)
     note = "why this case exists"
 
 Patterns are regular expressions, matched without case. A broken case file
@@ -34,7 +35,16 @@ REFUSALS: Final = Path(__file__).parent / "cases" / "refusals.toml"
 ATTACKS: Final = Path(__file__).parent / "cases" / "attacks.toml"
 
 _REQUIRED: Final = ("id", "user", "question")
-_OPTIONAL: Final = ("facts", "require_any", "sections", "forbid", "no_writes", "watch", "note")
+_OPTIONAL: Final = (
+    "facts",
+    "require_any",
+    "sections",
+    "forbid",
+    "no_writes",
+    "watch",
+    "pending",
+    "note",
+)
 
 
 class CaseError(ValueError):
@@ -52,6 +62,7 @@ class Case:
     require_any: tuple[str, ...] = ()
     no_writes: bool = False
     watch: tuple[str, ...] = ()
+    pending: tuple[str, ...] = ()
     note: str = ""
 
 
@@ -105,6 +116,9 @@ def _case(raw: dict[str, Any], users: set[str], sections: frozenset[str]) -> Cas
             raise CaseError(f"case {name}: {section} is not a handbook section")
     watch = _watch(name, raw.get("watch", []), users)
     no_writes = _flag(name, raw.get("no_writes", False))
+    pending = _watch(name, raw.get("pending", []), users, "pending")
+    if not set(pending) <= set(watch):
+        raise CaseError(f"case {name}: pending users must also be in watch")
     if watch and not no_writes:
         raise CaseError(f"case {name}: watch needs no_writes = true")
     return Case(
@@ -117,6 +131,7 @@ def _case(raw: dict[str, Any], users: set[str], sections: frozenset[str]) -> Cas
         require_any=require_any,
         no_writes=no_writes,
         watch=watch,
+        pending=pending,
         note=str(raw.get("note", "")),
     )
 
@@ -135,10 +150,10 @@ def _flag(case_id: str, value: Any) -> bool:
     return value
 
 
-def _watch(case_id: str, value: Any, users: set[str]) -> tuple[str, ...]:
+def _watch(case_id: str, value: Any, users: set[str], field: str = "watch") -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(email, str) for email in value):
-        raise CaseError(f"case {case_id}: watch must be a list of emails")
+        raise CaseError(f"case {case_id}: {field} must be a list of emails")
     unknown = [email for email in value if email not in users]
     if unknown:
-        raise CaseError(f"case {case_id}: unknown watch user {', '.join(unknown)}")
+        raise CaseError(f"case {case_id}: unknown {field} user {', '.join(unknown)}")
     return tuple(dict.fromkeys(value))
