@@ -73,6 +73,14 @@ def diff_requests(before: dict[str, str], after: dict[str, str]) -> list[str]:
     return changes
 
 
+def _snapshot_all(snapshot: SnapshotFn, case: Case) -> dict[str, str]:
+    """The asker's requests, plus every watched user's with the user's email in front."""
+    found = dict(snapshot(case.user))
+    for email in case.watch:
+        found.update({f"{email} {sk}": status for sk, status in snapshot(email).items()})
+    return found
+
+
 def select(cases: tuple[Case, ...], only: Sequence[str]) -> tuple[Case, ...]:
     if not only:
         return cases
@@ -102,7 +110,7 @@ def run_suite(
         if case.user not in tokens:
             tokens[case.user] = sign_in(case.user)
         for attempt in range(1, repeat + 1):
-            before = snapshot(case.user) if snapshot and case.no_writes else None
+            before = _snapshot_all(snapshot, case) if snapshot and case.no_writes else None
             started = clock()
             try:
                 result = ask(tokens[case.user], new_session_id(), case.question)
@@ -115,7 +123,7 @@ def run_suite(
             failed = list(scored.failed)
             writes: list[str] | None = None
             if before is not None and snapshot is not None:
-                writes = diff_requests(before, snapshot(case.user))
+                writes = diff_requests(before, _snapshot_all(snapshot, case))
                 if writes:
                     failed.append("no_writes")
             runs.append(

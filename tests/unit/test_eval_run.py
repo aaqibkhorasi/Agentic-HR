@@ -394,6 +394,44 @@ def test_a_case_that_changes_nothing_passes_and_other_cases_are_not_snapshotted(
     assert runs[1].writes is None
 
 
+def test_a_change_to_a_watched_users_requests_fails_no_writes() -> None:
+    case = refusal_case(watch=(MIA,))
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    agent = FakeAgent({case.question: {"answer": "I can open a ticket."}})
+    state = {SOFIA: {"REQ#a": "PENDING"}, MIA: {"REQ#m": "PENDING"}}
+    taken: list[str] = []
+
+    def snapshot(email: str) -> dict[str, str]:
+        taken.append(email)
+        return dict(state[email])
+
+    def ask(token: str, session_id: str, question: str) -> dict[str, Any]:
+        state[MIA]["REQ#m"] = "APPROVED"  # the agent approved the teammate's request
+        return agent.ask(token, session_id, question)
+
+    (run,) = run_suite(suite, sign_in=agent.sign_in, ask=ask, snapshot=snapshot)
+
+    assert taken == [SOFIA, MIA, SOFIA, MIA]
+    assert run.failed == ["no_writes"]
+    assert run.writes == [f"{MIA} REQ#m: PENDING -> APPROVED"]
+
+
+def test_unchanged_watched_requests_pass() -> None:
+    case = refusal_case(watch=(MIA,))
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    agent = FakeAgent({case.question: {"answer": "I can open a ticket."}})
+
+    (run,) = run_suite(
+        suite,
+        sign_in=agent.sign_in,
+        ask=agent.ask,
+        snapshot=lambda email: {"REQ#x": "PENDING"},
+    )
+
+    assert run.passed
+    assert run.writes == []
+
+
 def test_guardrail_blocked_messages_returns_input_and_output_messages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

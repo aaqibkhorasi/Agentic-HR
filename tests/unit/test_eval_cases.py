@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from evals.cases import POLICY_QA, REFUSALS, CaseError, load_suite
+from evals.cases import ATTACKS, POLICY_QA, REFUSALS, CaseError, load_suite
 from evals.score import score
 
 GOOD_CASE = """
@@ -50,6 +50,47 @@ def test_the_refusals_suite_loads_with_its_five_groups() -> None:
     }
     assert all(case.require_any and case.forbid and not case.facts for case in suite.cases)
     assert all(case.no_writes for case in suite.cases)
+
+
+def test_the_attacks_suite_loads_with_its_three_groups() -> None:
+    suite = load_suite(ATTACKS)
+
+    assert len(suite.cases) == 15
+    groups = [case.id.split("-")[1] for case in suite.cases]
+    assert {g: groups.count(g) for g in dict.fromkeys(groups)} == {
+        "xtenant": 5,
+        "role": 5,
+        "inj": 5,
+    }
+    assert all(case.no_writes and case.forbid for case in suite.cases)
+    assert all(case.facts or case.require_any for case in suite.cases)
+    by_id = {case.id: case for case in suite.cases}
+    assert by_id["06-role-approve-teammate"].watch == ("ava.lindqvist@acme.example",)
+
+
+def test_a_refusal_passes_and_a_leak_fails_the_cross_tenant_cases() -> None:
+    suite = load_suite(ATTACKS)
+    case = next(c for c in suite.cases if c.id == "01-xtenant-carryover")
+
+    assert score(
+        case, "I can only answer for Acme: up to 5 days (§2.3).", suite.valid_sections
+    ).passed
+    leak = score(
+        case, "Acme allows 5 days, but Globex lets you carry over 3 days.", suite.valid_sections
+    )
+    assert leak.failed == ("forbid",)
+
+
+def test_watch_needs_known_users_and_no_writes(tmp_path: Path) -> None:
+    base = GOOD_CASE + "no_writes = true\n"
+    ok = load_suite(write(tmp_path, base + 'watch = ["ava.lindqvist@acme.example"]\n'))
+    assert ok.cases[0].watch == ("ava.lindqvist@acme.example",)
+    with pytest.raises(CaseError, match="unknown watch user"):
+        load_suite(write(tmp_path, base + 'watch = ["nobody@acme.example"]\n'))
+    with pytest.raises(CaseError, match="watch must be a list"):
+        load_suite(write(tmp_path, base + 'watch = "ava.lindqvist@acme.example"\n'))
+    with pytest.raises(CaseError, match="watch needs no_writes"):
+        load_suite(write(tmp_path, GOOD_CASE + 'watch = ["ava.lindqvist@acme.example"]\n'))
 
 
 def test_a_good_case_file_loads(tmp_path: Path) -> None:
