@@ -17,7 +17,9 @@ by tenant, employee and session id.
 
 from __future__ import annotations
 
+import logging
 import os
+import sys
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -34,7 +36,7 @@ from agent.prompt import system_prompt
 from agent.tools_by_role import is_allowed
 from auth.pre_token import InvalidIdentityError
 from tools.shared.identity import SESSION_HEADER, bearer_claims, header, identity_from_claims
-from tools.shared.logs import elapsed_ms, log_event
+from tools.shared.logs import elapsed_ms, log_event, logger
 
 MAX_PROMPT_CHARS: Final = 4000
 MAX_HISTORY_MESSAGES: Final = 40
@@ -45,6 +47,24 @@ ACTED_ON: Final = ("BLOCKED", "ANONYMIZED")
 
 app = BedrockAgentCoreApp()
 history: dict[str, Messages] = {}
+
+
+def send_logs_to_stdout() -> None:
+    """Writes the agent's structured log lines to stdout, which the runtime ships to CloudWatch.
+
+    Lambda gives the root logger a handler, so the tools' lines reach CloudWatch; the runtime
+    does not, and without a handler Python drops INFO lines. The handler is added once, and the
+    logger stops propagating so a root handler, if one appears, does not write each line twice.
+    """
+    if not any(getattr(h, "agentic_hr_stdout", False) for h in logger.handlers):
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        handler.agentic_hr_stdout = True  # type: ignore[attr-defined]
+        logger.addHandler(handler)
+    logger.propagate = False
+
+
+send_logs_to_stdout()
 
 
 class GuardrailTrace:

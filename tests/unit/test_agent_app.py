@@ -467,3 +467,12 @@ def test_a_normal_turn_logs_no_intervention(monkeypatch: pytest.MonkeyPatch) -> 
     ask(Recorder(), "how many days do I have?")
 
     assert events == ["agent_turn"]
+
+
+def test_agent_log_lines_reach_stdout() -> None:
+    # The runtime gives the root logger no handler, so the agent adds its own to stdout.
+    module.send_logs_to_stdout()
+    module.send_logs_to_stdout()
+    stdout_handlers = [h for h in module.logger.handlers if getattr(h, "agentic_hr_stdout", False)]
+    assert len(stdout_handlers) == 1
+    assert module.logger.propagate is False
