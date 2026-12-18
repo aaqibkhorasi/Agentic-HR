@@ -50,6 +50,16 @@ def cost_micro_usd(tokens_in: int, tokens_out: int, price_in: int, price_out: in
     return -(-(tokens_in * price_in + tokens_out * price_out) // 1000)
 
 
+def _error_code(exc: BaseException) -> str:
+    """The AWS error code of a failed call (never its message), else the exception type."""
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        code = response.get("Error", {}).get("Code")
+        if isinstance(code, str) and code:
+            return code
+    return type(exc).__name__
+
+
 def _price(name: str) -> int:
     return int(os.environ.get(name, "0"))
 
@@ -75,7 +85,7 @@ def over_budget(identity: Identity, *, table: Any = None, now: datetime | None =
         total = int(used.get("input_tokens", 0)) + int(used.get("output_tokens", 0))
         exceeded = total >= int(budget)
     except Exception as exc:  # noqa: BLE001 - a soft quota must never break the turn
-        log_event("budget_check_failed", tenant_id=identity.tenant_id, error=type(exc).__name__)
+        log_event("budget_check_failed", tenant_id=identity.tenant_id, error=_error_code(exc))
         return False
     if exceeded:
         log_event("budget_exceeded", tenant_id=identity.tenant_id)
@@ -107,7 +117,7 @@ def record_usage(
             ExpressionAttributeValues={":i": tokens_in, ":o": tokens_out, ":one": 1, ":c": cost},
         )
     except Exception as exc:  # noqa: BLE001
-        log_event("usage_write_failed", tenant_id=identity.tenant_id, error=type(exc).__name__)
+        log_event("usage_write_failed", tenant_id=identity.tenant_id, error=_error_code(exc))
 
 
 def tokens_from(metrics: Any) -> tuple[int, int]:

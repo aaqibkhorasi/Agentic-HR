@@ -57,7 +57,7 @@ resource "aws_iam_role_policy" "data_agent" {
           "ForAllValues:StringLike" = {
             "dynamodb:LeadingKeys" = ["TENANT#$${aws:PrincipalTag/tenant_id}"]
           }
-          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["daily_tokens"] }
+          "ForAllValues:StringEquals" = { "dynamodb:Attributes" = ["PK", "SK", "daily_tokens"] }
         }
       },
       {

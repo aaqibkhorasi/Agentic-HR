@@ -253,3 +253,25 @@ def test_a_broken_usage_table_does_not_fail_the_turn(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(usage, "log_event", lambda *a, **k: None)
 
     assert ask(Recorder()) == {"answer": "answer to hello"}
+
+
+class DeniedTable:
+    def get_item(self, **_: Any) -> Any:
+        from botocore.exceptions import ClientError
+
+        raise ClientError(
+            {"Error": {"Code": "AccessDeniedException", "Message": "secret detail"}}, "GetItem"
+        )
+
+
+def test_a_denied_budget_read_logs_the_aws_error_code_not_the_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(usage, "log_event", lambda e, **f: events.append((e, f)))
+
+    assert over_budget(ACME, table=DeniedTable()) is False
+
+    assert events == [
+        ("budget_check_failed", {"tenant_id": "acme", "error": "AccessDeniedException"})
+    ]

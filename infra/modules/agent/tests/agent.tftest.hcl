@@ -788,8 +788,8 @@ run "agent_meters_usage_through_its_own_data_role" {
   assert {
     condition = [
       for s in jsondecode(aws_iam_role_policy.data_agent.policy).Statement : s.Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"] if s.Sid == "ReadBudget"
-    ] == [["daily_tokens"]] && alltrue([
-      for s in jsondecode(aws_iam_role_policy.data_agent.policy).Statement : s.Condition.Null["dynamodb:Attributes"] == "false" if s.Sid == "ReadBudget"
+      ] == [["PK", "SK", "daily_tokens"]] && alltrue([
+        for s in jsondecode(aws_iam_role_policy.data_agent.policy).Statement : s.Condition.Null["dynamodb:Attributes"] == "false" if s.Sid == "ReadBudget"
     ])
     error_message = "The budget read must name daily_tokens, and a read without a projection is denied."
   }
