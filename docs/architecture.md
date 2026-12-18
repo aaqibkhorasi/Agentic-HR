@@ -219,6 +219,8 @@ These six items cover what breaks agents in production: unwanted actions, risky 
 | P5. HR admin console | HR can fix things and see why the agent acted | Balance adjustments with a required reason (audited); policy upload with indexing status; per-conversation trace of tools called, results and cited sections |
 | P6. Data privacy lifecycle | Data is kept only as long as needed | DynamoDB TTL on conversations; employee deletion removes rows, vector chunks and log references; tenant offboarding with a verification report |
 
+Measured ceiling today: about 0.2 turns/s, set by the account's Bedrock quota for Nova Pro (50 model requests a minute, 3 to 4 per turn); above it turns hit the 30 s API Gateway limit and still run and cost money. P3 and a quota increase address it (see the README load test).
+
 Smaller real-world details: approval delegation when a manager is away, holidays and time zones per tenant, half days, a nightly accrual job, and thumbs-down answers turned into new eval cases.
 
 ## Evals and tests
@@ -272,7 +274,7 @@ The gateway lists every tool to every role and the interceptor does not filter b
 
 - Unit tests for each tool Lambda and the rules engine (pytest, moto for DynamoDB).
 - Integration tests against a dev stack.
-- Load test: 50 tenants, 5,000 employees, report p95 latency and cost per request.
+- Load test (run 2026-12-18): 50 tenants and 5,000 employees in the data, 100 sign-in users (a chat needs a signed-in user; more users would not change latency or cost), read-only questions, p50/p95/p99 latency and cost per metered turn. At 0.2 turns/s all 60 turns answered (p95 14.5 s); at 2 turns/s Bedrock throttling pushed turns past the 30 s API Gateway limit. Numbers in the [README](../README.md#load-test).
 
 ## Repo layout
 
@@ -334,7 +336,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 **Week 4: Production polish**
 
 - [x] Dashboard, alarms, cost per tenant
-- [ ] Load test and numbers in README
+- [x] Load test and numbers in README
 - [ ] ADRs, architecture diagram, 3-minute demo video
 - [ ] dev.to post
 

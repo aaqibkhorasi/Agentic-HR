@@ -24,6 +24,9 @@ make ingest TENANT=acme  # embed the Acme handbook into the dev policy index
 make build         # build dist/agent.zip and dist/tools.zip (before terraform plan)
 make chat EMAIL=sofia.marquez@acme.example Q="How much vacation can I carry over?"  # through the chat API (DIRECT=1: runtime)
 make chat EMAIL=liam.chen@acme.example Q="Book April 5 to 9 2027 off as vacation"  # prints a session id; confirm with Q="Yes" SESSION=<that id>
+make load-setup    # create the 50 synthetic load tenants in dev (see Load test)
+make load-test     # drive the dev chat API at a fixed rate (RATE, DURATION, MAXFLIGHT)
+make load-clean    # remove everything the load test created
 make eval          # score the dev agent through the chat API (SUITE=refusals, ONLY="01 17", REPEAT=3, DIRECT=1, LOCAL=1 MODEL=...)
 make diagrams      # rebuild docs/diagrams from their Mermaid sources (draw.io desktop)
 make lint          # ruff check, ruff format --check, mypy
@@ -109,7 +112,7 @@ With the guardrail on, policy Q&A latency rose from p50 4.5 s / p95 6.3 s to 6.9
 
 Model cost only, estimated from the tokens each turn used at the Nova Pro on-demand prices the agent is configured with: 800 micro-dollars per 1,000 input tokens and 3,200 per 1,000 output tokens (1 USD = 1,000,000 micro-dollars). The agent adds every turn to the tenant's Usage item (`TENANT#<t>#USAGE#<yyyy-mm>` / `DAY#<dd>`, UTC), so cost per tenant per day is a table read. Design: [usage and budget diagram](docs/diagrams/usage-and-budget.drawio.png).
 
-**Cost per chat turn: about $0.0045** (4,543 micro-dollars, 5.2k tokens). Measured on 2026-12-18 from the dev table's Usage items for that UTC day: acme 39 requests, 178,688 micro-dollars, 206,689 tokens; globex 5 requests, 21,204 micro-dollars, 23,706 tokens; together 44 requests, 199,892 micro-dollars, 230,395 tokens, which is 4,543 micro-dollars and 5,236 tokens per request. The sample is a mix of eval runs and integration tests, so it leans toward policy questions with search; it is a small sample, not a load test. Bedrock Guardrails charges per text unit for the input check and the model replies; that is excluded from these figures.
+**Cost per chat turn: about $0.0045** (4,543 micro-dollars, 5.2k tokens). Measured on 2026-12-18 from the dev table's Usage items for that UTC day: acme 39 requests, 178,688 micro-dollars, 206,689 tokens; globex 5 requests, 21,204 micro-dollars, 23,706 tokens; together 44 requests, 199,892 micro-dollars, 230,395 tokens, which is 4,543 micro-dollars and 5,236 tokens per request. The sample is a mix of eval runs and integration tests, so it leans toward policy questions with search; it is a small sample, not a load test; the [load test](#load-test) has a cleaner figure for read-only turns. Bedrock Guardrails charges per text unit for the input check and the model replies; that is excluded from these figures.
 
 **Cost per PTO request, end to end: about $0.011** (11,322 micro-dollars, 13.2k tokens, 3 turns). Measured on 2026-12-18 with one Globex employee in one session through `make chat`, reading the tenant's Usage item before and after each turn: ask the vacation balance (3,237 micro-dollars), ask for one vacation day on a named future Tuesday (3,858; the agent submitted the request in this turn, so the request was pending with 8 hours held), and a follow-up "yes, please submit it" (4,227; no new request was created, the agent repeated the stored answer). Without that redundant third turn it is about $0.007 (7,095). Cancelling the request ("cancel request r_...") was a fourth turn costing 4,535 micro-dollars; it is not included in the $0.011. The cancel restored the balance (vacation 176.00 hours available, 0 pending, the same as before) and the request is cancelled, so no test data is left behind. Lambda, DynamoDB, Step Functions and API Gateway cost per request is assumed to be well under a cent at this scale; it was not measured and is not included.
 
@@ -125,6 +128,29 @@ terraform -chdir=infra/envs/dev output dashboard_url    # open in the browser (s
 ```
 
 Alarms (tool error rate, failed Step Functions executions, Lambda errors per function, a tenant over its budget) publish to the SNS topic `<prefix>-alarms` (`terraform -chdir=infra/envs/dev output alarm_topic_arn`). To get them by email, set the `alarm_email` variable for the environment (in a gitignored `*.tfvars` file, for example `alarm_email = "you@example.com"`), apply, and confirm the subscription mail.
+
+## Load test
+
+`make load-test` drives the deployed chat API at a fixed rate with synthetic users and reports latency, outcomes and cost. Data: 50 synthetic tenants with 100 employees each, so 5,000 employees (20,050 items including balances), a 2,000,000 token daily budget per tenant, and one handbook indexed per tenant (1,800 vectors in the shared index, next to acme and globex). Only 2 users per tenant can sign in (100 Cognito users): a chat needs a signed-in user, and more users would not change latency or cost. Each request is one read-only question (policy question, balance, or my requests) in a fresh session. Nothing is booked, so balances stay intact and write-path latency under load is not measured. Model: Nova Pro (`us.amazon.nova-pro-v1:0`) through the cross-region profile.
+
+| Run (2026-12-18) | Offered | Result | Latency of answers p50 / p95 / p99 | Cost per metered turn |
+| --- | --- | --- | --- | --- |
+| Steady | 0.2 turns/s for 300 s, max 10 in flight | 60 started, 60 ok | 7.75 s / 14.50 s / 17.13 s | 4,053 micro-dollars (about $0.0041; 4,526 input and 134 output tokens) |
+| Saturation | 2 turns/s for 300 s, max 20 in flight | 243 started, 357 skipped at the cap, 74 ok, 169 HTTP 503 after about 30 s | 10.2 s / 27.6 s / 28.0 s (74 ok answers) | not published (see below) |
+
+Steady run by question kind (p50 / p95): policy 8.28 s / 16.40 s, balance 7.80 s / 10.57 s, my requests 7.21 s / 10.37 s. Cost excludes Bedrock Guardrails, as in [Cost](#cost). It is close to the 4,543 micro-dollars measured in Cost.
+
+**The ceiling is about 0.2 turns/s (12 to 15 turns a minute).** The saturation run failed because Bedrock throttled the model (`ModelThrottledException` in the runtime logs): the account's cross-region quota for Nova Pro is 50 model requests a minute and a turn makes about 3 to 4 model calls. The agent framework retries with backoff, so turns inside the runtime took p50 57 s, p95 179 s and up to 279 s, while the API Gateway HTTP API gives up on the integration after 30 s and returns 503. Those turns kept running and were metered: 184 metered turns against 74 answers delivered, so users pay for answers they never see. The cost per turn of that run (2,905 micro-dollars) was read before late usage writes landed, so it is not a cost figure.
+
+Not done yet, and listed as next steps: ask for a Bedrock quota increase (an account request), and the week-6 failure handling item (P3): answer "busy, try again" quickly instead of a 30 s 503, cap retries, and fall back to another model.
+
+```sh
+make load-setup                                       # create the tenants, users and handbooks (needs AGENTIC_HR_DEMO_PASSWORD)
+make load-test RATE=0.2 DURATION=300 MAXFLIGHT=10     # defaults: 2 turns/s, 300 s, 20 in flight
+make load-clean                                       # delete the load items, vectors, users and groups
+```
+
+Results are written to `loadtest/results/` (gitignored). After a run, the runner waits until the usage totals stop changing and flags the cost as a lower bound if they never do. After a run that had timeouts, run `make load-clean` once, then again a minute or two later: turns that outlive the 503 still write usage and audit items. Limits: the settle check can declare the totals stable early if a slow turn writes nothing for 15 s, and tokens are fetched once (Cognito access tokens last 1 hour), so a run longer than that would see 401s.
 
 ## Design
 
