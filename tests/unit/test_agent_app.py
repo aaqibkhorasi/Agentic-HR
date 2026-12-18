@@ -88,7 +88,7 @@ class QuietTable:
 
 @pytest.fixture(autouse=True)
 def _no_usage_table(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("agent.usage.usage_table", lambda identity: QuietTable())
+    monkeypatch.setattr("tools.shared.usage.usage_table", lambda identity: QuietTable())
 
 
 def ask(rec: Recorder, prompt: str, token: str = TOKEN, session: str = "s" * 40) -> dict[str, Any]:

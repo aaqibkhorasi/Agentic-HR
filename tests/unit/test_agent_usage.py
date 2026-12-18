@@ -14,12 +14,12 @@ import pytest
 from moto import mock_aws
 
 from agent import app as module
-from agent import usage
 from agent.app import answer
 from agent.usage import BUDGET_MESSAGE, cost_micro_usd, over_budget, record_usage, tokens_from
 from auth.pre_token import Identity
 from tests.unit.test_agent_app import FakeAgent, Recorder
 from tests.unit.tool_helpers import SOFIA_CLAIMS, bearer
+from tools.shared import usage
 
 ACME = Identity("acme", "e005", "employee")
 NOW = datetime(2027, 3, 9, 23, 59, tzinfo=UTC)
