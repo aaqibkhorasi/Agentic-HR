@@ -6,6 +6,14 @@ employees.json, handbook.md) is read from s3://$BUNDLE_BUCKET/tenants/<tenant_id
 Steps run in this order and each one is safe to run again:
 validate, write_records, create_users, index_handbook, set_budget, activate.
 
+What a rerun may change (write_records), per record type:
+- tenant META (policy, name, ...) and employee profiles (EMP#): updated to match the bundle;
+  META status and onboarded_at are kept.
+- balances (BAL#): created once, never overwritten, so a rerun cannot undo hours that
+  the tools have booked, held as pending or approved. Existing balances count as unchanged.
+- requests, idempotency and audit records: written only by the tools, never touched here.
+Removed employees are not removed: onboarding adds and updates only.
+
 Each step returns a small JSON-safe dict of counts and ids, never names, emails
 or passwords. Failures raise an OnboardingError subclass, so the Fail state shows
 the error name. Users are created with no password and no message.

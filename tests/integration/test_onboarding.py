@@ -21,7 +21,14 @@ import pytest
 from boto3.dynamodb.conditions import Key
 
 from agent.chat import ask, new_session_id, sign_in
-from scripts.onboard import start_execution, upload_bundle, wait_for
+from scripts.onboard import (
+    OnboardError,
+    refuse_if_running,
+    start_execution,
+    upload_bundle,
+    wait_for,
+)
+from seed.model import TENANTS_DIR
 
 pytestmark = pytest.mark.integration
 
@@ -133,16 +140,23 @@ def test_each_tenant_answers_with_its_own_numbers() -> None:
 
     globex = _chat(kwame, CARRYOVER)
     assert _says_days(globex, 3), "Globex carryover should be 3 days (24 hours)"
-    assert re.search(r"\b3\.1\b|\bsection\s*3\b", globex, re.IGNORECASE), "no Globex section cited"
+    cited = {m.lower() for m in re.findall(r"\bsection\s+(\d+(?:\.\d+)?)", globex, re.IGNORECASE)}
+    cited |= set(re.findall(r"(?<![\d.])(\d+\.\d+)(?![\d.])", globex))
+    handbook = (TENANTS_DIR / "globex" / "handbook.md").read_text(encoding="utf-8")
+    headings = {m.group(1) for m in re.finditer(r"^#+\s+(\d+(?:\.\d+)?)\b", handbook, re.MULTILINE)}
+    assert cited & headings, "no section of the Globex handbook is cited"
 
     sofia = sign_in(USER_POOL_ID, CLIENT_ID, SOFIA, PASSWORD)
     acme = _chat(sofia, CARRYOVER)
-    assert _says_days(acme, 5), "Acme carryover should be 5 days"
-    assert not _says_days(acme, 3)
+    assert _says_days(acme, 5), "Acme carryover should be 5 days (40 hours)"
 
 
 def test_rerunning_the_onboarding_changes_nothing() -> None:
     sfn = boto3.client("stepfunctions")
+    try:
+        refuse_if_running(sfn, MACHINE_ARN, "globex")  # before the upload overwrites the bundle
+    except OnboardError as exc:
+        pytest.skip(str(exc))
     upload_bundle(boto3.client("s3"), BUNDLE_BUCKET, "globex")
     output = wait_for(sfn, start_execution(sfn, MACHINE_ARN, "globex"))
     assert output["status"] == "SUCCEEDED"

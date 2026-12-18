@@ -101,7 +101,7 @@ def test_rerun_changes_nothing(table: Any, acme: SeedData) -> None:
     assert all_items(table) == before
 
 
-def test_rerun_restores_a_changed_balance(table: Any, acme: SeedData) -> None:
+def test_rerun_keeps_a_changed_balance(table: Any, acme: SeedData) -> None:
     seed_table(table, acme)
     key = {"PK": "TENANT#acme#EMP#e005", "SK": "BAL#VACATION"}
     table.update_item(
@@ -112,8 +112,21 @@ def test_rerun_restores_a_changed_balance(table: Any, acme: SeedData) -> None:
 
     result = seed_table(table, acme)
 
+    assert result.written == 0
+    assert table.get_item(Key=key)["Item"]["hours_available"] == 1
+
+
+def test_rerun_still_updates_an_employee_profile(table: Any, acme: SeedData) -> None:
+    seed_table(table, acme)
+    key = {"PK": "TENANT#acme", "SK": "EMP#e005"}
+    table.update_item(
+        Key=key, UpdateExpression="SET title = :t", ExpressionAttributeValues={":t": "x"}
+    )
+
+    result = seed_table(table, acme)
+
     assert result.written == 1
-    assert table.get_item(Key=key)["Item"]["hours_available"] != 1
+    assert table.get_item(Key=key)["Item"]["title"] != "x"
 
 
 def test_reset_clears_only_this_tenant(table: Any, acme: SeedData) -> None:

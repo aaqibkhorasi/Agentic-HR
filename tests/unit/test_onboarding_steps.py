@@ -5,15 +5,21 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import boto3
 import pytest
+from boto3.dynamodb.conditions import Key
 from moto import mock_aws
 
+import tools.decide_request.handler as decide_module
+from auth.pre_token import Identity
 from ingest.embed import DIMENSIONS
 from seed.model import TENANTS_DIR
+from tools.decide_request.handler import decide
+from tools.submit_pto_request.handler import submit
 from workflows.onboarding import steps
 from workflows.onboarding.steps import (
     BundleError,
@@ -65,8 +71,17 @@ def env(aws: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
             {"AttributeName": "SK", "KeyType": "RANGE"},
         ],
         AttributeDefinitions=[
-            {"AttributeName": "PK", "AttributeType": "S"},
-            {"AttributeName": "SK", "AttributeType": "S"},
+            {"AttributeName": n, "AttributeType": "S"} for n in ("PK", "SK", "GSI1PK", "GSI1SK")
+        ],
+        GlobalSecondaryIndexes=[
+            {
+                "IndexName": "GSI1",
+                "KeySchema": [
+                    {"AttributeName": "GSI1PK", "KeyType": "HASH"},
+                    {"AttributeName": "GSI1SK", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            }
         ],
         BillingMode="PAY_PER_REQUEST",
     )
@@ -360,3 +375,99 @@ def test_non_utf8_and_bad_json_map_to_bundle_error(env: dict[str, Any]) -> None:
     env["s3"].put_object(Bucket=BUCKET, Key="tenants/globex/handbook.md", Body=b"\xff\xfe")
     with pytest.raises(BundleError):
         run("index_handbook")
+
+
+# --- rerun on a live tenant --------------------------------------------------
+
+KWAME = Identity("globex", "e006", "employee")  # Engineering, manager e005
+INGRID = Identity("globex", "e005", "manager")
+BOOKING = {"start": "2027-04-05", "end": "2027-04-09", "leave_type": "VACATION"}
+BOOKED_AT = datetime(2027, 3, 1, 9, 30, tzinfo=UTC)
+
+
+class DecideSfn:
+    def send_task_success(self, **kwargs: Any) -> dict[str, Any]:
+        return {}
+
+
+def vacation(env: dict[str, Any]) -> dict[str, Any]:
+    key = {"PK": "TENANT#globex#EMP#e006", "SK": "BAL#VACATION"}
+    return dict(env["table"].get_item(Key=key, ConsistentRead=True)["Item"])
+
+
+def kwame_requests(env: dict[str, Any]) -> list[dict[str, Any]]:
+    return list(
+        env["table"].query(
+            KeyConditionExpression=Key("PK").eq("TENANT#globex#EMP#e006")
+            & Key("SK").begins_with("REQ#")
+        )["Items"]
+    )
+
+
+def test_rerun_keeps_pending_hours_and_the_request_can_still_be_decided(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upload(env, "globex")
+    run_all()
+    booked = submit(KWAME, BOOKING, env["table"], BOOKED_AT)
+    assert booked["status"] == "PENDING"
+    before = vacation(env)
+    assert (before["hours_available"], before["hours_pending"]) == (17600 - 4000, 4000)
+    request_before = kwame_requests(env)
+
+    again = run_all()
+
+    assert vacation(env) == before
+    assert kwame_requests(env) == request_before
+    assert again["write_records"]["written"] == 0
+    monkeypatch.setattr(decide_module, "_sfn_client", lambda: DecideSfn())
+    decided = decide(
+        INGRID, {"request_id": booked["request_id"], "decision": "APPROVE"}, env["table"], BOOKED_AT
+    )
+    assert decided["status"] == "APPROVED"
+    after = vacation(env)
+    assert (after["hours_available"], after["hours_pending"]) == (17600 - 4000, 0)
+
+
+def test_rerun_keeps_approved_hours(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    upload(env, "globex")
+    run_all()
+    booked = submit(KWAME, BOOKING, env["table"], BOOKED_AT)
+    monkeypatch.setattr(decide_module, "_sfn_client", lambda: DecideSfn())
+    decide(
+        INGRID, {"request_id": booked["request_id"], "decision": "APPROVE"}, env["table"], BOOKED_AT
+    )
+    before = vacation(env)
+    assert (before["hours_available"], before["hours_pending"]) == (17600 - 4000, 0)
+
+    run_all()
+
+    assert vacation(env) == before
+    assert [r["status"] for r in kwame_requests(env)] == ["APPROVED"]
+
+
+def test_rerun_still_updates_the_tenant_and_employee_profiles(env: dict[str, Any]) -> None:
+    upload(env, "globex")
+    run_all()
+    env["table"].update_item(
+        Key={"PK": "TENANT#globex", "SK": "EMP#e006"},
+        UpdateExpression="SET title = :t",
+        ExpressionAttributeValues={":t": "Intern"},
+    )
+
+    out = run("write_records")
+
+    assert out["written"] == 1
+    item = env["table"].get_item(Key={"PK": "TENANT#globex", "SK": "EMP#e006"})["Item"]
+    assert item["title"] == "Principal Engineer"
+    assert meta(env)["status"] == "ACTIVE"
+
+
+def test_a_missing_balance_is_created_on_rerun(env: dict[str, Any]) -> None:
+    upload(env, "globex")
+    run_all()
+    key = {"PK": "TENANT#globex#EMP#e006", "SK": "BAL#SICK"}
+    env["table"].delete_item(Key=key)
+
+    assert run("write_records")["written"] == 1
+    assert env["table"].get_item(Key=key)["Item"]["hours_available"] == 6400

@@ -2,8 +2,14 @@
 
     python -m seed.load acme [--reset] [--users]
 
-- Items are written only when they differ from what is stored, so a rerun
-  reports 0 written and leaves the table as it was.
+- Tenant (META) and employee (EMP#) items are written only when they differ from
+  what is stored, so a rerun reports 0 written and leaves the table as it was.
+  Onboarding fields on META (status, onboarded_at) are kept.
+- Balance items (BAL#) are created once, with a conditional put, and never
+  overwritten: once a tenant is in use they carry live hours, and the pending hours
+  of open requests. An existing balance counts as unchanged, even if the seed now
+  says something else. To start balances over, use --reset. Requests, idempotency and
+  audit records are written by the tools and are never touched here.
 - --reset first deletes the tenant's tenant and employee partitions (including
   requests the tools created). It queries those partitions by exact key and
   never scans, so other tenants are never read or touched. Audit and usage
@@ -24,6 +30,7 @@ from typing import Any, Final
 
 import boto3
 from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
 
 from seed.model import SeedData, SeedError, build_items, load_seed
 
@@ -51,6 +58,16 @@ def seed_table(table: Any, seed: SeedData, reset: bool = False) -> TableResult:
     # Note: the read-then-put on the tenant record is not atomic. Onboarding is run by an
     # operator, one execution per tenant at a time (the state machine names executions by tenant).
     for item in build_items(seed):
+        if str(item["SK"]).startswith("BAL#"):
+            try:
+                table.put_item(Item=item, ConditionExpression="attribute_not_exists(PK)")
+            except ClientError as exc:
+                if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                    raise
+                unchanged += 1
+            else:
+                written += 1
+            continue
         stored = table.get_item(Key={"PK": item["PK"], "SK": item["SK"]}, ConsistentRead=True)
         current = stored.get("Item")
         # Onboarding state lives on the tenant record; a reseed must not erase it.
