@@ -275,6 +275,24 @@ def test_main_still_succeeds_when_answers_score_badly(eval_env: Path) -> None:
     assert run_main(eval_env, agent) == 0
 
 
+def test_main_fails_and_counts_runs_with_cleanup_errors(
+    eval_env: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import evals.run as run_module
+
+    real = run_module.run_suite
+
+    def with_cleanup_errors(*args: Any, **kwargs: Any) -> list[Any]:
+        runs = real(*args, **kwargs)
+        runs[0].cleanup_errors = ["a@x: table down", "b@x: table down"]
+        return runs  # type: ignore[no-any-return]
+
+    monkeypatch.setattr(run_module, "run_suite", with_cleanup_errors)
+
+    assert run_main(eval_env, FakeAgent()) == 1
+    assert "fixture cleanup errors: 2" in capsys.readouterr().err
+
+
 def test_main_needs_the_demo_password(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("AGENTIC_HR_DEMO_PASSWORD", raising=False)
 

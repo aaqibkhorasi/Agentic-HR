@@ -597,3 +597,12 @@ def test_response_tags_are_unwrapped() -> None:
     assert strip("<RESPONSE >Hi</RESPONSE >") == "Hi"
     assert strip("<thinking>plan</thinking>\n<response>Hello.</response>") == "Hello."
     assert strip("<response></response>") == module.EMPTY_ANSWER
+
+
+def test_the_guardrail_blocked_message_passes_through_strip_thinking_unchanged() -> None:
+    blocked = (
+        "Sorry, the HR agent can't help with that here. "
+        "I can open an HR ticket so someone from HR follows up with you."
+    )
+
+    assert module.strip_thinking(blocked) == blocked

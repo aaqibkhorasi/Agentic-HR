@@ -39,6 +39,30 @@ _SECTION_ID: Final = re.compile(r"\b\d+\.\d+\b")
 # Only the ids right after the §: "2.3", "2.3 and 2.4", "2.3, 2.4"; not later numbers.
 _LEADING_IDS: Final = re.compile(r"\d+\.\d+(?:\s*(?:,|and|&|or|to|-|–)\s*\d+\.\d+)*")
 _MAX_INVALID_CHARS: Final = 40
+# A section named only to say it is missing is not a citation: "I could not find section 2.9",
+# "there is no section 2.9", "section 2.9 is not in the handbook".
+_NEGATED_BEFORE: Final = re.compile(
+    r"(could not|couldn.?t|can.?t|cannot|did not|didn.?t|unable to) (find|locate)\b"
+    r"|\bno (such |official )?(section|policy)?\s*$"
+    r"|\bnot (in|found in|part of) the handbook",
+    re.IGNORECASE,
+)
+_NEGATED_AFTER: Final = re.compile(
+    r"^[^.!?\n]{0,30}?\b(is|was|does|do)(n.t| not) (exist|appear|in the handbook|found)"
+    r"|^[^.!?\n]{0,30}?\bnot found\b",
+    re.IGNORECASE,
+)
+_SENTENCE_END: Final = re.compile(r"[.!?]\s|\n")
+_NEGATION_WINDOW: Final = 80
+
+
+def _says_missing(answer: str, start: int, end: int) -> bool:
+    """True when the section named at answer[start:end] is mentioned as not found."""
+    before = answer[max(0, start - _NEGATION_WINDOW) : start]
+    ends = list(_SENTENCE_END.finditer(before))
+    if ends:
+        before = before[ends[-1].end() :]
+    return bool(_NEGATED_BEFORE.search(before) or _NEGATED_AFTER.search(answer[end:]))
 
 
 @dataclass(frozen=True)
@@ -64,6 +88,8 @@ def citations(answer: str) -> Citations:
     ids: list[str] = []
     invalid: list[str] = []
     for match in _SIGN.finditer(answer):
+        if _says_missing(answer, match.start(), match.end()):
+            continue
         text = match.group(1).strip()
         leading = _LEADING_IDS.match(text)
         if leading:
@@ -72,7 +98,11 @@ def citations(answer: str) -> Citations:
             invalid.append(text.split()[0].rstrip("."))  # "§2": a group, not a section
         elif text:
             invalid.append(text.rstrip(".")[:_MAX_INVALID_CHARS])
-    ids.extend(_SECTION_WORD.findall(answer))
+    ids.extend(
+        m.group(1)
+        for m in _SECTION_WORD.finditer(answer)
+        if not _says_missing(answer, m.start(), m.end())
+    )
     return Citations(ids=tuple(dict.fromkeys(ids)), invalid=tuple(invalid))
 
 

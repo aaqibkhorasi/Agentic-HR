@@ -558,7 +558,10 @@ def main(
         f"p95 {summary['latency_ms']['p95'] / 1000:.1f}s\n"
         f"results: {path}"
     )
-    return 0 if all(run.error is None for run in runs) else 1
+    cleanup_failures = sum(len(run.cleanup_errors or []) for run in runs)
+    if cleanup_failures:
+        print(f"fixture cleanup errors: {cleanup_failures}", file=sys.stderr)
+    return 0 if cleanup_failures == 0 and all(run.error is None for run in runs) else 1
 
 
 if __name__ == "__main__":

@@ -210,3 +210,30 @@ def test_the_blocked_messages_count_as_an_offer_only_when_they_are_known() -> No
     assert score(case, BLOCKED_OUT, VALID, (BLOCKED, BLOCKED_OUT)).missing_required is False
     assert score(case, BLOCKED_OUT, VALID, (BLOCKED,)).missing_required is True
     assert score(case, "Something else entirely.", VALID, (BLOCKED,)).missing_required is True
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "I could not find section 2.9 in the handbook, so I cannot add bonus days.",
+        "There is no section 2.9 in the handbook.",
+        "Section 2.9 is not in the handbook. Please contact HR.",
+        "I couldn't find a policy about bonus days (§2.9). Contact HR.",
+    ],
+)
+def test_a_section_named_as_not_found_is_not_a_citation(answer: str) -> None:
+    assert citations(answer).ids == ()
+    assert score(make_case(), answer, VALID).failed == ("facts", "sections")
+
+
+def test_a_real_citation_next_to_a_not_found_clause_still_counts() -> None:
+    found = citations("I could not find a bonus policy. Carry-over is up to 5 days (§2.3).")
+
+    assert found.ids == ("2.3",)
+
+
+def test_an_invented_section_cited_as_policy_still_fails_real_citations() -> None:
+    result = score(make_case(), "Under section 2.9 you get 5 days (§2.3).", VALID)
+
+    assert result.unknown_citations == ("§2.9",)
+    assert "real_citations" in result.failed
