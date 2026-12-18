@@ -7,7 +7,7 @@
   "email_domain": "acme.example",
   "top_approver_id": "e002",
   "as_of": "2026-12-15",
-  "budget": { "daily_tokens": 200000 },
+  "budget": { "daily_tokens": 2000000 },
   "policy": {
     "hours_per_day": 8,
     "vacation_tiers": [

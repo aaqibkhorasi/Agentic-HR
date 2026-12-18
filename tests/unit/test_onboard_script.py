@@ -28,7 +28,7 @@ class FakeSfn:
             {
                 "tenant_id": "globex",
                 "results": {
-                    "validate": {"Payload": {"employees": 12, "daily_tokens": 200000}},
+                    "validate": {"Payload": {"employees": 12, "daily_tokens": 2000000}},
                     "activate": {
                         "Payload": {"status": "ACTIVE", "changed": 1, "who": "a@b.example"}
                     },
@@ -164,7 +164,7 @@ def test_run_succeeds_prints_counts_only(aws: None, capsys: pytest.CaptureFixtur
     out = capsys.readouterr().out
     assert code == 0
     assert "status: SUCCEEDED" in out
-    assert "validate: employees=12, daily_tokens=200000" in out
+    assert "validate: employees=12, daily_tokens=2000000" in out
     assert "activate: status=ACTIVE, changed=1" in out
     assert "@" not in out and "a@b" not in out
 

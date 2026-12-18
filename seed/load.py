@@ -10,6 +10,8 @@
   of open requests. An existing balance counts as unchanged, even if the seed now
   says something else. To start balances over, use --reset. Requests, idempotency and
   audit records are written by the tools and are never touched here.
+- The tenant's BUDGET item (daily_tokens) is written by the command line after the items above,
+  when missing or different; the agent falls back to its own default when there is none.
 - --reset first deletes the tenant's tenant and employee partitions (including
   requests the tools created). It queries those partitions by exact key and
   never scans, so other tenants are never read or touched. Audit and usage
@@ -26,6 +28,7 @@ import os
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Final
 
 import boto3
@@ -78,6 +81,19 @@ def seed_table(table: Any, seed: SeedData, reset: bool = False) -> TableResult:
         table.put_item(Item={**item, **kept})
         written += 1
     return TableResult(written=written, unchanged=unchanged, deleted=deleted)
+
+
+def write_budget(table: Any, tenant_id: str, daily_tokens: int, updated_at: str) -> int:
+    """Puts TENANT#<t> / BUDGET when it is missing or holds a different daily_tokens.
+
+    Returns 1 when written, 0 when the stored budget already matched.
+    """
+    key = {"PK": f"TENANT#{tenant_id}", "SK": "BUDGET"}
+    stored = table.get_item(Key=key, ConsistentRead=True).get("Item")
+    if stored is not None and stored.get("daily_tokens") == daily_tokens:
+        return 0
+    table.put_item(Item={**key, "daily_tokens": daily_tokens, "updated_at": updated_at})
+    return 1
 
 
 def _reset(table: Any, seed: SeedData) -> int:
@@ -224,6 +240,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.reset:
             line += f", {result.deleted} deleted first"
         print(line)
+        stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        budget = seed.tenant.budget_daily_tokens
+        wrote = write_budget(table, args.tenant, budget, stamp)
+        print(
+            f"{args.tenant}: budget {budget} tokens a day ({'written' if wrote else 'unchanged'})"
+        )
 
         if args.users:
             users = seed_users(boto3.client("cognito-idp"), args.user_pool_id, seed, password)

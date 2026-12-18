@@ -33,7 +33,7 @@ from ingest.embed import Embedder
 from ingest.errors import IngestError
 from ingest.run import make_embedder
 from ingest.store import Document, ingest_document
-from seed.load import conflicting_employees, seed_table, upsert_users
+from seed.load import conflicting_employees, seed_table, upsert_users, write_budget
 from seed.model import SeedData, SeedError, parse_seed
 from tools.shared.logs import log_event
 
@@ -216,13 +216,8 @@ def index_handbook(tenant_id: str) -> dict[str, Any]:
 
 def set_budget(tenant_id: str) -> dict[str, Any]:
     tokens = _load_seed(tenant_id).tenant.budget_daily_tokens
-    table = table_resource()
-    key = {"PK": f"TENANT#{tenant_id}", "SK": "BUDGET"}
-    stored = table.get_item(Key=key, ConsistentRead=True).get("Item")
-    if stored is not None and stored.get("daily_tokens") == tokens:
-        return {"daily_tokens": tokens, "written": 0}
-    table.put_item(Item={**key, "daily_tokens": tokens, "updated_at": _now()})
-    return {"daily_tokens": tokens, "written": 1}
+    written = write_budget(table_resource(), tenant_id, tokens, _now())
+    return {"daily_tokens": tokens, "written": written}
 
 
 def activate(tenant_id: str) -> dict[str, Any]:

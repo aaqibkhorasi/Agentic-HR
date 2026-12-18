@@ -10,7 +10,7 @@ import pytest
 from boto3.dynamodb.conditions import Key
 from moto import mock_aws
 
-from seed.load import main, seed_table, seed_users
+from seed.load import main, seed_table, seed_users, write_budget
 from seed.model import SeedData, SeedError, build_items, load_seed
 
 PASSWORD = "Demo-password-1234"
@@ -227,7 +227,7 @@ def test_main_seeds_table_and_users(
     assert "acme: 81 items written, 0 unchanged" in out
     assert "20 users created, 0 already existed" in out
     assert PASSWORD not in out
-    assert len(all_items(table)) == 81
+    assert len(all_items(table)) == 82  # the 81 seed items and the BUDGET item
 
 
 def test_main_without_password_writes_nothing(
@@ -296,3 +296,46 @@ def test_reseed_keeps_onboarding_state(table: Any, acme: SeedData) -> None:
     assert item["status"] == "ACTIVE"
     assert item["onboarded_at"] == "2026-01-01T00:00:00Z"
     assert item["name"] == acme.tenant.name
+
+
+def budget_item(table: Any, tenant: str = "acme") -> dict[str, Any]:
+    key = {"PK": f"TENANT#{tenant}", "SK": "BUDGET"}
+    return table.get_item(Key=key).get("Item", {})
+
+
+def test_main_writes_the_budget_item(table: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    assert run() == 0
+
+    item = budget_item(table)
+    assert item["daily_tokens"] == 2000000
+    assert item["updated_at"].endswith("Z")
+    assert "budget 2000000 tokens a day (written)" in capsys.readouterr().out
+
+
+def test_main_rerun_leaves_the_budget_alone_and_fixes_a_different_one(table: Any) -> None:
+    run()
+    first = budget_item(table)["updated_at"]
+    table.update_item(
+        Key={"PK": "TENANT#acme", "SK": "BUDGET"},
+        UpdateExpression="SET updated_at = :u",
+        ExpressionAttributeValues={":u": "2020-01-01T00:00:00Z"},
+    )
+    run()
+    assert budget_item(table)["updated_at"] == "2020-01-01T00:00:00Z"  # unchanged, not rewritten
+    assert first
+
+    table.put_item(Item={"PK": "TENANT#acme", "SK": "BUDGET", "daily_tokens": 5})
+    run()
+    assert budget_item(table)["daily_tokens"] == 2000000
+
+
+def test_write_budget_returns_whether_it_wrote(table: Any) -> None:
+    assert write_budget(table, "acme", 10, "t1") == 1
+    assert write_budget(table, "acme", 10, "t2") == 0
+    assert write_budget(table, "acme", 11, "t3") == 1
+    assert budget_item(table) == {
+        "PK": "TENANT#acme",
+        "SK": "BUDGET",
+        "daily_tokens": 11,
+        "updated_at": "t3",
+    }
