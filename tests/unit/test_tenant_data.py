@@ -195,6 +195,7 @@ def test_missing_env_is_a_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
         "list_pending_approvals",
         "decide_request",
         "get_team_calendar",
+        "find_candidate_dates",
         "inbox_api",
     ],
 )
@@ -220,6 +221,7 @@ def test_every_handler_gets_its_table_from_tenant_table(module: str) -> None:
         "list_pending_approvals",
         "decide_request",
         "get_team_calendar",
+        "find_candidate_dates",
     ],
 )
 def test_handler_scopes_the_table_to_the_context_identity(

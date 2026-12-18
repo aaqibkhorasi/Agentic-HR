@@ -14,6 +14,7 @@ from tests.unit.tool_helpers import SOFIA_HEADERS, tool_context
 from tools.cancel_pto_request import handler as cancel_module
 from tools.decide_request import handler as decide_module
 from tools.escalate_to_hr import handler as escalate_module
+from tools.find_candidate_dates import handler as dates_module
 from tools.get_my_requests import handler as my_requests_module
 from tools.get_pto_balance import handler as balance_module
 from tools.get_team_calendar import handler as calendar_module
@@ -32,6 +33,7 @@ CASES = [
     (balance_module, "get_pto_balance", {}),
     (my_requests_module, "get_my_requests", {}),
     (calendar_module, "get_team_calendar", {"start": "2027-04-01", "end": "2027-04-30"}),
+    (dates_module, "find_candidate_dates", {"month": "2027-04", "days": 5}),
     (pending_module, "list_pending_approvals", {}),
     (search_module, "search_policy", {"query": "carryover"}),
     (

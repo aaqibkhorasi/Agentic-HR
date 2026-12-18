@@ -471,3 +471,59 @@ def test_a_missing_balance_is_created_on_rerun(env: dict[str, Any]) -> None:
 
     assert run("write_records")["written"] == 1
     assert env["table"].get_item(Key=key)["Item"]["hours_available"] == 6400
+
+
+def upload_with_team_events(env: dict[str, Any], events: list[dict[str, Any]] | None) -> None:
+    upload(env, "globex")
+    raw = json.loads((TENANTS_DIR / "globex" / "tenant.json").read_text())
+    if events is None:
+        raw.pop("team_events", None)
+    else:
+        raw["team_events"] = events
+    env["s3"].put_object(Bucket=BUCKET, Key="tenants/globex/tenant.json", Body=json.dumps(raw))
+
+
+def test_write_records_writes_team_events_like_the_policy(env: dict[str, Any]) -> None:
+    event = {"name": "Audit week", "start": "2027-05-03", "end": "2027-05-07"}
+    upload_with_team_events(env, [event])
+
+    run("write_records")
+
+    assert meta(env)["team_events"] == [event]
+    assert "policy" in meta(env)
+
+
+def test_write_records_without_team_events_writes_none(env: dict[str, Any]) -> None:
+    upload_with_team_events(env, None)
+    run("write_records")
+    assert "team_events" not in meta(env)
+
+
+def test_rerun_removes_team_events_dropped_from_the_bundle(env: dict[str, Any]) -> None:
+    event = {"name": "Audit week", "start": "2027-05-03", "end": "2027-05-07"}
+    upload_with_team_events(env, [event])
+    run_all()
+    upload_with_team_events(env, None)
+
+    run("write_records")
+
+    assert "team_events" not in meta(env)
+    assert meta(env)["status"] == "ACTIVE"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"name": "Audit week", "start": "2027-05-07", "end": "2027-05-03"},
+        {"name": "Audit week", "start": "2027-05-03", "end": "2027-05-07", "departments": ["Nope"]},
+    ],
+)
+def test_validate_refuses_bad_team_events_before_any_write(
+    env: dict[str, Any], bad: dict[str, Any]
+) -> None:
+    upload_with_team_events(env, [bad])
+
+    with pytest.raises(BundleError):
+        run("validate")
+
+    assert env["table"].scan()["Items"] == []

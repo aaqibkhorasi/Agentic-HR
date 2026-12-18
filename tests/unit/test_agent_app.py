@@ -238,6 +238,11 @@ def test_tools_by_role() -> None:
     assert not is_allowed("x___delete_everything", "hr")
 
 
+def test_find_candidate_dates_is_offered_to_everyone() -> None:
+    for role in ("employee", "manager", "hr"):
+        assert is_allowed("dates___find_candidate_dates", role)
+
+
 def test_manager_tools_are_offered_to_managers_and_hr_only() -> None:
     for tool in ("approvals___list_pending_approvals", "decide___decide_request"):
         assert is_allowed(tool, "manager") and is_allowed(tool, "hr")

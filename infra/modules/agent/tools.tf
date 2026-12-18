@@ -68,6 +68,12 @@ locals {
       timeout = 10
       env     = { TABLE_NAME = var.table_name }
     }
+    find_candidate_dates = {
+      handler = "tools.find_candidate_dates.handler.handler"
+      memory  = 256
+      timeout = 15
+      env     = { TABLE_NAME = var.table_name }
+    }
   }
 
   # Table actions for the request tools. A transaction needs no action of its
@@ -92,6 +98,9 @@ locals {
     # Manager tools. The queue is read through GSI1; names come from GetItem.
     list_pending_approvals = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem"]
     get_team_calendar      = ["dynamodb:Query", "dynamodb:PutItem"]
+    # Reads the tenant record, the caller's profile and balance (GetItem), and the team's
+    # profiles and requests (Query); puts one audit item.
+    find_candidate_dates = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem"]
     decide_request = [
       "dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem",
       "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem",

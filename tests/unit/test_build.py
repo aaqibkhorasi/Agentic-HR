@@ -29,13 +29,20 @@ def test_handlers_and_their_imports_are_packaged() -> None:
         "list_pending_approvals",
         "decide_request",
         "get_team_calendar",
+        "find_candidate_dates",
         "confirm_action",
     ):
         assert f"tools/{handler}/handler.py" in TOOLS_SOURCES
     for shared in ("auth/pre_token.py", "tools/shared/identity.py", "tools/shared/logs.py"):
         assert shared in AGENT_SOURCES and shared in TOOLS_SOURCES
     assert "ingest/embed.py" in TOOLS_SOURCES
-    for module in ("rules/engine.py", "rules/policy.py", "rules/calendar.py"):
+    for module in (
+        "rules/engine.py",
+        "rules/policy.py",
+        "rules/calendar.py",
+        "rules/candidates.py",
+        "rules/events.py",
+    ):
         assert module in TOOLS_SOURCES
     for module in ("workflows/__init__.py", "workflows/approval/__init__.py"):
         assert module in TOOLS_SOURCES

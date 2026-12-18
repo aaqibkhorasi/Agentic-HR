@@ -85,11 +85,11 @@ def stored_result(table: Any, identity: Identity, key: str) -> dict[str, Any] | 
     return dict(item["result"]) if item else None
 
 
-def own_requests(table: Any, identity: Identity) -> list[dict[str, Any]]:
-    """The caller's request items, oldest start first."""
+def employee_requests(table: Any, identity: Identity, employee_id: str) -> list[dict[str, Any]]:
+    """The request items of one employee of the caller's tenant, oldest start first."""
     items: list[dict[str, Any]] = []
     kwargs: dict[str, Any] = {
-        "KeyConditionExpression": Key("PK").eq(employee_pk(identity))
+        "KeyConditionExpression": Key("PK").eq(f"{tenant_pk(identity)}#EMP#{employee_id}")
         & Key("SK").begins_with("REQ#"),
         "ConsistentRead": True,
     }
@@ -99,6 +99,11 @@ def own_requests(table: Any, identity: Identity) -> list[dict[str, Any]]:
         if "LastEvaluatedKey" not in page:
             return items
         kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+
+def own_requests(table: Any, identity: Identity) -> list[dict[str, Any]]:
+    """The caller's request items, oldest start first."""
+    return employee_requests(table, identity, identity.employee_id)
 
 
 def pending_for_approver(table: Any, identity: Identity) -> list[dict[str, Any]]:

@@ -8,6 +8,7 @@ from datetime import date
 
 import pytest
 
+from rules.events import TeamEvent
 from seed.model import (
     LEAVE_TYPES,
     Employee,
@@ -262,4 +263,80 @@ def test_rejects_unknown_top_approver(acme: SeedData) -> None:
 def test_rejects_top_approver_without_hr_role(acme: SeedData) -> None:
     tenant = dataclasses.replace(acme.tenant, top_approver_id="e004")
     with pytest.raises(SeedError, match="top_approver_id e004 must have the hr role"):
+        validate(dataclasses.replace(acme, tenant=tenant))
+
+
+# --- team events -----------------------------------------------------------
+
+
+def test_acme_has_two_team_events_in_2027(acme: SeedData) -> None:
+    events = acme.tenant.team_events
+    assert len(events) == 2
+    assert all(e.start.year == 2027 and e.end.year == 2027 for e in events)
+    assert {d for e in events for d in e.departments} <= {e.department for e in acme.employees}
+
+
+def test_tenant_item_carries_team_events(acme: SeedData) -> None:
+    meta = next(i for i in build_items(acme) if i["SK"] == "META")
+    assert meta["team_events"] == [
+        {
+            "name": "Platform release freeze",
+            "start": "2027-04-12",
+            "end": "2027-04-16",
+            "departments": ["Engineering"],
+        },
+        {
+            "name": "Quarter-end close",
+            "start": "2027-06-28",
+            "end": "2027-06-30",
+            "departments": ["Sales", "Operations"],
+        },
+    ]
+
+
+def test_tenant_item_has_no_team_events_when_there_are_none(acme: SeedData) -> None:
+    tenant = dataclasses.replace(acme.tenant, team_events=())
+    meta = next(
+        i for i in build_items(dataclasses.replace(acme, tenant=tenant)) if i["SK"] == "META"
+    )
+    assert "team_events" not in meta
+
+
+def test_team_events_are_optional_in_tenant_json() -> None:
+    import json
+    from pathlib import Path
+
+    from seed.model import TENANTS_DIR, parse_seed
+
+    raw = json.loads((TENANTS_DIR / "acme" / "tenant.json").read_text())
+    del raw["team_events"]
+    employees = (Path(TENANTS_DIR) / "acme" / "employees.json").read_text()
+    assert parse_seed(json.dumps(raw), employees).tenant.team_events == ()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"name": "", "start": "2027-04-01", "end": "2027-04-02"},
+        {"name": "Launch", "start": "2027-04-03", "end": "2027-04-02"},
+        {"name": "Launch", "start": "April", "end": "2027-04-02"},
+        {"name": "Launch", "start": "2027-04-01", "end": "2027-04-02", "departments": "Sales"},
+    ],
+)
+def test_rejects_malformed_team_events(bad: dict[str, object]) -> None:
+    import json
+
+    from seed.model import TENANTS_DIR, parse_seed
+
+    raw = json.loads((TENANTS_DIR / "acme" / "tenant.json").read_text())
+    raw["team_events"] = [bad]
+    employees = (TENANTS_DIR / "acme" / "employees.json").read_text()
+    with pytest.raises(ValueError, match="team event 1"):
+        parse_seed(json.dumps(raw), employees)
+
+
+def test_rejects_a_team_event_for_an_unknown_department(acme: SeedData) -> None:
+    event = TeamEvent("Launch", date(2027, 4, 1), date(2027, 4, 2), ("Marketing",))
+    tenant = dataclasses.replace(acme.tenant, team_events=(event,))
+    with pytest.raises(SeedError, match="unknown department Marketing"):
         validate(dataclasses.replace(acme, tenant=tenant))

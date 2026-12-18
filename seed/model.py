@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from auth.pre_token import InvalidIdentityError, parse_identity
+from rules.events import EventError, TeamEvent, events_from_list, events_to_list
 from rules.policy import (
     LEAVE_TYPES,
     BlackoutWindow,
@@ -64,6 +65,7 @@ class Tenant:
     as_of: date
     policy: Policy
     budget_daily_tokens: int = DEFAULT_DAILY_TOKENS  # written as the BUDGET item by onboarding
+    team_events: tuple[TeamEvent, ...] = ()  # optional, written on the tenant record
 
 
 @dataclass(frozen=True)
@@ -133,6 +135,13 @@ def _budget(raw: dict[str, Any]) -> int:
     return tokens
 
 
+def _team_events(raw: dict[str, Any]) -> tuple[TeamEvent, ...]:
+    try:
+        return events_from_list(raw.get("team_events"))
+    except EventError as exc:
+        raise SeedError(str(exc)) from exc
+
+
 def _tenant(raw: dict[str, Any]) -> Tenant:
     policy = policy_from_dict(raw["policy"])
     return Tenant(
@@ -146,6 +155,7 @@ def _tenant(raw: dict[str, Any]) -> Tenant:
         as_of=date.fromisoformat(raw["as_of"]),
         policy=policy,
         budget_daily_tokens=_budget(raw),
+        team_events=_team_events(raw),
     )
 
 
@@ -230,6 +240,7 @@ def validate(seed: SeedData) -> None:
 
     _validate_reporting(by_id)
     _validate_top_approver(tenant, by_id)
+    _validate_team_events(tenant, {e.department for e in by_id.values()})
 
 
 def _validate_balances(tenant: Tenant, e: Employee) -> None:
@@ -292,6 +303,8 @@ def build_items(seed: SeedData) -> list[dict[str, Any]]:
             "policy": policy_to_dict(tenant.policy),
         }
     ]
+    if tenant.team_events:
+        items[0]["team_events"] = events_to_list(tenant.team_events)
 
     for e in seed.employees:
         employee: dict[str, Any] = {
@@ -321,6 +334,13 @@ def build_items(seed: SeedData) -> list[dict[str, Any]]:
                 }
             )
     return items
+
+
+def _validate_team_events(tenant: Tenant, departments: set[str]) -> None:
+    for event in tenant.team_events:
+        unknown = sorted(set(event.departments) - departments)
+        if unknown:
+            raise SeedError(f"team event {event.name}: unknown department {', '.join(unknown)}")
 
 
 def _validate_top_approver(tenant: Tenant, by_id: Mapping[str, Employee]) -> None:

@@ -101,6 +101,31 @@ def test_rerun_changes_nothing(table: Any, acme: SeedData) -> None:
     assert all_items(table) == before
 
 
+def test_seed_writes_team_events_on_the_tenant_record(table: Any, acme: SeedData) -> None:
+    seed_table(table, acme)
+
+    meta = table.get_item(Key={"PK": "TENANT#acme", "SK": "META"})["Item"]
+
+    assert [e["name"] for e in meta["team_events"]] == [
+        "Platform release freeze",
+        "Quarter-end close",
+    ]
+    assert meta["team_events"][0]["departments"] == ["Engineering"]
+
+
+def test_rerun_drops_team_events_removed_from_the_seed(table: Any, acme: SeedData) -> None:
+    import dataclasses
+
+    seed_table(table, acme)
+    bare = dataclasses.replace(acme, tenant=dataclasses.replace(acme.tenant, team_events=()))
+
+    result = seed_table(table, bare)
+
+    assert result.written == 1
+    meta = table.get_item(Key={"PK": "TENANT#acme", "SK": "META"})["Item"]
+    assert "team_events" not in meta
+
+
 def test_rerun_keeps_a_changed_balance(table: Any, acme: SeedData) -> None:
     seed_table(table, acme)
     key = {"PK": "TENANT#acme#EMP#e005", "SK": "BAL#VACATION"}

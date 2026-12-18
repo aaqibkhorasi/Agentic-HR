@@ -171,6 +171,7 @@ run "targets_receive_exactly_the_identity_and_session_headers" {
         aws_bedrockagentcore_gateway_target.list_pending_approvals,
         aws_bedrockagentcore_gateway_target.decide_request,
         aws_bedrockagentcore_gateway_target.get_team_calendar,
+        aws_bedrockagentcore_gateway_target.find_candidate_dates,
       ] :
       join(",", sort(t.metadata_configuration[0].allowed_request_headers)) == "x-employee-id,x-role,x-session-id,x-tenant-id"
     ])
@@ -383,6 +384,20 @@ run "manager_tools_take_no_ids" {
     ])) == "end,start"
     error_message = "get_team_calendar takes only a date range."
   }
+
+  assert {
+    condition = join(",", sort([
+      for p in aws_bedrockagentcore_gateway_target.find_candidate_dates.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload[0].input_schema[0].property : p.name
+    ])) == "days,leave_type,month"
+    error_message = "find_candidate_dates takes only a month, a number of days and a leave type: no ids."
+  }
+
+  assert {
+    condition = join(",", sort([
+      for p in aws_bedrockagentcore_gateway_target.find_candidate_dates.target_configuration[0].mcp[0].lambda[0].tool_schema[0].inline_payload[0].input_schema[0].property : p.name if p.required
+    ])) == "days,month"
+    error_message = "The leave type is optional; the month and days are required."
+  }
 }
 
 run "manager_tools_have_only_their_table_actions" {
@@ -429,6 +444,25 @@ run "manager_tools_have_only_their_table_actions" {
   }
 }
 
+run "find_candidate_dates_reads_and_puts_its_audit_item" {
+  assert {
+    condition = join(",", sort(flatten([
+      for s in jsondecode(aws_iam_role_policy.data["find_candidate_dates"].policy).Statement : s.Action if s.Sid == "UseTable"
+    ]))) == "dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query"
+    error_message = "find_candidate_dates may only read and put its audit item."
+  }
+
+  assert {
+    condition     = flatten([for s in jsondecode(aws_iam_role_policy.data["find_candidate_dates"].policy).Statement : s.Resource if s.Sid == "UseTable"]) == [var.table_arn]
+    error_message = "find_candidate_dates may only use the table."
+  }
+
+  assert {
+    condition     = aws_lambda_function.function["find_candidate_dates"].environment[0].variables["TABLE_NAME"] == var.table_name
+    error_message = "find_candidate_dates needs the table name."
+  }
+}
+
 run "read_tools_write_audit_records" {
   assert {
     condition = join(",", sort(flatten([
@@ -446,7 +480,7 @@ run "read_tools_write_audit_records" {
 
   assert {
     condition = alltrue([
-      for f in ["search_policy", "get_pto_balance", "get_my_requests", "list_pending_approvals", "get_team_calendar"] :
+      for f in ["search_policy", "get_pto_balance", "get_my_requests", "list_pending_approvals", "get_team_calendar", "find_candidate_dates"] :
       join(",", sort(flatten([
         for s in jsondecode(aws_iam_role_policy.data[f].policy).Statement : s.Action if s.Sid == "UseDataKey"
       ]))) == "kms:Decrypt,kms:GenerateDataKey"
@@ -559,6 +593,7 @@ run "each_data_role_trusts_only_its_execution_role" {
     condition = join(",", sort(keys(aws_iam_role.data))) == join(",", sort([
       "search_policy", "get_pto_balance", "submit_pto_request", "cancel_pto_request",
       "escalate_to_hr", "get_my_requests", "list_pending_approvals", "decide_request", "get_team_calendar",
+      "find_candidate_dates",
     ]))
     error_message = "Every tool with table access has a data role; the interceptor has none."
   }
@@ -623,6 +658,7 @@ run "data_roles_keep_exactly_the_previous_table_actions" {
       get_my_requests        = "dynamodb:PutItem,dynamodb:Query"
       escalate_to_hr         = "dynamodb:DeleteItem,dynamodb:GetItem,dynamodb:PutItem"
       get_team_calendar      = "dynamodb:PutItem,dynamodb:Query"
+      find_candidate_dates   = "dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query"
       list_pending_approvals = "dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query"
       submit_pto_request     = "dynamodb:ConditionCheckItem,dynamodb:DeleteItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
       cancel_pto_request     = "dynamodb:ConditionCheckItem,dynamodb:DeleteItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"

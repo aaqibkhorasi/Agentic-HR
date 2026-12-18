@@ -25,6 +25,8 @@ TOOL_ROLES: Final[Mapping[str, frozenset[str]]] = {
     "get_my_requests": EVERYONE,
     # Everyone may ask HR to follow up; the ticket is filed under the caller.
     "escalate_to_hr": EVERYONE,
+    # Everyone searches for dates for themselves; the tool reads only counts of the team.
+    "find_candidate_dates": EVERYONE,
     # Approvers only; decide_request also checks the request is waiting on the caller.
     "list_pending_approvals": MANAGERS,
     "decide_request": MANAGERS,

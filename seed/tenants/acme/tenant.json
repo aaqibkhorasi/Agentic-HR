@@ -8,6 +8,20 @@
   "top_approver_id": "e002",
   "as_of": "2026-12-15",
   "budget": { "daily_tokens": 2000000 },
+  "team_events": [
+    {
+      "name": "Platform release freeze",
+      "start": "2027-04-12",
+      "end": "2027-04-16",
+      "departments": ["Engineering"]
+    },
+    {
+      "name": "Quarter-end close",
+      "start": "2027-06-28",
+      "end": "2027-06-30",
+      "departments": ["Sales", "Operations"]
+    }
+  ],
   "policy": {
     "hours_per_day": 8,
     "vacation_tiers": [

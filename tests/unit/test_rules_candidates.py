@@ -98,11 +98,35 @@ def test_score_uses_load_per_business_day(policy: Policy) -> None:
     assert "3 teammate-days" in c.reason and "at most 2" in c.reason
 
 
-def test_load_on_weekends_and_holidays_is_ignored(policy: Policy) -> None:
-    load = {date(2027, 4, 10): 5, date(2027, 5, 31): 4}  # a Saturday and Memorial Day
-    result = search(policy, (2027, 4), 5, load=load, top=100)
-    c = next(c for c in result.candidates if c.start == date(2027, 4, 5))
-    assert c.team_load_total == 0
+def test_load_on_weekends_is_ignored(policy: Policy) -> None:
+    # Apr 8, 9, 12, 13, 14: the window spans Saturday Apr 10, which carries load.
+    load = {date(2027, 4, 10): 5, date(2027, 4, 11): 5}
+    c = next(
+        c for c in search(policy, (2027, 4), 5, load=load, top=100).candidates
+        if c.start == date(2027, 4, 8)
+    )  # fmt: skip
+    assert (c.end, c.business_days) == (date(2027, 4, 14), 5)
+    assert c.team_load_total == 0 and c.team_load_max == 0
+
+
+def test_load_on_a_holiday_is_ignored(policy: Policy) -> None:
+    # May 27, 28, Jun 1, 2, 3: the window spans Memorial Day (May 31), which carries load.
+    load = {date(2027, 5, 31): 4, date(2027, 5, 29): 3}
+    c = next(
+        c for c in search(policy, (2027, 5), 5, load=load, top=100).candidates
+        if c.start == date(2027, 5, 27)
+    )  # fmt: skip
+    assert c.holidays == (date(2027, 5, 31),)
+    assert c.team_load_total == 0 and c.team_load_max == 0
+
+
+def test_load_on_business_days_in_the_window_is_summed(policy: Policy) -> None:
+    load = {date(2027, 4, 8): 1, date(2027, 4, 9): 2, date(2027, 4, 10): 9, date(2027, 4, 13): 3}
+    c = next(
+        c for c in search(policy, (2027, 4), 5, load=load, top=100).candidates
+        if c.start == date(2027, 4, 8)
+    )  # fmt: skip
+    assert (c.team_load_total, c.team_load_max) == (6, 3)
 
 
 def test_window_may_end_in_the_next_month_and_skips_holidays(policy: Policy) -> None:
@@ -253,10 +277,16 @@ def test_integers_only(policy: Policy) -> None:
             assert type(value) is int
 
 
-def test_reason_has_no_person_names(policy: Policy) -> None:
-    c: Candidate = search(policy, (2027, 4), 3, load={date(2027, 4, 1): 1}).candidates[0]
-    assert c.reason.endswith(".")
-    assert "no team events" in c.reason
+def test_reason_has_only_counts_and_event_names(policy: Policy) -> None:
+    events = (TeamEvent("Launch", date(2027, 4, 7), date(2027, 4, 7)),)
+    load = {date(2027, 4, 6): 2, date(2027, 4, 7): 1}
+    result = search(policy, (2027, 4), 3, load=load, events=events, top=100)
+    c: Candidate = next(c for c in result.candidates if c.start == date(2027, 4, 5))
+    assert c.reason == (
+        "3 business days: 3 teammate-days off in total, at most 2 on one day; overlaps Launch."
+    )
+    quiet = search(policy, (2027, 4), 3).candidates[0]
+    assert quiet.reason == "3 business days: no teammates are off; no team events."
 
 
 # --- team events parsing ---------------------------------------------------
