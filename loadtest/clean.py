@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -23,9 +22,9 @@ from boto3.dynamodb.conditions import Attr
 
 from ingest.store import vector_key
 from loadtest.setup import group_name
-from loadtest.tenants import TENANT_COUNT, TENANT_PREFIX, build_tenants
+from loadtest.tenants import TENANT_COUNT, TENANT_PREFIX, build_tenants, tenant_ids
 
-_LOAD_PK: Final = re.compile(rf"TENANT#{TENANT_PREFIX}\d{{2}}(#.*)?")
+_MAX_HANDBOOK_CHUNKS: Final = 100  # orphan sweep: well above the 36 chunks a handbook has
 _BATCH: Final = 500
 
 
@@ -37,33 +36,61 @@ class CleanResult:
     groups_deleted: int
 
 
-def _load_items(table: Any) -> Iterator[dict[str, Any]]:
-    kwargs: dict[str, Any] = {"FilterExpression": Attr("PK").begins_with(f"TENANT#{TENANT_PREFIX}")}
+def _is_load_pk(pk: str, ids: frozenset[str]) -> bool:
+    """True only for the generated tenants, so load00, load51 or loader are never matched."""
+    tenant, _, _ = pk.removeprefix("TENANT#").partition("#")
+    return pk.startswith("TENANT#") and tenant in ids
+
+
+def _load_items(table: Any, ids: frozenset[str]) -> Iterator[dict[str, Any]]:
+    kwargs: dict[str, Any] = {
+        "FilterExpression": Attr("PK").begins_with(f"TENANT#{TENANT_PREFIX}"),
+        "ProjectionExpression": "#pk, #sk, doc_id, chunk_count",
+        "ExpressionAttributeNames": {"#pk": "PK", "#sk": "SK"},
+    }
     while True:
         page = table.scan(**kwargs)
         for item in page["Items"]:
-            if _LOAD_PK.fullmatch(item["PK"]):
+            if _is_load_pk(item["PK"], ids):
                 yield item
         if "LastEvaluatedKey" not in page:
             return
         kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
 
+def _vector_keys(vectors: Any, bucket: str, index: str) -> Iterator[str]:
+    kwargs: dict[str, Any] = {"vectorBucketName": bucket, "indexName": index}
+    while True:
+        page = vectors.list_vectors(**kwargs)
+        for vector in page.get("vectors", []):
+            yield str(vector["key"])
+        if not page.get("nextToken"):
+            return
+        kwargs["nextToken"] = page["nextToken"]
+
+
 def clean_items_and_vectors(table: Any, vectors: Any, bucket: str, index: str) -> tuple[int, int]:
-    items = list(_load_items(table))
-    keys: list[str] = []
+    ids = frozenset(tenant_ids(TENANT_COUNT))
+    items = list(_load_items(table, ids))
+    # Vectors with no DOC record (a setup that stopped halfway) are swept too; deleting a key
+    # that does not exist is harmless.
+    keys: list[str] = [
+        vector_key(f"{t}/handbook", n) for t in sorted(ids) for n in range(_MAX_HANDBOOK_CHUNKS)
+    ]
     for item in items:
         if str(item["SK"]).startswith("DOC#"):
             doc_id = str(item["doc_id"])
             keys.extend(vector_key(doc_id, n) for n in range(int(item["chunk_count"])))
+    keys = list(dict.fromkeys(keys))
+    wanted = set(keys)
+    deleted = sum(1 for k in _vector_keys(vectors, bucket, index) if k in wanted)
     for start in range(0, len(keys), _BATCH):
-        vectors.delete_vectors(
-            vectorBucketName=bucket, indexName=index, keys=keys[start : start + _BATCH]
-        )
+        batch_keys = keys[start : start + _BATCH]
+        vectors.delete_vectors(vectorBucketName=bucket, indexName=index, keys=batch_keys)
     with table.batch_writer() as batch:
         for item in items:
             batch.delete_item(Key={"PK": item["PK"], "SK": item["SK"]})
-    return len(items), len(keys)
+    return len(items), deleted
 
 
 def clean_users(cognito: Any, pool_id: str, count: int = TENANT_COUNT) -> tuple[int, int]:

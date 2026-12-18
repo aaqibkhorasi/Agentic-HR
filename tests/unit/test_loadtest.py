@@ -11,7 +11,7 @@ import pytest
 from moto import mock_aws
 
 from loadtest.clean import clean_items_and_vectors, clean_users
-from loadtest.setup import group_name, setup_all
+from loadtest.setup import Clients, group_name, setup_all
 from loadtest.tenants import (
     DAILY_TOKENS,
     EMPLOYEES_PER_TENANT,
@@ -96,18 +96,18 @@ def pool_id(cognito: Any) -> str:
     return str(pool["UserPool"]["Id"])
 
 
-def run_setup(table: Any, vectors: Any, cognito: Any, pool_id: str, count: int = 2) -> Any:
+def run_setup(
+    table: Any, vectors: Any, cognito: Any, pool_id: str, count: int = 2, workers: int = 1
+) -> Any:
     return setup_all(
         build_tenants(count),
-        table=table,
-        cognito=cognito,
+        make_clients=lambda: Clients(table=table, cognito=cognito, vectors=vectors),
         pool_id=pool_id,
         password=PASSWORD,
-        vectors=vectors,
         bucket=BUCKET,
         index=INDEX,
         embedder=FakeEmbedder(),
-        workers=1,
+        workers=workers,
     )
 
 
@@ -182,6 +182,38 @@ def test_setup_writes_everything_and_rerun_writes_nothing(
     )
 
 
+def test_setup_with_several_workers_and_a_client_per_thread(
+    table: Any, vectors: Any, cognito: Any, pool_id: str
+) -> None:
+    made: list[Clients] = []
+
+    def make() -> Clients:
+        clients = Clients(
+            table=boto3.resource("dynamodb").Table("hr-agent"),
+            cognito=boto3.client("cognito-idp"),
+            vectors=boto3.client("s3vectors"),
+        )
+        made.append(clients)
+        return clients
+
+    result = setup_all(
+        build_tenants(4),
+        make_clients=make,
+        pool_id=pool_id,
+        password=PASSWORD,
+        bucket=BUCKET,
+        index=INDEX,
+        embedder=FakeEmbedder(),
+        workers=3,
+    )
+
+    assert result.tenants == 4
+    assert result.users_created == 8
+    assert result.items_written == 4 * 401
+    assert 1 < len(made) <= 3
+    assert len({id(c.table) for c in made}) == len(made)
+
+
 # --- cleanup ---------------------------------------------------------------
 
 
@@ -192,12 +224,38 @@ def test_clean_removes_only_load_items(
     seed_table(table, acme)
     write_budget(table, "acme", 1, "t")
     table.put_item(Item={"PK": "TENANT#globex", "SK": "META"})
-    table.put_item(Item={"PK": "TENANT#loader", "SK": "META"})  # not a load tenant id
+    lookalikes = ("loader", "load5", "load500", "load60", "load00", "load51")
+    for name in lookalikes:  # not generated ids: onboarding may create them
+        table.put_item(Item={"PK": f"TENANT#{name}", "SK": "META"})
+        table.put_item(Item={"PK": f"TENANT#{name}#EMP#e001", "SK": "BAL#SICK"})
+    table.put_item(
+        Item={
+            "PK": "TENANT#globex",
+            "SK": "DOC#handbook",
+            "doc_id": "globex/handbook",
+            "chunk_count": 1,
+        }
+    )
+    cognito.create_group(UserPoolId=pool_id, GroupName="tenant-acme")
+    cognito.admin_create_user(
+        UserPoolId=pool_id,
+        Username="sofia.marquez@acme.example",
+        UserAttributes=[
+            {"Name": "custom:tenant_id", "Value": "acme"},
+            {"Name": "custom:employee_id", "Value": "e004"},
+            {"Name": "custom:role", "Value": "manager"},
+        ],
+    )
+    cognito.admin_add_user_to_group(
+        UserPoolId=pool_id, Username="sofia.marquez@acme.example", GroupName="tenant-acme"
+    )
     run_setup(table, vectors, cognito, pool_id)
     table.put_item(Item={"PK": "TENANT#load01#EMP#e007", "SK": "REQ#2027-01-10#r_1"})
     table.put_item(Item={"PK": "TENANT#load02#USAGE#2027-01-10", "SK": "TOTAL"})
     survivors = {
-        (i["PK"], i["SK"]) for i in table.scan()["Items"] if not i["PK"].startswith("TENANT#load0")
+        (i["PK"], i["SK"])
+        for i in table.scan()["Items"]
+        if i["PK"].split("#")[1] not in ("load01", "load02")
     }
     # An unrelated vector that cleanup must keep.
     vectors.put_vectors(
@@ -208,7 +266,17 @@ def test_clean_removes_only_load_items(
                 "key": "acme/handbook#0000",
                 "data": {"float32": [0.1] * DIMENSIONS},
                 "metadata": {"tenant_id": "acme"},
-            }
+            },
+            {
+                "key": "globex/handbook#0000",
+                "data": {"float32": [0.1] * DIMENSIONS},
+                "metadata": {"tenant_id": "globex"},
+            },
+            {  # orphan: no DOC record in the table
+                "key": "load09/handbook#0003",
+                "data": {"float32": [0.1] * DIMENSIONS},
+                "metadata": {"tenant_id": "load09"},
+            },
         ],
     )
 
@@ -220,11 +288,16 @@ def test_clean_removes_only_load_items(
     assert (users, groups) == (4, 2)
     assert {(i["PK"], i["SK"]) for i in table.scan()["Items"]} == survivors
     assert any(pk == "TENANT#acme" for pk, _ in survivors)
-    assert any(pk == "TENANT#loader" for pk, _ in survivors)
+    for name in lookalikes:
+        assert (f"TENANT#{name}", "META") in survivors
+        assert (f"TENANT#{name}#EMP#e001", "BAL#SICK") in survivors
+    assert ("TENANT#globex", "DOC#handbook") in survivors
     remaining = vectors.list_vectors(vectorBucketName=BUCKET, indexName=INDEX)["vectors"]
-    assert [v["key"] for v in remaining] == ["acme/handbook#0000"]
-    assert cognito.list_groups(UserPoolId=pool_id)["Groups"] == []
-    assert cognito.list_users(UserPoolId=pool_id)["Users"] == []
+    assert sorted(v["key"] for v in remaining) == ["acme/handbook#0000", "globex/handbook#0000"]
+    assert [g["GroupName"] for g in cognito.list_groups(UserPoolId=pool_id)["Groups"]] == [
+        "tenant-acme"
+    ]
+    cognito.admin_get_user(UserPoolId=pool_id, Username="sofia.marquez@acme.example")
 
 
 def test_clean_is_idempotent(table: Any, vectors: Any, cognito: Any, pool_id: str) -> None:

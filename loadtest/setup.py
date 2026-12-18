@@ -14,7 +14,8 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -33,6 +34,27 @@ WORKERS: Final = 8
 
 def group_name(tenant_id: str) -> str:
     return f"tenant-{tenant_id}"
+
+
+@dataclass(frozen=True)
+class Clients:
+    """AWS objects for one thread (boto3 resources are not thread-safe)."""
+
+    table: Any
+    cognito: Any
+    vectors: Any
+
+
+def aws_clients(table_name: str) -> Callable[[], Clients]:
+    def make() -> Clients:
+        session = boto3.session.Session()
+        return Clients(
+            table=session.resource("dynamodb").Table(table_name),
+            cognito=session.client("cognito-idp"),
+            vectors=session.client("s3vectors"),
+        )
+
+    return make
 
 
 @dataclass(frozen=True)
@@ -100,24 +122,27 @@ def setup_tenant(
 def setup_all(
     tenants: Sequence[LoadTenant],
     *,
-    table: Any,
-    cognito: Any,
+    make_clients: Callable[[], Clients],
     pool_id: str,
     password: str,
-    vectors: Any,
     bucket: str,
     index: str,
     embedder: Embedder,
     workers: int = WORKERS,
 ) -> SetupResult:
+    local = threading.local()
+
     def one(tenant: LoadTenant) -> SetupResult:
+        if not hasattr(local, "clients"):
+            local.clients = make_clients()
+        clients: Clients = local.clients
         return setup_tenant(
             tenant,
-            table=table,
-            cognito=cognito,
+            table=clients.table,
+            cognito=clients.cognito,
             pool_id=pool_id,
             password=password,
-            vectors=vectors,
+            vectors=clients.vectors,
             bucket=bucket,
             index=index,
             embedder=embedder,
@@ -158,11 +183,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         r = setup_all(
             build_tenants(args.tenants),
-            table=boto3.resource("dynamodb").Table(args.table),
-            cognito=boto3.client("cognito-idp"),
+            make_clients=aws_clients(args.table),
             pool_id=args.user_pool_id,
             password=password,
-            vectors=boto3.client("s3vectors"),
             bucket=args.bucket,
             index=args.index,
             embedder=TitanEmbedder(boto3.client("bedrock-runtime")),
