@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -126,7 +127,7 @@ def user_count(env: dict[str, Any]) -> int:
 def test_validate_returns_counts_only(env: dict[str, Any]) -> None:
     upload(env, "globex")
     out = run("validate")
-    assert out == {"employees": 12, "daily_tokens": out["daily_tokens"]}
+    assert out == {"employees": 12, "daily_tokens": 200000}
     assert "@" not in str(out)
     assert env["table"].scan()["Items"] == []
 
@@ -287,16 +288,14 @@ def add_user(env: dict[str, Any], email: str, tenant: str, employee: str = "e001
     )
 
 
-def first_globex_email() -> str:
-    import json
-
+def last_globex_email() -> str:
     employees = json.loads((Path(TENANTS_DIR) / "globex" / "employees.json").read_text())
     return str(employees[-1]["email"])
 
 
 def test_other_tenants_email_refused_before_any_write(env: dict[str, Any]) -> None:
     upload(env, "globex")
-    add_user(env, first_globex_email(), "acme")
+    add_user(env, last_globex_email(), "acme")
     with pytest.raises(UserConflictError):
         run("validate")
     with pytest.raises(UserConflictError):
@@ -304,3 +303,60 @@ def test_other_tenants_email_refused_before_any_write(env: dict[str, Any]) -> No
     assert user_count(env) == 1  # nothing else created
     assert env["cognito"].list_groups(UserPoolId=env["pool"])["Groups"] == []
     assert env["table"].scan()["Items"] == []
+
+
+def test_foreign_user_is_left_unmodified(env: dict[str, Any]) -> None:
+    upload(env, "globex")
+    email = last_globex_email()
+    add_user(env, email, "acme", employee="e077")
+    before = env["cognito"].admin_get_user(UserPoolId=env["pool"], Username=email)
+    with pytest.raises(UserConflictError):
+        run("create_users")
+    after = env["cognito"].admin_get_user(UserPoolId=env["pool"], Username=email)
+    assert after["UserAttributes"] == before["UserAttributes"]
+
+
+def test_same_tenant_different_employee_id_refused_before_any_write(env: dict[str, Any]) -> None:
+    upload(env, "globex")
+    add_user(env, last_globex_email(), "globex", employee="e999")
+    with pytest.raises(UserConflictError):
+        run("validate")
+    with pytest.raises(UserConflictError):
+        run("create_users")
+    assert user_count(env) == 1
+    assert env["cognito"].list_groups(UserPoolId=env["pool"])["Groups"] == []
+    assert env["table"].scan()["Items"] == []
+
+
+def test_errors_carry_no_emails(env: dict[str, Any]) -> None:
+    upload(env, "globex")
+    add_user(env, last_globex_email(), "acme")
+    with pytest.raises(UserConflictError) as conflict:
+        run("create_users")
+    assert "@" not in str(conflict.value)
+
+    employees = json.loads((TENANTS_DIR / "globex" / "employees.json").read_text())
+    employees[1]["email"] = employees[0]["email"]
+    env["s3"].put_object(
+        Bucket=BUCKET, Key="tenants/globex/employees.json", Body=json.dumps(employees).encode()
+    )
+    with pytest.raises(BundleError) as duplicate:
+        run("validate")
+    assert "@" not in str(duplicate.value)
+    assert "duplicate email" in str(duplicate.value)
+
+
+def test_non_utf8_and_bad_json_map_to_bundle_error(env: dict[str, Any]) -> None:
+    upload(env, "globex")
+    key = "tenants/globex/tenant.json"
+    env["s3"].put_object(Bucket=BUCKET, Key=key, Body=b"\xff\xfe\x00bad")
+    with pytest.raises(BundleError):
+        run("validate")
+    env["s3"].put_object(Bucket=BUCKET, Key=key, Body=b"{not json")
+    with pytest.raises(BundleError):
+        run("validate")
+    env["s3"].put_object(Bucket=BUCKET, Key="tenants/globex/handbook.md", Body=b"\xff\xfe")
+    upload(env, "globex")  # restore the bundle, then break only the handbook
+    env["s3"].put_object(Bucket=BUCKET, Key="tenants/globex/handbook.md", Body=b"\xff\xfe")
+    with pytest.raises(BundleError):
+        run("index_handbook")

@@ -48,6 +48,8 @@ class UserResult:
 def seed_table(table: Any, seed: SeedData, reset: bool = False) -> TableResult:
     deleted = _reset(table, seed) if reset else 0
     written = unchanged = 0
+    # Note: the read-then-put on the tenant record is not atomic. Onboarding is run by an
+    # operator, one execution per tenant at a time (the state machine names executions by tenant).
     for item in build_items(seed):
         stored = table.get_item(Key={"PK": item["PK"], "SK": item["SK"]}, ConsistentRead=True)
         current = stored.get("Item")
@@ -88,8 +90,12 @@ def seed_users(cognito: Any, pool_id: str, seed: SeedData, password: str) -> Use
     return upsert_users(cognito, pool_id, seed, password=password)
 
 
-def foreign_emails(cognito: Any, pool_id: str, seed: SeedData) -> list[str]:
-    """Bundle emails that already exist in the pool under a different tenant."""
+def conflicting_employees(cognito: Any, pool_id: str, seed: SeedData) -> list[str]:
+    """Employee ids whose bundle email already exists in the pool as someone else.
+
+    "Someone else" means a different custom:tenant_id or custom:employee_id.
+    Returns ids only, so the result is safe to put in an error message.
+    """
     tenant_id = seed.tenant.tenant_id
     found: list[str] = []
     for e in seed.employees:
@@ -97,8 +103,11 @@ def foreign_emails(cognito: Any, pool_id: str, seed: SeedData) -> list[str]:
         if user is None:
             continue
         attrs = {a["Name"]: a["Value"] for a in user["UserAttributes"]}
-        if attrs.get("custom:tenant_id") != tenant_id:
-            found.append(e.email)
+        if (
+            attrs.get("custom:tenant_id") != tenant_id
+            or attrs.get("custom:employee_id") != e.employee_id
+        ):
+            found.append(e.employee_id)
     return found
 
 
@@ -148,7 +157,7 @@ def upsert_users(
             attrs = {a["Name"]: a["Value"] for a in user["UserAttributes"]}
             for name, expected in (("tenant_id", tenant_id), ("employee_id", e.employee_id)):
                 if attrs.get(f"custom:{name}") != expected:
-                    raise SeedError(f"{e.email} already exists with a different {name}")
+                    raise SeedError(f"{e.employee_id}: user already exists with a different {name}")
             cognito.admin_update_user_attributes(
                 UserPoolId=pool_id,
                 Username=e.email,

@@ -25,7 +25,7 @@ from ingest.embed import Embedder
 from ingest.errors import IngestError
 from ingest.run import make_embedder
 from ingest.store import Document, ingest_document
-from seed.load import foreign_emails, seed_table, upsert_users
+from seed.load import conflicting_employees, seed_table, upsert_users
 from seed.model import SeedData, SeedError, parse_seed
 from tools.shared.logs import log_event
 
@@ -101,14 +101,19 @@ def _read(tenant_id: str, name: str) -> str:
         body = s3.get_object(Bucket=_env("BUNDLE_BUCKET"), Key=key)["Body"].read()
     except s3.exceptions.NoSuchKey as exc:
         raise BundleError(f"bundle file {name} is missing") from exc
-    return str(body.decode("utf-8"))
+    try:
+        return str(body.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise BundleError(f"bundle file {name} is not valid UTF-8") from exc
 
 
 def _load_seed(tenant_id: str) -> SeedData:
     try:
         seed = parse_seed(_read(tenant_id, "tenant.json"), _read(tenant_id, "employees.json"))
     except SeedError as exc:
-        raise BundleError(str(exc)) from exc
+        raise BundleError(str(exc)) from exc  # seed messages carry employee ids, not emails
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise BundleError(f"bundle is malformed ({type(exc).__name__})") from exc
     if seed.tenant.tenant_id != tenant_id:
         raise TenantMismatchError("tenant.json tenant_id does not match the bundle folder")
     return seed
@@ -123,9 +128,12 @@ def _tenant_key(tenant_id: str) -> dict[str, str]:
 
 
 def _check_users(seed: SeedData) -> None:
-    clash = foreign_emails(cognito_client(), _env("USER_POOL_ID"), seed)
+    clash = conflicting_employees(cognito_client(), _env("USER_POOL_ID"), seed)
     if clash:
-        raise UserConflictError(f"{len(clash)} bundle emails belong to another tenant")
+        raise UserConflictError(
+            f"{len(clash)} bundle users already exist as other users (employee ids: "
+            f"{', '.join(clash)})"
+        )
 
 
 # --- steps -----------------------------------------------------------------

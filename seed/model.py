@@ -114,7 +114,7 @@ def parse_seed(tenant_json: str, employees_json: str) -> SeedData:
     except (KeyError, TypeError, ValueError) as exc:
         if isinstance(exc, SeedError):
             raise
-        raise SeedError(f"malformed seed data ({exc!r})") from exc
+        raise SeedError(f"malformed seed data ({type(exc).__name__})") from exc
     validate(seed)
     return seed
 
@@ -221,7 +221,7 @@ def validate(seed: SeedData) -> None:
         if not e.email.endswith(f"@{tenant.email_domain}"):
             raise SeedError(f"{e.employee_id}: email must use the @{tenant.email_domain} domain")
         if e.email in emails:
-            raise SeedError(f"duplicate email {e.email}")
+            raise SeedError(f"{e.employee_id}: duplicate email")
         emails.add(e.email)
 
         if e.start_date > tenant.as_of:

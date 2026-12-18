@@ -188,7 +188,7 @@ def test_seed_users_refuses_identity_mismatch(cognito: Any, pool_id: str, acme: 
         MessageAction="SUPPRESS",
     )
 
-    with pytest.raises(SeedError, match=f"{SOFIA} already exists with a different tenant_id"):
+    with pytest.raises(SeedError, match="user already exists with a different tenant_id"):
         seed_users(cognito, pool_id, acme, PASSWORD)
 
 
@@ -256,3 +256,30 @@ def test_main_needs_table(aws: None, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_main_rejects_unknown_tenant(table: Any) -> None:
     assert main(["../acme", "--table", "hr-agent"]) == 2
+
+
+def test_reseed_keeps_onboarding_state(table: Any, acme: SeedData) -> None:
+    seed_table(table, acme)
+    key = {"PK": "TENANT#acme", "SK": "META"}
+    table.update_item(
+        Key=key,
+        UpdateExpression="SET #s = :s, onboarded_at = :t",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":s": "ACTIVE", ":t": "2026-01-01T00:00:00Z"},
+    )
+
+    result = seed_table(table, acme)
+    assert result.written == 0
+
+    table.update_item(
+        Key=key,
+        UpdateExpression="SET #n = :n",
+        ExpressionAttributeNames={"#n": "name"},
+        ExpressionAttributeValues={":n": "Changed"},
+    )
+    result = seed_table(table, acme)
+    assert result.written == 1
+    item = table.get_item(Key=key)["Item"]
+    assert item["status"] == "ACTIVE"
+    assert item["onboarded_at"] == "2026-01-01T00:00:00Z"
+    assert item["name"] == acme.tenant.name
