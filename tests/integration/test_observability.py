@@ -48,8 +48,8 @@ def test_dashboard_names_its_widgets() -> None:
     for expected in (
         "Turn latency (p50, p95)",
         "Tool error rate (%, 5 min)",
-        "Approvals waiting",
-        "Escalations to HR",
+        "Approvals waiting (approx., 30-day window)",
+        "Escalation calls",
         "Tokens and estimated cost per tenant per day",
     ):
         assert any(t.startswith(expected) for t in titles), (expected, titles)
@@ -91,6 +91,14 @@ def test_alarms_exist_with_the_expected_metrics_and_actions() -> None:
         assert alarm["TreatMissingData"] == "notBreaching", name
 
 
+def test_lambda_error_alarms_cover_every_function() -> None:
+    by_name = alarms()
+    for fn in ("interceptor", "get-pto-balance", "inbox-api"):
+        alarm = by_name[f"{PREFIX}-lambda-errors-{PREFIX}-{fn}"]
+        assert (alarm["Namespace"], alarm["MetricName"]) == ("AWS/Lambda", "Errors")
+        assert alarm["AlarmActions"] == [ALARM_TOPIC]
+
+
 def test_alarm_topic_is_encrypted() -> None:
     attrs = boto3.client("sns").get_topic_attributes(TopicArn=ALARM_TOPIC)["Attributes"]
 
@@ -104,9 +112,21 @@ def test_metric_filters_exist_and_match_log_lines() -> None:
     names = {t["metricName"] for f in agent_filters for t in f["metricTransformations"]}
     assert {"TurnLatencyMs", "Turns", "BudgetExceeded"} <= names
 
-    tool_group = f"/aws/lambda/{PREFIX}-get-pto-balance"
-    tool_filters = logs.describe_metric_filters(logGroupName=tool_group)["metricFilters"]
-    assert {'"tool_call"', '"tool_error"'} <= {f["filterPattern"] for f in tool_filters}
+    tools = [
+        "search-policy",
+        "get-pto-balance",
+        "submit-pto-request",
+        "cancel-pto-request",
+        "escalate-to-hr",
+        "get-my-requests",
+        "list-pending-approvals",
+        "decide-request",
+        "get-team-calendar",
+    ]
+    for tool in tools:
+        group = f"/aws/lambda/{PREFIX}-{tool}"
+        found = logs.describe_metric_filters(logGroupName=group)["metricFilters"]
+        assert {'"tool_call"', '"tool_error"'} <= {f["filterPattern"] for f in found}, group
 
     # The deployed patterns must match what the code logs, in each log group's format.
     latency = next(

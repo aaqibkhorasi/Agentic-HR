@@ -125,5 +125,5 @@ output "alarm_topic_arn" {
 
 output "agent_log_group" {
   description = "Log group of the agent runtime."
-  value       = "/aws/bedrock-agentcore/runtimes/${module.agent.runtime_id}-DEFAULT"
+  value       = module.observability.agent_log_group
 }

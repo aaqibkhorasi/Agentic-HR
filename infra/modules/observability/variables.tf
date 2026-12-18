@@ -44,3 +44,15 @@ variable "kms_deletion_window_days" {
   type        = number
   default     = 30
 }
+
+variable "agent_log_retention_days" {
+  description = "Retention of the agent runtime log group."
+  type        = number
+  default     = 30
+}
+
+variable "lambda_function_names" {
+  description = "Names of the Lambda functions that get an Errors alarm (tools, interceptor, inbox API)."
+  type        = list(string)
+  default     = []
+}

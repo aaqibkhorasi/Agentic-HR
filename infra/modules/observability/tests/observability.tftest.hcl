@@ -31,6 +31,7 @@ variables {
     get_pto_balance = "/aws/lambda/agentic-hr-test-get-pto-balance"
     escalate_to_hr  = "/aws/lambda/agentic-hr-test-escalate-to-hr"
   }
+  lambda_function_names = ["agentic-hr-test-get-pto-balance", "agentic-hr-test-inbox-api"]
 }
 
 run "alarm_topic_is_encrypted_and_unsubscribed_by_default" {
@@ -49,6 +50,11 @@ run "alarm_topic_is_encrypted_and_unsubscribed_by_default" {
   assert {
     condition     = length(aws_sns_topic_subscription.email) == 0
     error_message = "no subscription without an email address"
+  }
+
+  assert {
+    condition     = strcontains(aws_kms_key.alarms.policy, "arn:aws:cloudwatch:us-east-1:111111111111:alarm:agentic-hr-test-*") && strcontains(aws_kms_key.alarms.policy, "aws:SourceArn")
+    error_message = "the CloudWatch grant must be limited to this prefix's alarms"
   }
 
   assert {
@@ -72,6 +78,11 @@ run "email_creates_one_subscription" {
 
 run "metric_filters_use_the_log_event_names" {
   command = apply
+
+  assert {
+    condition     = aws_cloudwatch_log_group.agent.name == "/aws/bedrock-agentcore/runtimes/agentic_hr_test_agent-AbCdEfGhIj-DEFAULT" && aws_cloudwatch_log_group.agent.retention_in_days == 30 && aws_cloudwatch_log_group.agent.kms_key_id == null
+    error_message = "the runtime log group is owned here, with retention"
+  }
 
   assert {
     condition     = aws_cloudwatch_log_metric_filter.turn_latency.log_group_name == "/aws/bedrock-agentcore/runtimes/agentic_hr_test_agent-AbCdEfGhIj-DEFAULT"
@@ -125,6 +136,14 @@ run "alarms_notify_the_topic_and_ignore_missing_data" {
   }
 
   assert {
+    condition = alltrue([
+      for n in ["agentic-hr-test-get-pto-balance", "agentic-hr-test-inbox-api"] :
+      aws_cloudwatch_metric_alarm.lambda_errors[n].namespace == "AWS/Lambda" && aws_cloudwatch_metric_alarm.lambda_errors[n].metric_name == "Errors" && aws_cloudwatch_metric_alarm.lambda_errors[n].treat_missing_data == "notBreaching" && length(aws_cloudwatch_metric_alarm.lambda_errors[n].alarm_actions) == 1
+    ])
+    error_message = "each listed function gets an Errors alarm to the topic"
+  }
+
+  assert {
     condition     = aws_cloudwatch_metric_alarm.budget_exceeded.metric_name == "BudgetExceeded" && aws_cloudwatch_metric_alarm.budget_exceeded.threshold == 1
     error_message = "budget alarm fires at one refusal"
   }
@@ -145,7 +164,7 @@ run "dashboard_names_its_widgets" {
 
   assert {
     condition = alltrue([
-      for t in ["Turn latency", "Tool error rate", "Approvals waiting", "Escalations", "Tokens and estimated cost per tenant per day"] :
+      for t in ["Turn latency", "Tool error rate", "Approvals waiting (approx., 30-day window)", "Escalation calls", "Tokens and estimated cost per tenant per day"] :
       strcontains(aws_cloudwatch_dashboard.hr_agent.dashboard_body, t)
     ])
     error_message = "dashboard must have the latency, error rate, approvals, escalations and cost widgets"

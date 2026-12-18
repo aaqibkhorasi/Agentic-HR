@@ -17,3 +17,8 @@ output "api_endpoint" {
   description = "Base URL of the API (no path); the web app adds /chat and /inbox."
   value       = aws_apigatewayv2_api.this.api_endpoint
 }
+
+output "inbox_function_name" {
+  description = "Name of the inbox API function."
+  value       = aws_lambda_function.inbox.function_name
+}

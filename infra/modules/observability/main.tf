@@ -50,6 +50,7 @@ resource "aws_kms_key" "alarms" {
         Resource  = "*"
         Condition = {
           StringEquals = { "aws:SourceAccount" = local.account_id }
+          ArnLike      = { "aws:SourceArn" = "arn:${local.partition}:cloudwatch:${local.region}:${local.account_id}:alarm:${var.name_prefix}-*" }
         }
       },
     ]
@@ -73,12 +74,23 @@ resource "aws_sns_topic_subscription" "email" {
   endpoint  = var.alarm_email
 }
 
+# ---- runtime log group ----------------------------------------------------
+
+# AgentCore writes the runtime's logs here and would create the group itself on the
+# first invocation; owning it means the metric filters below never wait for that, and
+# retention is set. No customer managed key: the data key's policy does not allow the
+# CloudWatch Logs service, and these lines carry ids and counts only, never text.
+resource "aws_cloudwatch_log_group" "agent" {
+  name              = local.runtime_log_group
+  retention_in_days = var.agent_log_retention_days
+}
+
 # ---- metric filters -------------------------------------------------------
 
 # The runtime writes each log line as the JSON that tools/shared/logs.py produced.
 resource "aws_cloudwatch_log_metric_filter" "turn_latency" {
   name           = "${var.name_prefix}-turn-latency"
-  log_group_name = local.runtime_log_group
+  log_group_name = aws_cloudwatch_log_group.agent.name
   pattern        = "{ $.event = \"agent_turn\" }"
 
   metric_transformation {
@@ -91,7 +103,7 @@ resource "aws_cloudwatch_log_metric_filter" "turn_latency" {
 
 resource "aws_cloudwatch_log_metric_filter" "turns" {
   name           = "${var.name_prefix}-turns"
-  log_group_name = local.runtime_log_group
+  log_group_name = aws_cloudwatch_log_group.agent.name
   pattern        = "{ $.event = \"agent_turn\" }"
 
   metric_transformation {
@@ -105,7 +117,7 @@ resource "aws_cloudwatch_log_metric_filter" "turns" {
 
 resource "aws_cloudwatch_log_metric_filter" "budget_exceeded" {
   name           = "${var.name_prefix}-budget-exceeded"
-  log_group_name = local.runtime_log_group
+  log_group_name = aws_cloudwatch_log_group.agent.name
   pattern        = "{ $.event = \"budget_exceeded\" }"
 
   metric_transformation {
@@ -256,6 +268,26 @@ resource "aws_cloudwatch_metric_alarm" "onboarding_failed" {
   ok_actions          = [aws_sns_topic.alarms.arn]
 }
 
+# Any Lambda error, including those the handlers do not log as tool_error (timeouts,
+# crashes, out of memory) and the interceptor and inbox functions the filters above do
+# not cover. One alarm per function; a metric math alarm would hit the 10 metric limit.
+resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
+  for_each            = toset(var.lambda_function_names)
+  alarm_name          = "${var.name_prefix}-lambda-errors-${each.key}"
+  alarm_description   = "The ${each.key} function returned an error."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  dimensions          = { FunctionName = each.key }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  ok_actions          = [aws_sns_topic.alarms.arn]
+}
+
 # One budget_exceeded line is a tenant refused for the day. The metric has no tenant
 # dimension; the log line names the tenant.
 resource "aws_cloudwatch_metric_alarm" "budget_exceeded" {
@@ -328,7 +360,7 @@ locals {
       # started earlier and is still waiting would not be counted.
       type = "metric", x = 0, y = 6, width = 8, height = 6
       properties = {
-        title  = "Approvals waiting (started - finished, 30 days)"
+        title  = "Approvals waiting (approx., 30-day window)"
         region = local.region
         view   = "singleValue"
         period = 2592000
@@ -345,7 +377,7 @@ locals {
     {
       type = "metric", x = 8, y = 6, width = 8, height = 6
       properties = {
-        title  = "Escalations to HR"
+        title  = "Escalation calls"
         region = local.region
         view   = "timeSeries"
         period = 3600
