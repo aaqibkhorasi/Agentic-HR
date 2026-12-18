@@ -115,7 +115,15 @@ def submit(
         _audit(table, identity, inputs, result, now, session_id)
         return result
 
-    params = {"start": start.isoformat(), "end": end.isoformat(), "leave_type": leave_type}
+    # Everything that is written is in the confirmed action: the note reaches the approver,
+    # and the hours are what gets held, so a change in either needs a new confirmation.
+    params = {
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "leave_type": leave_type,
+        "hours": decision.hours,
+        "note": note,
+    }
     action = action_id(TOOL, params)
     if not is_confirmed(table, identity, action, now):
         return _propose(table, identity, params, inputs, now, session_id)
@@ -235,7 +243,7 @@ def _parse(args: Mapping[str, Any]) -> tuple[date, date, str, str]:
         raise InvalidInput("note must be text")
     if len(note) > MAX_NOTE:
         raise InvalidInput(f"note must be at most {MAX_NOTE} characters")
-    return start, end, leave_type.upper(), note
+    return start, end, leave_type.upper(), note.strip()
 
 
 def _date(args: Mapping[str, Any], name: str) -> date:

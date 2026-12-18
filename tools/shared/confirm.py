@@ -124,10 +124,18 @@ def propose(
     except ClientError as exc:
         # Confirmed in the meantime: nothing to refresh. The reply is the same and the
         # next call will use the confirmation. The call itself is still audited.
-        if exc.response.get("Error", {}).get("Code") != "TransactionCanceledException":
+        if not _confirmation_condition_failed(exc):
             raise
         table.put_item(Item=dict(audit))
     return needs_confirmation(tool, action, params)
+
+
+def _confirmation_condition_failed(exc: ClientError) -> bool:
+    """True if the transaction was cancelled because the confirmation item's condition failed."""
+    if exc.response.get("Error", {}).get("Code") != "TransactionCanceledException":
+        return False
+    reasons = exc.response.get("CancellationReasons") or []
+    return bool(reasons) and reasons[0].get("Code") == "ConditionalCheckFailed"
 
 
 def needs_confirmation(tool: str, action: str, params: Mapping[str, Any]) -> dict[str, Any]:
