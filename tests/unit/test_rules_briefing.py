@@ -196,7 +196,8 @@ def test_team_overlap_threshold(team_size: int, threshold: int) -> None:
         return "TEAM_OVERLAP" in flag_codes(peers=_off(off), team_size=team_size)
 
     assert flagged(threshold)
-    assert flagged(threshold + 1)
+    if threshold + 1 <= team_size:
+        assert flagged(threshold + 1)
     assert not flagged(threshold - 1)
 
 
@@ -389,8 +390,22 @@ def test_accepts_numbers_in_other_forms(facts: BriefingFacts) -> None:
     assert validate_summary("The request is 40 hours, about 40.00.", facts) is None
 
 
-def test_accepts_dates_from_the_request(facts: BriefingFacts) -> None:
-    assert validate_summary("The request runs 2027-02-01 to 2027-02-05.", facts) is None
+def test_rejects_restated_dates(facts: BriefingFacts) -> None:
+    assert validate_summary("The request runs 2027-02-01 to 2027-02-05.", facts) == (
+        "UNSUPPORTED_NUMBER"
+    )
+
+
+def test_digits_of_a_date_do_not_support_a_number() -> None:
+    # The request starts on 2026-12-18's notice window; 18 is only in the dates here.
+    facts = facts_of(start=date(2027, 1, 18), end=date(2027, 1, 22), today=date(2026, 12, 18))
+    assert validate_summary("18 teammates are off.", facts) == "UNSUPPORTED_NUMBER"
+
+
+def test_digits_in_event_names_do_not_support_a_number() -> None:
+    events = [TeamEvent("Q9 release", date(2027, 2, 3), date(2027, 2, 3))]
+    facts = facts_of(events=events)
+    assert validate_summary("9 teammates are off.", facts) == "UNSUPPORTED_NUMBER"
 
 
 def test_accepts_text_without_numbers(facts: BriefingFacts) -> None:
@@ -427,6 +442,12 @@ def test_rejects_each_recommendation_word(facts: BriefingFacts, word: str) -> No
         "You must check.",
         "It is best to wait.",
         "Approval is pending.",
+        "A manager shouldn't wait.",
+        "A manager mustn't wait.",
+        "You oughtn't wait.",
+        "They are denying it.",
+        "It is best  to wait.",
+        "It is best\nto wait.",
     ],
 )
 def test_rejects_recommendation_stems(facts: BriefingFacts, text: str) -> None:
@@ -434,7 +455,7 @@ def test_rejects_recommendation_stems(facts: BriefingFacts, text: str) -> None:
 
 
 def test_stems_match_from_word_starts_only(facts: BriefingFacts) -> None:
-    assert validate_summary("Teammates have booked leave and a mustard stain.", facts) is None
+    assert validate_summary("Teammates have booked leave.", facts) is None
     assert validate_summary("The unapproved list is empty.", facts) is None
 
 
@@ -471,3 +492,50 @@ def test_rejects_an_over_long_text(facts: BriefingFacts) -> None:
 
 def test_rejects_empty_text(facts: BriefingFacts) -> None:
     assert validate_summary("   ", facts) == "EMPTY"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Both teammates are off.",
+        "A couple of days.",
+        "Half the team is off.",
+        "Twice the usual.",
+        "Thirty teammates.",
+        "Twenty-one days.",
+        "A hundred hours.",
+    ],
+)
+def test_rejects_unchecked_number_words(text: str) -> None:
+    only = facts_of(
+        start=date(2027, 3, 1), end=date(2027, 3, 5), peers=_off_on(date(2027, 3, 1)), team_size=4
+    )
+    assert validate_summary(text, only) == "UNSUPPORTED_NUMBER"
+
+
+def _off_on(day: date) -> list[PeerLeave]:
+    return [peer("p1", day, day)]
+
+
+def test_none_words_mean_zero() -> None:
+    quiet = facts_of()
+    assert quiet.peers_off_max == 0
+    for text in ("No one else is off.", "Nobody is off.", "None are off."):
+        assert validate_summary(text, quiet) is None
+    busy = facts_of(peers=_off(1))
+    assert validate_summary("No one else is off.", busy) == "UNSUPPORTED_NUMBER"
+
+
+def test_both_and_single_follow_the_facts(facts: BriefingFacts) -> None:
+    assert validate_summary("Both teammates are off.", facts) is None
+    assert validate_summary("A single day has an event.", facts) is None
+
+
+def test_a_dozen_with_odd_spacing() -> None:
+    assert validate_summary("A  dozen days.", facts_of()) == "UNSUPPORTED_NUMBER"
+
+
+def test_team_size_below_the_peers_given_is_an_error() -> None:
+    with pytest.raises(ValueError, match="team_size"):
+        build(peers=_off(3), team_size=2)
+    build(peers=_off(3), team_size=3)

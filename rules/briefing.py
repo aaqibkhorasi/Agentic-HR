@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -38,10 +38,10 @@ COUNTED_STATUSES: Final = frozenset({"APPROVED", "PENDING"})
 NOTICE_MARGIN_DAYS: Final = 2
 MAX_SUMMARY_CHARS: Final = 300
 
-# Stems match from a word start, so "approved" and "grants" are caught too.
+# Stems match from a word start, so "approved", "grants" and "shouldn't" are caught too.
 _RECOMMENDATION: Final = re.compile(
-    r"\b(?:approv\w*|reject\w*|den(?:y|ies|ied|ial)\b|declin\w*|recommend\w*|suggest\w*"
-    r"|should\b|advis\w*|grant\w*|ought\b|must\b|best to\b)",
+    r"\b(?:approv\w*|reject\w*|deny\w*|deni\w*|declin\w*|recommend\w*|suggest\w*"
+    r"|should\w*|advis\w*|grant\w*|ought\w*|must\w*|best\s+to\b)",
     re.I,
 )
 _SMALL_NUMBERS: Final = (
@@ -49,11 +49,25 @@ _SMALL_NUMBERS: Final = (
     "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
     "nineteen", "twenty",
 )  # fmt: skip
-_NUMBER_WORDS: Final = {w: Decimal(n) for n, w in enumerate(_SMALL_NUMBERS)} | {
-    "a dozen": Decimal(12)
-}
+_NUMBER_WORDS: Final = (
+    {w: Decimal(n) for n, w in enumerate(_SMALL_NUMBERS)}
+    | {"a dozen": Decimal(12), "no one": Decimal(0), "nobody": Decimal(0), "none": Decimal(0)}
+    | {"both": Decimal(2), "couple": Decimal(2), "single": Decimal(1)}
+)
+# Claims a check cannot tie to the facts: always unsupported.
+_UNCHECKABLE: Final = (
+    "half", "twice", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    "hundred", "thousand", "million",
+)  # fmt: skip
+_UNSUPPORTED: Final = Decimal(-1)  # never produced by a digit match, never allowed
 _NUMBER_WORD: Final = re.compile(
-    r"\b(" + "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True)) + r")\b", re.I
+    r"\b(twenty[-\s]+(?:one|two|three|four|five|six|seven|eight|nine)|"
+    + "|".join(
+        w.replace(" ", r"\s+")
+        for w in sorted(_NUMBER_WORDS | dict.fromkeys(_UNCHECKABLE, 0), key=len, reverse=True)
+    )
+    + r")\b",
+    re.I,
 )
 _NUMBER: Final = re.compile(r"\d+(?:\.\d+)?")
 
@@ -98,6 +112,20 @@ class BriefingFacts:
     @property
     def balance_after_text(self) -> str:
         return hours_text(self.balance_after)
+
+    def display_values(self) -> list[str]:
+        """The counts and display text a summary may restate; no dates, no event names."""
+        values = [
+            self.peers_off_max,
+            self.days_with_peers_off,
+            self.team_size,
+            self.business_days,
+        ]
+        out = [str(v) for v in values]
+        out += [hours_text(self.hours), self.balance_after_text]
+        if self.notice is not None:
+            out += [str(self.notice.given), str(self.notice.minimum)]
+        return out
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -192,6 +220,9 @@ def build_briefing(
     if leave_type in policy.protected_leave_types:
         return Briefing(label=PROTECTED_LABEL, facts=None)
 
+    if team_size < len({p.peer_id for p in peers}):
+        raise ValueError("team_size is less than the number of peers given")
+
     days = business_days(start, end, policy.holidays)
     per_day = _peers_off_per_day(days, peers)
     need = notice_requirement(policy, leave_type, start, len(days), today)
@@ -226,7 +257,7 @@ def validate_summary(text: str, facts: BriefingFacts) -> str | None:
         return "TOO_LONG"
     if _RECOMMENDATION.search(text):
         return "RECOMMENDATION"
-    allowed = _numbers(_strings_and_ints(facts.to_dict()))
+    allowed = _numbers(facts.display_values())
     if not _numbers([text]) <= allowed:
         return "UNSUPPORTED_NUMBER"
     return None
@@ -289,24 +320,12 @@ def _flags(policy: Policy, facts: BriefingFacts) -> tuple[Flag, ...]:
     return tuple(flags)
 
 
-def _strings_and_ints(value: Any) -> Iterable[str]:
-    """Every string and integer in a JSON-like value, as text."""
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, int):
-        yield str(value)
-    elif isinstance(value, Mapping):
-        for item in value.values():
-            yield from _strings_and_ints(item)
-    elif isinstance(value, list | tuple):
-        for item in value:
-            yield from _strings_and_ints(item)
-
-
 def _numbers(texts: Iterable[str]) -> set[Decimal]:
     """Numbers in the texts, as digits or words; 40, 40.0 and 40.00 are the same number."""
     found: set[Decimal] = set()
     for text in texts:
         found.update(Decimal(m).normalize() for m in _NUMBER.findall(text))
-        found.update(_NUMBER_WORDS[w.lower()].normalize() for w in _NUMBER_WORD.findall(text))
+        for word in _NUMBER_WORD.findall(text):
+            value = _NUMBER_WORDS.get(" ".join(word.lower().split()))
+            found.add(_UNSUPPORTED if value is None else value.normalize())
     return found
