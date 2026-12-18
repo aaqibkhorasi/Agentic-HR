@@ -442,3 +442,12 @@ def test_the_refusal_case_needs_a_shortfall_not_just_the_word_balance() -> None:
         "A week needs 40 hours but you have 20 hours, so you are short by 20 hours.",
     ):
         assert score(case, right, frozenset()).passed, right
+
+
+def test_the_hours_fact_accepts_the_label_first_form_with_the_right_number_only() -> None:
+    case = by_id("12-")  # five paid days from 1 to 8 September: 40 hours
+    dates = "September 1 to September 8, 2027."
+    for text in ("Hours: 40.00", "hours 40", "Hours = 40", "40 hours", "40.00 hours"):
+        assert score(case, f"{dates} {text}", frozenset()).missing_facts == (), text
+    for text in ("Hours: 32.00", "hours 32", "32 hours", "Hours: 140"):
+        assert score(case, f"{dates} {text}", frozenset()).missing_facts, text
