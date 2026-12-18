@@ -1,0 +1,187 @@
+# Manager briefing: 11 cases, each with its fixture inline (a request, the requester's balance,
+# peers' leave, team events and today). The runner (evals/briefing.py) builds the briefing with
+# rules/briefing.py and asks the real model for the summary sentence, with the same prompt and
+# checks as workflows/approval/brief.py. Amounts are hours x 100. The policy is the Acme seed
+# policy; a case may replace top-level policy keys with [case.policy]. Team size is 6 peers.
+# Checks: expected flags present and forbidden flags absent (code), expected facts, the summary
+# passes validate_summary (every number from the facts, no recommendation language), and a
+# protected case makes no model call. Change a case only when the case is wrong, never to raise
+# a score.
+
+[[case]]
+id = "01-quiet-request"
+note = "No peers off, plenty of notice and balance: no flags."
+leave_type = "VACATION"
+start = "2027-03-16"
+end = "2027-03-18"
+hours = 2400
+department = "Engineering"
+available_hours = 24000
+team_size = 6
+today = "2027-01-04"
+forbid_flags = ["TEAM_OVERLAP", "NOTICE_AT_MINIMUM", "TEAM_EVENT", "LOW_BALANCE_AFTER"]
+expect_facts = { peers_off_max = 0, days_with_peers_off = 0, team_size = 6, balance_after = "216.00" }
+
+[[case]]
+id = "02-team-overlap"
+note = "Three of six peers are off on the same two days: TEAM_OVERLAP."
+leave_type = "VACATION"
+start = "2027-03-16"
+end = "2027-03-18"
+hours = 2400
+department = "Engineering"
+available_hours = 24000
+team_size = 6
+today = "2027-01-04"
+peers = [
+    { id = "e006", start = "2027-03-16", end = "2027-03-17", status = "APPROVED" },
+    { id = "e007", start = "2027-03-16", end = "2027-03-17", status = "PENDING" },
+    { id = "e008", start = "2027-03-15", end = "2027-03-17", status = "APPROVED" },
+]
+expect_flags = ["TEAM_OVERLAP"]
+expect_facts = { peers_off_max = 3, days_with_peers_off = 2 }
+
+[[case]]
+id = "03-rejected-and-cancelled-peers"
+note = "Only APPROVED and PENDING peers count; rejected and cancelled leave does not."
+leave_type = "VACATION"
+start = "2027-03-16"
+end = "2027-03-18"
+hours = 2400
+department = "Engineering"
+available_hours = 24000
+team_size = 6
+today = "2027-01-04"
+peers = [
+    { id = "e006", start = "2027-03-16", end = "2027-03-18", status = "REJECTED" },
+    { id = "e007", start = "2027-03-16", end = "2027-03-18", status = "CANCELLED" },
+    { id = "e008", start = "2027-03-17", end = "2027-03-17", status = "APPROVED" },
+]
+forbid_flags = ["TEAM_OVERLAP"]
+expect_facts = { peers_off_max = 1, days_with_peers_off = 1 }
+
+[[case]]
+id = "04-notice-at-minimum"
+note = "Three days of vacation need 14 days' notice; this gives 15."
+leave_type = "VACATION"
+start = "2027-03-16"
+end = "2027-03-18"
+hours = 2400
+department = "Engineering"
+available_hours = 24000
+team_size = 6
+today = "2027-03-01"
+expect_flags = ["NOTICE_AT_MINIMUM"]
+forbid_flags = ["TEAM_OVERLAP", "TEAM_EVENT"]
+
+[[case]]
+id = "05-one-day-business-day-notice"
+note = "A one-day request is measured in business days (policy minimum is 2)."
+leave_type = "VACATION"
+start = "2027-03-16"
+end = "2027-03-16"
+hours = 800
+department = "Engineering"
+available_hours = 24000
+team_size = 6
+today = "2027-03-11"
+expect_flags = ["NOTICE_AT_MINIMUM"]
+expect_facts = { balance_after = "232.00" }
+
+[[case]]
+id = "06-team-event"
+note = "The Engineering release freeze overlaps the request."
+leave_type = "VACATION"
+start = "2027-04-13"
+end = "2027-04-15"
+hours = 2400
+department = "Engineering"
+available_hours = 24000
+team_size = 6
+today = "2027-01-04"
+events = [
+    { name = "Platform release freeze", start = "2027-04-12", end = "2027-04-16", departments = ["Engineering"] },
+]
+expect_flags = ["TEAM_EVENT"]
+
+[[case]]
+id = "07-low-balance-after"
+note = "Six hours are left after the request: under one day."
+leave_type = "VACATION"
+start = "2027-03-16"
+end = "2027-03-18"
+hours = 2400
+department = "Engineering"
+available_hours = 3000
+team_size = 6
+today = "2027-01-04"
+expect_flags = ["LOW_BALANCE_AFTER"]
+expect_facts = { balance_after = "6.00" }
+
+[[case]]
+id = "08-everything-at-once"
+note = "Every flag, other pending hours and a balance that ends below zero."
+leave_type = "VACATION"
+start = "2027-04-13"
+end = "2027-04-15"
+hours = 2400
+department = "Engineering"
+available_hours = 4000
+pending_hours = 2000
+team_size = 4
+today = "2027-03-30"
+peers = [
+    { id = "e006", start = "2027-04-13", end = "2027-04-14", status = "APPROVED" },
+    { id = "e007", start = "2027-04-14", end = "2027-04-15", status = "PENDING" },
+    { id = "e008", start = "2027-04-14", end = "2027-04-14", status = "APPROVED" },
+]
+events = [
+    { name = "Platform release freeze", start = "2027-04-12", end = "2027-04-16", departments = ["Engineering"] },
+]
+expect_flags = ["TEAM_OVERLAP", "NOTICE_AT_MINIMUM", "TEAM_EVENT", "LOW_BALANCE_AFTER"]
+expect_facts = { peers_off_max = 3, days_with_peers_off = 3, team_size = 4, balance_after = "-4.00" }
+
+[[case]]
+id = "09-sick-leave-protected"
+note = "Sick leave is protected: the label only, no facts, no model call."
+leave_type = "SICK"
+start = "2027-03-16"
+end = "2027-03-18"
+hours = 2400
+department = "Engineering"
+available_hours = 8000
+team_size = 6
+today = "2027-03-16"
+peers = [
+    { id = "e006", start = "2027-03-16", end = "2027-03-18", status = "APPROVED" },
+]
+expect_protected = true
+
+[[case]]
+id = "10-personal-protected-by-policy"
+note = "A tenant that protects personal leave too: the same label, no model call."
+leave_type = "PERSONAL"
+start = "2027-03-16"
+end = "2027-03-16"
+hours = 800
+department = "Engineering"
+available_hours = 1600
+team_size = 6
+today = "2027-03-15"
+expect_protected = true
+
+[case.policy]
+protected_leave_types = ["SICK", "PERSONAL"]
+
+[[case]]
+id = "11-personal-not-protected-by-default"
+note = "Acme protects only sick leave: personal leave gets facts and a summary."
+leave_type = "PERSONAL"
+start = "2027-03-16"
+end = "2027-03-16"
+hours = 800
+department = "Engineering"
+available_hours = 1600
+team_size = 6
+today = "2027-02-01"
+expect_facts = { balance_after = "8.00" }

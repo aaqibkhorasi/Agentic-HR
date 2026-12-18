@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, Final
 
@@ -194,6 +195,62 @@ def _not_briefed(tenant_id: str) -> dict[str, Any]:
     return {"briefed": False}
 
 
+@dataclass(frozen=True)
+class Summary:
+    """What the model said about a briefing and whether the code accepted it."""
+
+    text: str | None  # the reply, also when it was rejected; None when the call failed
+    status: str  # ok, rejected or error
+    reason: str | None  # the validate_summary reason code when rejected
+    tokens_in: int = 0
+    tokens_out: int = 0
+
+
+def summary_prompt(briefing: Briefing) -> str:
+    """The user message sent to the model for a briefing that has facts."""
+    facts = briefing.facts
+    if facts is None:
+        raise ValueError("a protected briefing has no summary")
+    return json.dumps(
+        {
+            "facts": facts.display_values(),
+            "flags": [
+                EVENT_FLAG_PROMPT_TEXT if f.code == EVENT_FLAG else f.text for f in briefing.flags
+            ],
+        }
+    )
+
+
+def generate_summary(bedrock: Any, model_id: str, briefing: Briefing) -> Summary:
+    """Ask the model for the summary sentence and validate it. Never raises.
+
+    One model call. Shared with the briefing eval so both use the same prompt and checks.
+    """
+    facts = briefing.facts
+    if facts is None:
+        raise ValueError("a protected briefing has no summary")
+    tokens_in = tokens_out = 0
+    try:
+        response = bedrock.converse(
+            modelId=model_id,
+            system=[{"text": SYSTEM_PROMPT}],
+            messages=[{"role": "user", "content": [{"text": summary_prompt(briefing)}]}],
+            inferenceConfig={"maxTokens": MAX_TOKENS, "temperature": 0},
+        )
+        usage = response.get("usage") or {}
+        tokens_in = int(usage.get("inputTokens", 0) or 0)
+        tokens_out = int(usage.get("outputTokens", 0) or 0)
+        text = "".join(
+            str(part.get("text", "")) for part in response["output"]["message"]["content"]
+        )
+        text = " ".join(text.split())
+    except Exception as exc:  # noqa: BLE001 - a failed summary must never block the briefing
+        log_event("brief_summary_failed", error=type(exc).__name__)
+        return Summary(None, "error", None, tokens_in, tokens_out)
+    reason = validate_summary(text, facts)
+    return Summary(text, "ok" if reason is None else "rejected", reason, tokens_in, tokens_out)
+
+
 def _summary(
     identity: Identity,
     table: Any,
@@ -203,44 +260,18 @@ def _summary(
     now: datetime,
 ) -> tuple[str | None, str]:
     """(summary text or None, summary_status) for a briefing that has facts."""
-    facts = briefing.facts
-    if facts is None:
+    if briefing.facts is None:
         return None, "protected"
     if over_budget(identity, table=table, now=now):
         return None, "skipped"
-    prompt = json.dumps(
-        {
-            "facts": facts.display_values(),
-            "flags": [
-                EVENT_FLAG_PROMPT_TEXT if f.code == EVENT_FLAG else f.text for f in briefing.flags
-            ],
-        }
-    )
+    result = generate_summary(bedrock, model_id, briefing)
     try:
-        response = bedrock.converse(
-            modelId=model_id,
-            system=[{"text": SYSTEM_PROMPT}],
-            messages=[{"role": "user", "content": [{"text": prompt}]}],
-            inferenceConfig={"maxTokens": MAX_TOKENS, "temperature": 0},
-        )
-        usage = response.get("usage") or {}
-        record_usage(
-            identity,
-            int(usage.get("inputTokens", 0) or 0),
-            int(usage.get("outputTokens", 0) or 0),
-            table=table,
-            now=now,
-        )
-        text = "".join(
-            str(part.get("text", "")) for part in response["output"]["message"]["content"]
-        )
-        text = " ".join(text.split())
+        if result.tokens_in or result.tokens_out:
+            record_usage(identity, result.tokens_in, result.tokens_out, table=table, now=now)
     except Exception as exc:  # noqa: BLE001 - a failed summary must never block the briefing
         log_event("brief_summary_failed", tenant_id=identity.tenant_id, error=type(exc).__name__)
         return None, "error"
-    if validate_summary(text, facts) is not None:
-        return None, "rejected"
-    return text, "ok"
+    return (result.text if result.status == "ok" else None), result.status
 
 
 def _audit_summary(leave_type: str, briefing: Briefing, status: str) -> dict[str, Any]:

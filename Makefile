@@ -1,4 +1,4 @@
-.PHONY: test test-integration seed ingest onboard demo-passwords load-setup load-test load-clean build chat eval diagrams lint format tf-fmt tf-validate tf-test tf-backend tf-init
+.PHONY: test test-integration eval-briefing seed ingest onboard demo-passwords load-setup load-test load-clean build chat eval diagrams lint format tf-fmt tf-validate tf-test tf-backend tf-init
 
 TF_ENVS := infra/envs/dev infra/envs/prod
 TF_ROOTS := infra/bootstrap $(TF_ENVS)
@@ -71,6 +71,16 @@ eval:
 		--runtime-arn $$runtime --gateway-url $$gateway $(if $(DIRECT),,--api-url $$api) \
 		--cases evals/cases/$(or $(SUITE),policy_qa).toml \
 		$(if $(LOCAL),--local) $(if $(ONLY),--only $(ONLY)) $(if $(REPEAT),--repeat $(REPEAT))
+
+# Scores the manager briefing: builds briefings from fixture cases (evals/cases/briefing.toml) and
+# asks the real model for the summary sentence, as the approval workflow's briefing step does.
+# Needs no table and no sign-in. Results go to evals/results/. For example:
+#   make eval-briefing REPEAT=3
+#   make eval-briefing ONLY="01 08"
+eval-briefing:
+	@model=$${MODEL:-$$(terraform -chdir=infra/envs/dev output -raw model_id)} && \
+	uv run python -m evals.briefing --model $$model \
+		$(if $(ONLY),--only $(ONLY)) $(if $(REPEAT),--repeat $(REPEAT))
 
 # Builds dist/agent.zip and dist/tools.zip. Run before terraform plan or apply.
 build:

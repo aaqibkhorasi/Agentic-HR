@@ -29,6 +29,7 @@ make load-setup    # create the 50 synthetic load tenants in dev (see Load test)
 make load-test     # drive the dev chat API at a fixed rate (RATE, DURATION, MAXFLIGHT)
 make load-clean    # remove everything the load test created
 make eval          # score the dev agent through the chat API (SUITE=refusals, ONLY="01 17", REPEAT=3, DIRECT=1, LOCAL=1 MODEL=...)
+make eval-briefing # score the manager briefing summaries against fixture cases with the real model (REPEAT=3, ONLY="01 08")
 make diagrams      # rebuild docs/diagrams from their Mermaid sources (draw.io desktop)
 make lint          # ruff check, ruff format --check, mypy
 make format        # apply ruff fixes and formatting
