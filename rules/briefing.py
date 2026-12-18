@@ -38,10 +38,23 @@ COUNTED_STATUSES: Final = frozenset({"APPROVED", "PENDING"})
 NOTICE_MARGIN_DAYS: Final = 2
 MAX_SUMMARY_CHARS: Final = 300
 
-_RECOMMENDATION_WORDS: Final = (
-    "approve", "reject", "deny", "decline", "recommend", "suggest", "should", "advise", "grant",
+# Stems match from a word start, so "approved" and "grants" are caught too.
+_RECOMMENDATION: Final = re.compile(
+    r"\b(?:approv\w*|reject\w*|den(?:y|ies|ied|ial)\b|declin\w*|recommend\w*|suggest\w*"
+    r"|should\b|advis\w*|grant\w*|ought\b|must\b|best to\b)",
+    re.I,
+)
+_SMALL_NUMBERS: Final = (
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
+    "nineteen", "twenty",
 )  # fmt: skip
-_RECOMMENDATION: Final = re.compile(r"\b(?:" + "|".join(_RECOMMENDATION_WORDS) + r")\b", re.I)
+_NUMBER_WORDS: Final = {w: Decimal(n) for n, w in enumerate(_SMALL_NUMBERS)} | {
+    "a dozen": Decimal(12)
+}
+_NUMBER_WORD: Final = re.compile(
+    r"\b(" + "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True)) + r")\b", re.I
+)
 _NUMBER: Final = re.compile(r"\d+(?:\.\d+)?")
 
 
@@ -291,5 +304,9 @@ def _strings_and_ints(value: Any) -> Iterable[str]:
 
 
 def _numbers(texts: Iterable[str]) -> set[Decimal]:
-    """Numbers in the texts; 40, 40.0 and 40.00 are the same number."""
-    return {Decimal(m).normalize() for text in texts for m in _NUMBER.findall(text)}
+    """Numbers in the texts, as digits or words; 40, 40.0 and 40.00 are the same number."""
+    found: set[Decimal] = set()
+    for text in texts:
+        found.update(Decimal(m).normalize() for m in _NUMBER.findall(text))
+        found.update(_NUMBER_WORDS[w.lower()].normalize() for w in _NUMBER_WORD.findall(text))
+    return found

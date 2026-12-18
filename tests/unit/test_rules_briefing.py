@@ -411,9 +411,57 @@ def test_rejects_each_recommendation_word(facts: BriefingFacts, word: str) -> No
     assert validate_summary(f"Please {word}.", facts) == "RECOMMENDATION"
 
 
-def test_recommendation_words_match_whole_words_only(facts: BriefingFacts) -> None:
-    assert validate_summary("Teammates have approved leave.", facts) is None
-    assert validate_summary("The grants office is unaffected.", facts) is None
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2 peers have approved leave.",
+        "The system grants nothing.",
+        "A teammate was rejected earlier.",
+        "It was denied, and the denial stands.",
+        "Teammates declined cover.",
+        "This is not recommended.",
+        "That is a suggestion.",
+        "A manager should look.",
+        "Advisable to wait.",
+        "You ought to check.",
+        "You must check.",
+        "It is best to wait.",
+        "Approval is pending.",
+    ],
+)
+def test_rejects_recommendation_stems(facts: BriefingFacts, text: str) -> None:
+    assert validate_summary(text, facts) == "RECOMMENDATION"
+
+
+def test_stems_match_from_word_starts_only(facts: BriefingFacts) -> None:
+    assert validate_summary("Teammates have booked leave and a mustard stain.", facts) is None
+    assert validate_summary("The unapproved list is empty.", facts) is None
+
+
+@pytest.mark.parametrize("text", ["Two teammates are off.", "Seven teammates are off."])
+def test_rejects_number_words_not_in_the_facts(text: str) -> None:
+    # March dates, one peer off: no 2 or 7 among the counts, dates or hours text.
+    march = date(2027, 3, 1)
+    only = facts_of(
+        start=march, end=date(2027, 3, 5), peers=[peer("p1", march, march)], team_size=4
+    )
+    assert validate_summary(text, only) == "UNSUPPORTED_NUMBER"
+
+
+def test_accepts_number_words_in_the_facts(facts: BriefingFacts) -> None:
+    assert validate_summary("Two teammates are off on one day.", facts) is None
+    assert validate_summary("Fourteen days is the minimum.", facts) is None
+
+
+def test_a_dozen_needs_a_twelve() -> None:
+    plain = facts_of()
+    assert validate_summary("About a dozen days.", plain) == "UNSUPPORTED_NUMBER"
+    assert validate_summary("About a Dozen days.", plain) == "UNSUPPORTED_NUMBER"
+
+
+def test_number_word_matches_digits_in_the_facts() -> None:
+    facts = facts_of(start=date(2027, 2, 1), end=date(2027, 2, 12), hours=8000)
+    assert validate_summary("Ten business days.", facts) is None
 
 
 def test_rejects_an_over_long_text(facts: BriefingFacts) -> None:
