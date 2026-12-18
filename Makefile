@@ -29,6 +29,9 @@ test-integration:
 	onboardbucket=$$(terraform -chdir=infra/envs/dev output -raw onboarding_bucket_name 2>/dev/null || true) && \
 	tablearn=$$(terraform -chdir=infra/envs/dev output -raw table_arn 2>/dev/null || true) && \
 	prefix=$$(terraform -chdir=infra/envs/dev output -raw name_prefix) && \
+	dashboard=$$(terraform -chdir=infra/envs/dev output -raw dashboard_name 2>/dev/null || true) && \
+	alarmtopic=$$(terraform -chdir=infra/envs/dev output -raw alarm_topic_arn 2>/dev/null || true) && \
+	agentlogs=$$(terraform -chdir=infra/envs/dev output -raw agent_log_group 2>/dev/null || true) && \
 	guardrail=$$(terraform -chdir=infra/envs/dev output -raw guardrail_id 2>/dev/null || true) && \
 	guardrailversion=$$(terraform -chdir=infra/envs/dev output -raw guardrail_version 2>/dev/null || true) && \
 	AGENTIC_HR_GUARDRAIL_ID=$$guardrail AGENTIC_HR_GUARDRAIL_VERSION=$$guardrailversion \
@@ -39,6 +42,8 @@ test-integration:
 	AGENTIC_HR_STATE_MACHINE_ARN=$$machine AGENTIC_HR_SITE_URL=$$site \
 	AGENTIC_HR_ONBOARDING_MACHINE_ARN=$$onboardmachine AGENTIC_HR_ONBOARDING_BUCKET=$$onboardbucket \
 	AGENTIC_HR_TABLE_ARN=$$tablearn AGENTIC_HR_NAME_PREFIX=$$prefix \
+	AGENTIC_HR_DASHBOARD_NAME=$$dashboard AGENTIC_HR_ALARM_TOPIC_ARN=$$alarmtopic \
+	AGENTIC_HR_AGENT_LOG_GROUP=$$agentlogs \
 	uv run pytest -q -m integration
 
 # Scores the deployed dev agent on the eval cases through the chat API (results in

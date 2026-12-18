@@ -1,0 +1,46 @@
+variable "name_prefix" {
+  description = "Prefix for resource names, for example agentic-hr-dev."
+  type        = string
+}
+
+variable "runtime_id" {
+  description = "Id of the agent runtime. Its log group, created by AgentCore, is /aws/bedrock-agentcore/runtimes/<id>-DEFAULT and must exist (it appears with the first invocation)."
+  type        = string
+}
+
+variable "tool_log_groups" {
+  description = "Log group name of each tool Lambda, keyed by tool name (the interceptor is not a tool). Metric filters count tool_call and tool_error lines in them."
+  type        = map(string)
+}
+
+variable "approval_state_machine_arn" {
+  description = "ARN of the approval state machine."
+  type        = string
+}
+
+variable "onboarding_state_machine_arn" {
+  description = "ARN of the tenant onboarding state machine."
+  type        = string
+}
+
+variable "price_in_micro_usd_per_1k" {
+  description = "Price of 1,000 input tokens in micro-dollars, for the dashboard's cost estimate. Keep equal to the agent module's value."
+  type        = number
+}
+
+variable "price_out_micro_usd_per_1k" {
+  description = "Price of 1,000 output tokens in micro-dollars, for the dashboard's cost estimate."
+  type        = number
+}
+
+variable "alarm_email" {
+  description = "Email address subscribed to the alarm topic. Empty means no subscription (the owner confirms the subscription by mail)."
+  type        = string
+  default     = ""
+}
+
+variable "kms_deletion_window_days" {
+  description = "Waiting period before the alarm topic key is deleted."
+  type        = number
+  default     = 30
+}

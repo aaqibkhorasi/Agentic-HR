@@ -9,3 +9,9 @@ variable "price_out_micro_usd_per_1k" {
   type        = number
   default     = 3200
 }
+
+variable "alarm_email" {
+  description = "Email address for the alarm topic. Empty means no subscription."
+  type        = string
+  default     = ""
+}

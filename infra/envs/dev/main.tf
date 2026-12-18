@@ -97,6 +97,20 @@ module "api" {
   tools_zip_path = "${path.root}/../../../dist/tools.zip"
 }
 
+module "observability" {
+  source = "../../modules/observability"
+
+  name_prefix                  = local.name_prefix
+  runtime_id                   = module.agent.runtime_id
+  tool_log_groups              = module.agent.tool_log_groups
+  approval_state_machine_arn   = module.workflows.state_machine_arn
+  onboarding_state_machine_arn = module.workflows.onboarding_state_machine_arn
+  price_in_micro_usd_per_1k    = var.price_in_micro_usd_per_1k
+  price_out_micro_usd_per_1k   = var.price_out_micro_usd_per_1k
+  alarm_email                  = var.alarm_email
+  kms_deletion_window_days     = 7
+}
+
 # Settings the web app reads at start-up. Written here, not in the web module,
 # because it needs the outputs of auth and api, and auth needs the site URL.
 resource "aws_s3_object" "config" {

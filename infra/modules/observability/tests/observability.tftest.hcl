@@ -1,0 +1,153 @@
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111111111111" }
+  }
+
+  mock_data "aws_region" {
+    defaults = { region = "us-east-1" }
+  }
+
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+
+  mock_resource "aws_kms_key" {
+    defaults = { arn = "arn:aws:kms:us-east-1:111111111111:key/11111111-2222-3333-4444-555555555555" }
+  }
+
+  mock_resource "aws_sns_topic" {
+    defaults = { arn = "arn:aws:sns:us-east-1:111111111111:agentic-hr-test-alarms" }
+  }
+}
+
+variables {
+  name_prefix                  = "agentic-hr-test"
+  runtime_id                   = "agentic_hr_test_agent-AbCdEfGhIj"
+  approval_state_machine_arn   = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-approval"
+  onboarding_state_machine_arn = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-onboarding"
+  price_in_micro_usd_per_1k    = 800
+  price_out_micro_usd_per_1k   = 3200
+  tool_log_groups = {
+    get_pto_balance = "/aws/lambda/agentic-hr-test-get-pto-balance"
+    escalate_to_hr  = "/aws/lambda/agentic-hr-test-escalate-to-hr"
+  }
+}
+
+run "alarm_topic_is_encrypted_and_unsubscribed_by_default" {
+  command = apply
+
+  assert {
+    condition     = aws_sns_topic.alarms.name == "agentic-hr-test-alarms"
+    error_message = "topic name must be <prefix>-alarms"
+  }
+
+  assert {
+    condition     = aws_sns_topic.alarms.kms_master_key_id != null
+    error_message = "the alarm topic must be encrypted with a customer managed key"
+  }
+
+  assert {
+    condition     = length(aws_sns_topic_subscription.email) == 0
+    error_message = "no subscription without an email address"
+  }
+
+  assert {
+    condition     = aws_kms_key.alarms.enable_key_rotation
+    error_message = "the alarm key must rotate"
+  }
+}
+
+run "email_creates_one_subscription" {
+  command = apply
+
+  variables {
+    alarm_email = "ops@example.com"
+  }
+
+  assert {
+    condition     = length(aws_sns_topic_subscription.email) == 1 && aws_sns_topic_subscription.email[0].protocol == "email"
+    error_message = "an email address must create one email subscription"
+  }
+}
+
+run "metric_filters_use_the_log_event_names" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.turn_latency.log_group_name == "/aws/bedrock-agentcore/runtimes/agentic_hr_test_agent-AbCdEfGhIj-DEFAULT"
+    error_message = "agent filters must target the runtime log group derived from the runtime id"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.turn_latency.pattern == "{ $.event = \"agent_turn\" }" && one(aws_cloudwatch_log_metric_filter.turn_latency.metric_transformation).value == "$.latency_ms"
+    error_message = "turn latency must come from agent_turn latency_ms"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.budget_exceeded.pattern == "{ $.event = \"budget_exceeded\" }"
+    error_message = "budget filter must match budget_exceeded"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.tool_errors["get_pto_balance"].pattern == "\"tool_error\"" && aws_cloudwatch_log_metric_filter.tool_calls["get_pto_balance"].pattern == "\"tool_call\""
+    error_message = "tool filters must match tool_call and tool_error"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.escalations.log_group_name == "/aws/lambda/agentic-hr-test-escalate-to-hr"
+    error_message = "escalations are the tool_call lines of escalate_to_hr"
+  }
+}
+
+run "alarms_notify_the_topic_and_ignore_missing_data" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for a in [
+        aws_cloudwatch_metric_alarm.tool_error_rate,
+        aws_cloudwatch_metric_alarm.approval_failed,
+        aws_cloudwatch_metric_alarm.onboarding_failed,
+        aws_cloudwatch_metric_alarm.budget_exceeded,
+      ] : a.treat_missing_data == "notBreaching" && length(a.alarm_actions) == 1
+    ])
+    error_message = "every alarm must notify the topic and treat missing data as not breaching"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.approval_failed.metric_name == "ExecutionsFailed" && aws_cloudwatch_metric_alarm.approval_failed.threshold == 0 && aws_cloudwatch_metric_alarm.approval_failed.dimensions["StateMachineArn"] == var.approval_state_machine_arn
+    error_message = "approval alarm: ExecutionsFailed > 0 on the approval machine"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.onboarding_failed.dimensions["StateMachineArn"] == var.onboarding_state_machine_arn
+    error_message = "onboarding alarm must watch the onboarding machine"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.budget_exceeded.metric_name == "BudgetExceeded" && aws_cloudwatch_metric_alarm.budget_exceeded.threshold == 1
+    error_message = "budget alarm fires at one refusal"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.tool_error_rate.threshold == 5 && length(aws_cloudwatch_metric_alarm.tool_error_rate.metric_query) == 6
+    error_message = "tool error rate alarm: > 5 percent from calls and errors"
+  }
+}
+
+run "dashboard_names_its_widgets" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_dashboard.hr_agent.dashboard_name == "agentic-hr-test-hr-agent"
+    error_message = "dashboard name must be <prefix>-hr-agent"
+  }
+
+  assert {
+    condition = alltrue([
+      for t in ["Turn latency", "Tool error rate", "Approvals waiting", "Escalations", "Tokens and estimated cost per tenant per day"] :
+      strcontains(aws_cloudwatch_dashboard.hr_agent.dashboard_body, t)
+    ])
+    error_message = "dashboard must have the latency, error rate, approvals, escalations and cost widgets"
+  }
+}

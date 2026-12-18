@@ -37,3 +37,8 @@ output "model_id" {
   description = "Inference profile the agent runs on."
   value       = var.model_id
 }
+
+output "tool_log_groups" {
+  description = "Log group name of each tool Lambda, keyed by tool name (the interceptor is left out)."
+  value       = { for k, g in aws_cloudwatch_log_group.function : k => g.name if k != "interceptor" }
+}

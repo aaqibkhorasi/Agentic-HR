@@ -107,3 +107,23 @@ output "name_prefix" {
   description = "Prefix of the resource names, for example in the integration tests."
   value       = local.name_prefix
 }
+
+output "dashboard_name" {
+  description = "CloudWatch dashboard for the HR agent."
+  value       = module.observability.dashboard_name
+}
+
+output "dashboard_url" {
+  description = "Console address of the dashboard."
+  value       = module.observability.dashboard_url
+}
+
+output "alarm_topic_arn" {
+  description = "SNS topic the alarms publish to."
+  value       = module.observability.alarm_topic_arn
+}
+
+output "agent_log_group" {
+  description = "Log group of the agent runtime."
+  value       = "/aws/bedrock-agentcore/runtimes/${module.agent.runtime_id}-DEFAULT"
+}
