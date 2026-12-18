@@ -23,10 +23,12 @@ test-integration:
 	gateway=$$(terraform -chdir=infra/envs/dev output -raw gateway_url 2>/dev/null || true) && \
 	api=$$(terraform -chdir=infra/envs/dev output -raw api_url 2>/dev/null || true) && \
 	apilogs=$$(terraform -chdir=infra/envs/dev output -raw api_access_log_group 2>/dev/null || true) && \
+	machine=$$(terraform -chdir=infra/envs/dev output -raw approval_state_machine_arn 2>/dev/null || true) && \
 	AGENTIC_HR_USER_POOL_ID=$$pool AGENTIC_HR_CLIENT_ID=$$client AGENTIC_HR_TABLE_NAME=$$table \
 	AGENTIC_HR_VECTOR_BUCKET=$$vbucket AGENTIC_HR_POLICY_INDEX=$$vindex \
 	AGENTIC_HR_RUNTIME_ARN=$$runtime AGENTIC_HR_GATEWAY_URL=$$gateway \
 	AGENTIC_HR_API_URL=$$api AGENTIC_HR_API_LOG_GROUP=$$apilogs \
+	AGENTIC_HR_STATE_MACHINE_ARN=$$machine \
 	uv run pytest -q -m integration
 
 # Scores the deployed dev agent on the eval cases through the chat API (results in

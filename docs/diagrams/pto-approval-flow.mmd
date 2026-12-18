@@ -1,0 +1,33 @@
+sequenceDiagram
+    autonumber
+    participant D as DynamoDB (one table)
+    participant P as EventBridge Pipe (from the stream)
+    participant S as Step Functions (Standard)
+    participant H as hold_for_decision (Lambda)
+    participant N as SNS notices topic
+    participant C as cancel_pto_request (Lambda)
+
+    D->>P: New request item, status PENDING (stream INSERT)
+    P->>S: Start execution (pk, sk, request id, approver id)
+    S->>H: Wait for manager (task token, 48 h timeout)
+    H->>D: Still PENDING? Store task token (condition: status is PENDING)
+    alt Not pending any more (cancelled before the workflow got here)
+        H->>S: SendTaskSuccess, outcome CLOSED
+    else Pending
+        H->>N: Notice APPROVAL_NEEDED for the approver
+    end
+    alt Employee cancels while waiting
+        C->>D: Transaction sets CANCELLED, returns the hours
+        C->>D: Remove task token
+        C->>S: SendTaskSuccess, outcome CANCELLED
+        S->>S: Done
+    else 48 hours pass with no decision
+        S->>H: Wait again, escalated, no timeout
+        H->>D: Store task token and escalated_at
+        H->>N: Notice ESCALATED for HR (request stays pending)
+        Note over S,H: If the cancel could not resume the task, this step sees the request is not pending and closes it
+    else A decision resumes the task (manager tools, later task)
+        S->>N: Notice DECIDED for the employee
+        S->>S: Done
+    end
+    Note over S,D: The workflow never writes balances or status. Only the tools do.
