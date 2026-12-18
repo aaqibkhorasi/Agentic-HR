@@ -276,3 +276,29 @@ def test_the_session_tag_is_the_tenant_the_policy_is_built_for(identity: Identit
     assert captured["Tags"] == [{"Key": "tenant_id", "Value": identity.tenant_id}]
     leading = json.loads(captured["Policy"])["Statement"][0]["Condition"]["ForAllValues:StringLike"]
     assert leading["dynamodb:LeadingKeys"][0] == f"TENANT#{identity.tenant_id}"
+
+
+def test_the_table_arn_region_is_used_with_no_default_region(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+    monkeypatch.delenv("AWS_REGION", raising=False)
+    monkeypatch.setenv("TABLE_ARN", "arn:aws:dynamodb:eu-west-1:123456789012:table/hr-agent")
+
+    class Fake:
+        def assume_role(self, **_: Any) -> dict[str, Any]:
+            return _response(START + timedelta(minutes=15))
+
+    table = tenant_table(ACME, "hr-agent", sts=Fake(), clock=Clock())
+
+    assert table.meta.client.meta.region_name == "eu-west-1"
+
+
+@pytest.mark.parametrize("arn", ["", "hr-agent", "arn:aws:dynamodb::123456789012:table/x"])
+def test_a_malformed_table_arn_is_refused_clearly(
+    monkeypatch: pytest.MonkeyPatch, arn: str
+) -> None:
+    monkeypatch.setenv("TABLE_ARN", arn)
+
+    with pytest.raises(ValueError, match="not a DynamoDB table ARN"):
+        tenant_table(ACME, "hr-agent", sts=object(), clock=Clock())

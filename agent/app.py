@@ -269,7 +269,14 @@ def answer(
     with (mcp_factory or make_mcp)(authorization, identity.role, session_id or None) as mcp:
         tools = mcp.list_tools_sync()
         agent = (agent_factory or make_agent)(tools, list(history.get(key, [])))
-        result = agent(prompt)
+        # make_agent builds a new Agent for every call, so the agent's accumulated usage is this
+        # turn's alone. A turn that raises (for example MaxTokensReachedException) has still used
+        # tokens, so they are metered in finally and the exception propagates unchanged.
+        try:
+            result = agent(prompt)
+        finally:
+            tokens_in, tokens_out = tokens_from(getattr(agent, "event_loop_metrics", None))
+            record_usage(identity, tokens_in, tokens_out)
         history[key] = trim_history(list(agent.messages))
 
     if getattr(result, "stop_reason", None) == GUARDRAIL_STOP_REASON:
@@ -300,9 +307,6 @@ def answer(
             session_id=session_id,
             sections=missing,
         )
-
-    tokens_in, tokens_out = tokens_from(result)
-    record_usage(identity, tokens_in, tokens_out)
 
     log_event(
         "agent_turn",

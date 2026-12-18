@@ -29,6 +29,11 @@ BUDGET_MESSAGE: Final = (
 )
 
 
+def _now() -> datetime:
+    """The clock for both the budget read and the metering write (tests replace it)."""
+    return datetime.now(UTC)
+
+
 def usage_table(identity: Identity) -> Any:
     return tenant_table(identity, os.environ["TABLE_NAME"], tool="agent")
 
@@ -57,12 +62,14 @@ def over_budget(identity: Identity, *, table: Any = None, now: datetime | None =
     try:
         tenant = identity.tenant_id
         tbl = table if table is not None else usage_table(identity)
-        item = tbl.get_item(Key={"PK": f"TENANT#{tenant}", "SK": "BUDGET"}, ConsistentRead=True)
+        item = tbl.get_item(
+            Key={"PK": f"TENANT#{tenant}", "SK": "BUDGET"},
+            ProjectionExpression="daily_tokens",
+            ConsistentRead=True,
+        )
         budget = (item.get("Item") or {}).get("daily_tokens", DEFAULT_DAILY_TOKENS)
         used = (
-            tbl.get_item(Key=usage_key(tenant, now or datetime.now(UTC)), ConsistentRead=True).get(
-                "Item"
-            )
+            tbl.get_item(Key=usage_key(tenant, now or _now()), ConsistentRead=True).get("Item")
             or {}
         )
         total = int(used.get("input_tokens", 0)) + int(used.get("output_tokens", 0))
@@ -93,7 +100,7 @@ def record_usage(
         )
         tbl = table if table is not None else usage_table(identity)
         tbl.update_item(
-            Key=usage_key(identity.tenant_id, now or datetime.now(UTC)),
+            Key=usage_key(identity.tenant_id, now or _now()),
             UpdateExpression=(
                 "ADD input_tokens :i, output_tokens :o, requests :one, est_cost_micro_usd :c"
             ),
@@ -103,9 +110,9 @@ def record_usage(
         log_event("usage_write_failed", tenant_id=identity.tenant_id, error=type(exc).__name__)
 
 
-def tokens_from(result: Any) -> tuple[int, int]:
-    """(input, output) tokens of the whole turn, from the Strands result's accumulated usage."""
-    usage = getattr(getattr(result, "metrics", None), "accumulated_usage", None)
+def tokens_from(metrics: Any) -> tuple[int, int]:
+    """(input, output) tokens of the turn, from the agent's ``event_loop_metrics``."""
+    usage = getattr(metrics, "accumulated_usage", None)
     if not isinstance(usage, dict):
         return 0, 0
     return int(usage.get("inputTokens", 0) or 0), int(usage.get("outputTokens", 0) or 0)

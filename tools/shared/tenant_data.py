@@ -74,6 +74,18 @@ def session_policy(tenant_id: str, table_arn: str) -> dict[str, Any]:
     }
 
 
+_TABLE_ARN: Final = re.compile(
+    r"arn:aws[a-z-]*:dynamodb:([a-z]{2}(?:-[a-z]+)+-\d):\d{12}:table/[\w.-]+"
+)
+
+
+def table_region(table_arn: str) -> str:
+    match = _TABLE_ARN.fullmatch(table_arn)
+    if match is None:
+        raise ValueError("TABLE_ARN is not a DynamoDB table ARN")
+    return match.group(1)
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -97,7 +109,7 @@ def tenant_table(
 
     policy = session_policy(tenant, os.environ["TABLE_ARN"])
     # The table's region comes from its ARN, so a caller with no default region still works.
-    region = os.environ["TABLE_ARN"].split(":")[3] or None
+    region = table_region(os.environ["TABLE_ARN"])
     client = sts if sts is not None else boto3.client("sts", region_name=region)
     response = client.assume_role(
         RoleArn=os.environ["DATA_ROLE_ARN"],

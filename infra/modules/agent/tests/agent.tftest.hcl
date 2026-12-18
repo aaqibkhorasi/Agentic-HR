@@ -765,10 +765,33 @@ run "agent_meters_usage_through_its_own_data_role" {
   }
 
   assert {
-    condition = join(",", sort(flatten([
-      for s in jsondecode(aws_iam_role_policy.data_agent.policy).Statement : s.Action if s.Sid == "ReadBudgetAndUsage"
-    ]))) == "dynamodb:GetItem"
-    error_message = "The agent reads the budget and usage items with GetItem only."
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.data_agent.policy).Statement : s.Action if s.Sid == "ReadUsage" || s.Sid == "ReadBudget"
+    ] == ["dynamodb:GetItem", "dynamodb:GetItem"]
+    error_message = "The agent reads with GetItem only."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.data_agent.policy).Statement : s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] if s.Sid == "ReadUsage"
+    ] == [["TENANT#$${aws:PrincipalTag/tenant_id}#USAGE#*"]]
+    error_message = "Usage reads are limited to the tagged tenant's Usage partitions."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.data_agent.policy).Statement : s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] if s.Sid == "ReadBudget"
+    ] == [["TENANT#$${aws:PrincipalTag/tenant_id}"]]
+    error_message = "Budget reads are limited to the tagged tenant's own partition."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.data_agent.policy).Statement : s.Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"] if s.Sid == "ReadBudget"
+    ] == [["daily_tokens"]] && alltrue([
+      for s in jsondecode(aws_iam_role_policy.data_agent.policy).Statement : s.Condition.Null["dynamodb:Attributes"] == "false" if s.Sid == "ReadBudget"
+    ])
+    error_message = "The budget read must name daily_tokens, and a read without a projection is denied."
   }
 
   assert {

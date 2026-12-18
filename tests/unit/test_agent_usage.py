@@ -87,11 +87,9 @@ def test_cost_uses_integer_math_rounded_up() -> None:
 
 
 def test_tokens_come_from_the_accumulated_usage() -> None:
-    result = SimpleNamespace(
-        metrics=SimpleNamespace(accumulated_usage={"inputTokens": 12, "outputTokens": 5})
-    )
-    assert tokens_from(result) == (12, 5)
-    assert tokens_from("plain text") == (0, 0)
+    metrics = SimpleNamespace(accumulated_usage={"inputTokens": 12, "outputTokens": 5})
+    assert tokens_from(metrics) == (12, 5)
+    assert tokens_from(None) == (0, 0)
 
 
 def test_budget_defaults_to_200000_when_the_item_is_missing(table: Any) -> None:
@@ -157,17 +155,16 @@ class Spy:
         self.updates.append(kwargs)
 
 
-class MeteredResult:
-    metrics = SimpleNamespace(accumulated_usage={"inputTokens": 700, "outputTokens": 90})
-
-    def __str__(self) -> str:
-        return "ok"
-
-
 class MeteredAgent(FakeAgent):
+    event_loop_metrics = SimpleNamespace(accumulated_usage={"inputTokens": 700, "outputTokens": 90})
+
     def __call__(self, prompt: str) -> Any:
-        super().__call__(prompt)
-        return MeteredResult()
+        return super().__call__(prompt)
+
+
+class RaisingAgent(MeteredAgent):
+    def __call__(self, prompt: str) -> Any:
+        raise RuntimeError("max tokens reached")
 
 
 def ask(rec: Recorder, agent_factory: Any = None) -> dict[str, str]:
@@ -180,6 +177,7 @@ def test_a_turn_meters_tokens_and_logs_them(monkeypatch: pytest.MonkeyPatch) -> 
     spy = Spy()
     events: list[tuple[str, dict[str, Any]]] = []
     monkeypatch.setattr(usage, "usage_table", lambda identity: spy)
+    monkeypatch.setattr(usage, "_now", lambda: NOW)
     monkeypatch.setattr(module, "log_event", lambda e, **f: events.append((e, f)))
     monkeypatch.setenv("PRICE_IN_MICRO_USD_PER_1K", "800")
     monkeypatch.setenv("PRICE_OUT_MICRO_USD_PER_1K", "3200")
@@ -191,13 +189,43 @@ def test_a_turn_meters_tokens_and_logs_them(monkeypatch: pytest.MonkeyPatch) -> 
     assert turn["session_id"] == "s" * 40
     [update] = spy.updates
     assert update["ExpressionAttributeValues"] == {":i": 700, ":o": 90, ":one": 1, ":c": 848}
-    assert update["Key"]["PK"].startswith("TENANT#acme#USAGE#")
+    assert update["Key"] == {"PK": "TENANT#acme#USAGE#2027-03", "SK": "DAY#09"}
+
+
+def test_a_turn_that_raises_is_still_metered_and_the_error_propagates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spy = Spy()
+    monkeypatch.setattr(usage, "usage_table", lambda identity: spy)
+
+    with pytest.raises(RuntimeError, match="max tokens reached"):
+        ask(Recorder(), lambda tools, messages: RaisingAgent(tools, messages))
+
+    [update] = spy.updates
+    assert update["ExpressionAttributeValues"][":i"] == 700
+    assert update["ExpressionAttributeValues"][":o"] == 90
+
+
+def test_the_budget_read_asks_for_daily_tokens_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[dict[str, Any]] = []
+
+    class Reads(Spy):
+        def get_item(self, **kwargs: Any) -> dict[str, Any]:
+            reads.append(kwargs)
+            return {}
+
+    over_budget(ACME, table=Reads(), now=NOW)
+
+    budget = [r for r in reads if r["Key"]["SK"] == "BUDGET"]
+    assert budget[0]["ProjectionExpression"] == "daily_tokens"
+    assert budget[0]["ConsistentRead"] is True
 
 
 def test_over_budget_returns_the_fixed_reply_without_a_model_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    now = datetime.now(UTC)
+    now = NOW
+    monkeypatch.setattr(usage, "_now", lambda: NOW)
     spy = Spy(
         items={
             ("TENANT#acme", "BUDGET"): {"daily_tokens": 100},
