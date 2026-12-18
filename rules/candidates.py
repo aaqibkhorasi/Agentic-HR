@@ -48,6 +48,8 @@ class CandidateSearch:
     considered: int
     allowed: int
     refusals: tuple[tuple[str, int], ...]  # (violation code, count), only when none allowed
+    # Hours x 100 of the cheapest window refused for balance; only when none is allowed.
+    needed_hours: int | None = None
 
 
 def find_candidates(
@@ -76,6 +78,7 @@ def find_candidates(
     allowed: list[Candidate] = []
     refusals: Counter[str] = Counter()
     considered = 0
+    short_hours: list[int] = []
     for index, start in enumerate(run):
         if start >= after:
             break
@@ -94,6 +97,8 @@ def find_candidates(
         )
         if not decision.allowed:
             refusals.update(v.code for v in decision.violations)
+            if any(v.code == "INSUFFICIENT_BALANCE" for v in decision.violations):
+                short_hours.append(decision.hours)
             continue
         allowed.append(_candidate(policy, window, start, end, decision.hours, team_load, events))
 
@@ -101,7 +106,8 @@ def find_candidates(
     summary = (
         () if allowed else tuple(sorted(refusals.items(), key=lambda item: (-item[1], item[0])))
     )
-    return CandidateSearch(tuple(allowed[: max(top, 0)]), considered, len(allowed), summary)
+    needed = min(short_hours) if short_hours and not allowed else None
+    return CandidateSearch(tuple(allowed[: max(top, 0)]), considered, len(allowed), summary, needed)
 
 
 def _candidate(

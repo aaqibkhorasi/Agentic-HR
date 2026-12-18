@@ -202,3 +202,13 @@ def test_the_top_candidate_passes_the_booking_proposal(
             {"start": candidate["start"], "end": candidate["end"], "leave_type": "VACATION"},
         )
         assert proposal["status"] == "NEEDS_CONFIRMATION", proposal  # not refused; not confirmed
+
+
+def test_a_balance_too_small_for_any_window_reports_the_hours_short(
+    token: Callable[[str], str],  # noqa: F811
+) -> None:
+    result = find(token("noah.patel@acme.example"), days=5)  # Noah has 4 vacation hours
+    assert result["candidates"] == [] and result["allowed"] == 0
+    assert result["refusals"].get("INSUFFICIENT_BALANCE") == result["considered"]
+    assert result["balance"] == {"available_hours": 400, "needed_hours": 4000}
+    assert OTHER_PEOPLE.search(json.dumps(result).replace("Noah", "")) is None

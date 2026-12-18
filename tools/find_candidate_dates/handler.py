@@ -224,6 +224,12 @@ def find_dates(
         "allowed": search.allowed,
         "refusals": dict(search.refusals),
     }
+    if search.needed_hours is not None:
+        # Own balance only: how many hours the cheapest window needs against what is available.
+        result["balance"] = {
+            "available_hours": int(bal["hours_available"]),
+            "needed_hours": search.needed_hours,
+        }
     if not search.candidates:
         result["message"] = "No window of that length in that month can be booked."
     _audit(table, identity, inputs, result, now, session_id)

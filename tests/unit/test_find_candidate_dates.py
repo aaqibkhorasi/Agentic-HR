@@ -253,6 +253,11 @@ def test_balance_net_of_pending_limits_the_windows(table: Any) -> None:
     assert result["candidates"] == [] and result["allowed"] == 0
     assert result["refusals"]["INSUFFICIENT_BALANCE"] == result["considered"]
     assert "message" in result
+    assert result["balance"] == {"available_hours": 400, "needed_hours": 4000}
+
+
+def test_no_balance_field_when_a_window_fits(table: Any) -> None:
+    assert "balance" not in find(table, days=2)
 
 
 def test_leave_type_is_used(table: Any) -> None:

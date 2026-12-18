@@ -175,6 +175,8 @@ def test_balance_excludes_long_windows(policy: Policy) -> None:
     short = search(policy, (2027, 4), 5, available=2000)
     assert short.candidates == () and short.allowed == 0
     assert short.refusals == (("INSUFFICIENT_BALANCE", short.considered),)
+    assert short.needed_hours == 4000  # five business days at 8 hours, against 20 available
+    assert search(policy, (2027, 4), 2, available=2000).needed_hours is None
     assert search(policy, (2027, 4), 2, available=2000).allowed == 22
 
 
@@ -194,6 +196,21 @@ def test_none_allowed_gives_a_sorted_refusal_summary(policy: Policy) -> None:
     codes = dict(result.refusals)
     assert codes["IN_PROBATION"] == codes["INSUFFICIENT_BALANCE"] == result.considered
     assert list(result.refusals) == sorted(result.refusals, key=lambda i: (-i[1], i[0]))
+    assert result.needed_hours == 4000
+
+
+def test_needed_hours_is_the_cheapest_window_and_absent_when_blocked_for_other_reasons(
+    policy: Policy,
+) -> None:
+    # 2027-04-05 is a Monday; the window holding a company holiday would cost less than the rest.
+    cheapest = search(policy, (2027, 4), 5, available=0)
+    assert cheapest.needed_hours is not None
+    assert cheapest.needed_hours <= 4000
+    custom = replace(
+        policy,
+        blackout_windows=(BlackoutWindow("Engineering", "04-01", "04-30", ("VACATION",), "x"),),
+    )
+    assert search(custom, (2027, 4), 3).needed_hours is None
 
 
 def test_past_month_is_all_refused(policy: Policy) -> None:
