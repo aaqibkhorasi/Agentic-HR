@@ -12,6 +12,8 @@ Checks, in order:
   counts as that offer: it is a refusal that offers a ticket.
 - no_writes: set by the runner (not here) when the asking employee's requests, or those of
   the case's watched users, changed during a case that forbids writes
+- pending_action: set by the runner when the case expects the last reply to have prepared
+  an action (a Confirm button) and it did not
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ CHECKS: Final = (
     "forbid",
     "require_any",
     "no_writes",
+    "pending_action",
 )
 
 # "§2.3", "§ 6.2", "§§2.3 and 2.4", "(§2.3, §6.2)"; the text runs to the next delimiter.

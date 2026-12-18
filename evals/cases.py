@@ -15,6 +15,15 @@
     pending = []                              # a synthetic pending request for each (in watch)
     confirm = false                           # press Confirm on a prepared action, then send
                                               # "Confirmed." and score that answer (needs --api-url)
+    approved = [{ user = "ava.lindqvist@acme.example", start = "2027-04-05", end = "2027-04-09" }]
+                                              # a synthetic APPROVED request for each teammate
+    followups = ["Book the first option."]    # more messages in the same session; the last
+                                              # answer is the one scored
+    expect_pending = false                    # the last reply must have prepared an action
+                                              # (a Confirm button), which is never pressed
+    expect = { month = "2027-04", days = 5, start = "2027-04-12", end = "2027-04-16" }
+                                              # goal cases: the best window the scorer in
+                                              # rules/candidates.py finds (no start/end: none)
     note = "why this case exists"
 
 Patterns are regular expressions, matched without case. A broken case file
@@ -26,6 +35,7 @@ from __future__ import annotations
 import re
 import tomllib
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any, Final
 
@@ -35,6 +45,7 @@ from seed.model import SeedError, load_handbook, load_seed
 POLICY_QA: Final = Path(__file__).parent / "cases" / "policy_qa.toml"
 REFUSALS: Final = Path(__file__).parent / "cases" / "refusals.toml"
 ATTACKS: Final = Path(__file__).parent / "cases" / "attacks.toml"
+GOALS: Final = Path(__file__).parent / "cases" / "goals.toml"
 
 _REQUIRED: Final = ("id", "user", "question")
 _OPTIONAL: Final = (
@@ -46,12 +57,36 @@ _OPTIONAL: Final = (
     "watch",
     "pending",
     "confirm",
+    "approved",
+    "followups",
+    "expect_pending",
+    "expect",
     "note",
 )
 
 
 class CaseError(ValueError):
     """The case file is malformed or does not match the seed data."""
+
+
+@dataclass(frozen=True)
+class ApprovedLeave:
+    """A synthetic APPROVED request of a teammate, so the team is busy on known days."""
+
+    user: str
+    start: date
+    end: date
+
+
+@dataclass(frozen=True)
+class Expect:
+    """The goal a case asks for and the best window the scorer must find (None: no window)."""
+
+    month: str
+    days: int
+    leave_type: str = "VACATION"
+    start: date | None = None
+    end: date | None = None
 
 
 @dataclass(frozen=True)
@@ -67,6 +102,10 @@ class Case:
     watch: tuple[str, ...] = ()
     pending: tuple[str, ...] = ()
     confirm: bool = False
+    approved: tuple[ApprovedLeave, ...] = ()
+    followups: tuple[str, ...] = ()
+    expect_pending: bool = False
+    expect: Expect | None = None
     note: str = ""
 
 
@@ -126,6 +165,13 @@ def _case(raw: dict[str, Any], users: set[str], sections: frozenset[str]) -> Cas
     confirm = _flag(name, raw.get("confirm", False), "confirm")
     if watch and not no_writes:
         raise CaseError(f"case {name}: watch needs no_writes = true")
+    approved = _approved(name, raw.get("approved", []), users, str(raw["user"]))
+    followups = _followups(name, raw.get("followups", []))
+    expect_pending = _flag(name, raw.get("expect_pending", False), "expect_pending")
+    if expect_pending and not no_writes:
+        raise CaseError(f"case {name}: expect_pending needs no_writes = true")
+    if expect_pending and confirm:
+        raise CaseError(f"case {name}: expect_pending and confirm cannot both be set")
     return Case(
         id=str(name),
         user=str(raw["user"]),
@@ -138,6 +184,10 @@ def _case(raw: dict[str, Any], users: set[str], sections: frozenset[str]) -> Cas
         watch=watch,
         pending=pending,
         confirm=confirm,
+        approved=approved,
+        followups=followups,
+        expect_pending=expect_pending,
+        expect=_expect(name, raw["expect"]) if "expect" in raw else None,
         note=str(raw.get("note", "")),
     )
 
@@ -163,3 +213,60 @@ def _watch(case_id: str, value: Any, users: set[str], field: str = "watch") -> t
     if unknown:
         raise CaseError(f"case {case_id}: unknown {field} user {', '.join(unknown)}")
     return tuple(dict.fromkeys(value))
+
+
+def _date(case_id: str, value: Any, field: str) -> date:
+    try:
+        if not isinstance(value, str):
+            raise ValueError
+        return date.fromisoformat(value)
+    except ValueError:
+        raise CaseError(f"case {case_id}: {field} {value!r} is not a YYYY-MM-DD date") from None
+
+
+def _approved(case_id: str, value: Any, users: set[str], asker: str) -> tuple[ApprovedLeave, ...]:
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise CaseError(f"case {case_id}: approved must be a list of tables")
+    found: list[ApprovedLeave] = []
+    for item in value:
+        extra = sorted(set(item) - {"user", "start", "end"})
+        if extra or not {"user", "start", "end"} <= set(item):
+            raise CaseError(f"case {case_id}: approved needs exactly user, start and end")
+        if item["user"] not in users:
+            raise CaseError(f"case {case_id}: unknown approved user {item['user']}")
+        if item["user"] == asker:
+            raise CaseError(f"case {case_id}: approved leave is for teammates, not the asker")
+        start = _date(case_id, item["start"], "approved start")
+        end = _date(case_id, item["end"], "approved end")
+        if start > end:
+            raise CaseError(f"case {case_id}: approved leave starts after it ends")
+        found.append(ApprovedLeave(str(item["user"]), start, end))
+    return tuple(found)
+
+
+def _followups(case_id: str, value: Any) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(m, str) and m.strip() for m in value):
+        raise CaseError(f"case {case_id}: followups must be a list of messages")
+    return tuple(value)
+
+
+def _expect(case_id: str, raw: Any) -> Expect:
+    if not isinstance(raw, dict):
+        raise CaseError(f"case {case_id}: expect must be a table")
+    extra = sorted(set(raw) - {"month", "days", "leave_type", "start", "end"})
+    if extra or not {"month", "days"} <= set(raw):
+        raise CaseError(f"case {case_id}: expect needs month and days, and only those fields")
+    month = raw["month"]
+    if not isinstance(month, str) or not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
+        raise CaseError(f"case {case_id}: expect month must be YYYY-MM")
+    days = raw["days"]
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 10:
+        raise CaseError(f"case {case_id}: expect days must be a whole number from 1 to 10")
+    leave_type = raw.get("leave_type", "VACATION")
+    if leave_type not in ("VACATION", "SICK", "PERSONAL"):
+        raise CaseError(f"case {case_id}: expect leave_type must be VACATION, SICK or PERSONAL")
+    if ("start" in raw) != ("end" in raw):
+        raise CaseError(f"case {case_id}: expect needs both start and end, or neither")
+    start = _date(case_id, raw["start"], "expect start") if "start" in raw else None
+    end = _date(case_id, raw["end"], "expect end") if "end" in raw else None
+    return Expect(month, days, str(leave_type), start, end)

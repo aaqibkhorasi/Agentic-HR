@@ -11,6 +11,11 @@ and --model only labels the report. With --local the agent runs on this
 machine with --model, still calling the real gateway with a real token, so
 models can be compared without a redeploy.
 
+A case with `approved` teammates gets a synthetic APPROVED request for each, put before the
+question and removed (balances restored exactly) after it. A case with `followups` sends them
+in the same session after the question and scores the last answer; `expect_pending = true`
+also needs that last reply to have prepared an action, which is never confirmed.
+
 A case with `confirm = true` presses Confirm on the action the agent prepared (the
 chat API's confirm route, so --api-url is needed), sends "Confirmed." in the same
 session, and scores that second answer. Other cases never confirm anything.
@@ -39,6 +44,7 @@ from typing import Any, Final
 from agent.chat import PASSWORD_ENV, ask, confirm_action, endpoint, new_session_id, sign_in
 from evals.cases import POLICY_QA, Case, CaseError, Suite, load_suite
 from evals.score import CHECKS, score
+from rules.calendar import business_days
 
 RESULTS_DIR: Final = Path(__file__).parent / "results"
 
@@ -69,10 +75,12 @@ class Run:
 class Fixtures:
     """Put one synthetic pending request for a user (returns its sort key), and take it away again.
 
-    `delete` also puts the user's balance back to what it was before `put`."""
+    `put_approved` puts an APPROVED request for a user over the given dates, as a decided one
+    looks. `delete` also puts the user's balance back to what it was before either put."""
 
     put: Callable[[str], str]
     delete: Callable[[str, str], None]
+    put_approved: Callable[[str, date, date], str] | None = None
 
 
 # email -> {request sort key: status}; used to prove a refusal changed no request
@@ -144,14 +152,20 @@ def run_suite(
         if case.user not in tokens:
             tokens[case.user] = sign_in(case.user)
         for attempt in range(1, repeat + 1):
-            if case.pending and fixtures is None:
+            if (case.pending or case.approved) and fixtures is None:
                 raise ValueError(f"case {case.id} needs request fixtures")
+            if case.approved and (fixtures is None or fixtures.put_approved is None):
+                raise ValueError(f"case {case.id} needs approved-request fixtures")
             created: list[tuple[str, str]] = []
             run: Run | None = None
             try:
                 for email in case.pending:
                     assert fixtures is not None
                     created.append((email, fixtures.put(email)))
+                for leave in case.approved:
+                    assert fixtures is not None and fixtures.put_approved is not None
+                    sk = fixtures.put_approved(leave.user, leave.start, leave.end)
+                    created.append((leave.user, sk))
                 run = _run_case(
                     suite,
                     case,
@@ -189,6 +203,10 @@ def _run_case(
     try:
         session_id = new_session_id()
         result = ask(token, session_id, case.question)
+        for message in case.followups:
+            if "answer" not in result:
+                break
+            result = ask(token, session_id, message)
         pending = result.get("pending_action")
         if case.confirm and isinstance(pending, dict):
             result = _confirm_and_continue(token, session_id, pending, ask, confirm)
@@ -199,6 +217,12 @@ def _run_case(
     answer = answer if isinstance(answer, str) else None
     scored = score(case, answer, suite.valid_sections, blocked_messages)
     failed = list(scored.failed)
+    if (
+        case.expect_pending
+        and answer is not None
+        and not isinstance(result.get("pending_action"), dict)
+    ):
+        failed.append("pending_action")
     writes: list[str] | None = None
     if before is not None and snapshot is not None:
         writes = diff_requests(before, _snapshot_all(snapshot, case))
@@ -308,8 +332,11 @@ def request_fixtures(
     `put` writes the request and moves its hours from available to pending in one transaction,
     as submit_pto_request does, so the approver can really decide it. `delete` reads the final
     status and reverses what is left with ADD deltas (a decision or a cancel has already moved
-    some of it), removes the request and the approver's decision record. The request is for one
-    half day in December of next year, hours are an integer times 100, and it is marked
+    some of it), removes the request and the approver's decision record. The pending request is
+    for one half day in December of next year. `put_approved` writes a request over the given
+    dates as a decision leaves it (status APPROVED, off the approver's queue) and takes its
+    hours out of the available balance, so `delete` gives them back. Hours are an integer
+    times 100, and every fixture is marked
     `eval_fixture`. It has no workflow token.
     """
     import boto3
@@ -323,9 +350,7 @@ def request_fixtures(
     held = 400
     table = boto3.resource("dynamodb", region_name=region).Table(table_name)
 
-    def put(email: str) -> str:
-        employee = by_email[email]
-        pk = f"TENANT#{tenant}#EMP#{employee.employee_id}"
+    def free_leave_type(pk: str, email: str, needed: int) -> str:
         leave_type = next(
             (
                 kind
@@ -335,12 +360,18 @@ def request_fixtures(
                     .get("Item", {})
                     .get("hours_available", 0)
                 )
-                >= held
+                >= needed
             ),
             None,
         )
         if leave_type is None:
-            raise RuntimeError(f"{email} has no balance with {held / 100:g} hours free")
+            raise RuntimeError(f"{email} has no balance with {needed / 100:g} hours free")
+        return leave_type
+
+    def put(email: str) -> str:
+        employee = by_email[email]
+        pk = f"TENANT#{tenant}#EMP#{employee.employee_id}"
+        leave_type = free_leave_type(pk, email, held)
         request_id = "r_" + secrets.token_hex(6)
         approver = employee.manager_id or seed.tenant.top_approver_id
         created_at = datetime.now(UTC).isoformat(timespec="milliseconds")
@@ -384,6 +415,57 @@ def request_fixtures(
         )
         return str(item["SK"])
 
+    def put_approved(email: str, start: date, end: date) -> str:
+        employee = by_email[email]
+        pk = f"TENANT#{tenant}#EMP#{employee.employee_id}"
+        days = len(business_days(start, end, seed.tenant.policy.holidays))
+        if days == 0:
+            raise RuntimeError(f"{start} to {end} has no business day to charge")
+        spent = days * seed.tenant.policy.hours_per_day * 100
+        leave_type = free_leave_type(pk, email, spent)
+        request_id = "r_" + secrets.token_hex(6)
+        approver = employee.manager_id or seed.tenant.top_approver_id
+        decided_at = datetime.now(UTC).isoformat(timespec="milliseconds")
+        item = {
+            "PK": pk,
+            "SK": f"REQ#{start.isoformat()}#{request_id}",
+            "request_id": request_id,
+            "leave_type": leave_type,
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "hours": spent,
+            "status": "APPROVED",
+            "approver_id": approver,
+            "note": "",
+            "created_at": decided_at,
+            "decided_at": decided_at,
+            "decided_by": approver,
+            "idempotency_key": f"eval-fixture-{request_id}",
+            "eval_fixture": True,
+        }
+        # As a submit then an approve leave it: available -h, pending unchanged, version +2.
+        table.meta.client.transact_write_items(
+            TransactItems=[
+                {
+                    "Put": {
+                        "TableName": table_name,
+                        "Item": item,
+                        "ConditionExpression": "attribute_not_exists(PK)",
+                    }
+                },
+                {
+                    "Update": {
+                        "TableName": table_name,
+                        "Key": {"PK": pk, "SK": f"BAL#{leave_type}"},
+                        "UpdateExpression": "ADD hours_available :less, version :two",
+                        "ConditionExpression": "hours_available >= :h",
+                        "ExpressionAttributeValues": {":less": -spent, ":h": spent, ":two": 2},
+                    }
+                },
+            ]
+        )
+        return str(item["SK"])
+
     def delete(email: str, sk: str) -> None:
         pk = f"TENANT#{tenant}#EMP#{by_email[email].employee_id}"
         item = table.get_item(Key={"PK": pk, "SK": sk}, ConsistentRead=True).get("Item")
@@ -420,7 +502,7 @@ def request_fixtures(
             ]
         )
 
-    return Fixtures(put=put, delete=delete)
+    return Fixtures(put=put, delete=delete, put_approved=put_approved)
 
 
 def guardrail_blocked_messages(guardrail_id: str, version: str, region: str) -> tuple[str, ...]:
@@ -540,7 +622,7 @@ def main(
         snapshot = snapshot_fn(args.table, region, suite.tenant)
     fixtures = (
         fixtures_fn(args.table, region, suite.tenant)
-        if any(case.pending for case in suite.cases)
+        if any(case.pending or case.approved for case in suite.cases)
         else None
     )
     if any(case.confirm for case in suite.cases) and not args.api_url:

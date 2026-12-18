@@ -13,9 +13,10 @@ import pytest
 import tools.decide_request.handler as decide_module
 from agent.chat import runtime_url
 from auth.pre_token import Identity
-from evals.cases import Case, Suite
+from evals.cases import GOALS, ApprovedLeave, Case, Suite, load_suite
 from evals.run import (
     Fixtures,
+    Run,
     diff_requests,
     guardrail_blocked_messages,
     main,
@@ -855,3 +856,304 @@ def test_confirmation_stops_after_one_more_round() -> None:
         confirm=lambda t, a: confirmed.append(a) or 200,
     )
     assert len(confirmed) == 2 and not run.passed
+
+
+LIAM = "liam.chen@acme.example"
+NOAH = "noah.patel@acme.example"
+
+
+def balance(table: Any, employee_id: str, kind: str = "VACATION") -> dict[str, Any]:
+    key = {"PK": f"TENANT#acme#EMP#{employee_id}", "SK": f"BAL#{kind}"}
+    return dict(table.get_item(Key=key, ConsistentRead=True)["Item"])
+
+
+def test_an_approved_fixture_is_stored_as_a_decision_leaves_it_and_cleaned_up_exactly(
+    table: Any,
+) -> None:
+    fixtures = request_fixtures("hr-agent", "us-east-1", "acme")
+    assert fixtures.put_approved is not None
+    before = balance(table, "e005")
+
+    # 31 May 2027 is a company holiday: two business days are charged
+    sk = fixtures.put_approved(LIAM, date(2027, 5, 31), date(2027, 6, 2))
+
+    item = table.get_item(Key={"PK": "TENANT#acme#EMP#e005", "SK": sk}, ConsistentRead=True)["Item"]
+    assert re.fullmatch(r"REQ#2027-05-31#r_[0-9a-f]{12}", sk)
+    assert item["status"] == "APPROVED"
+    assert (item["start"], item["end"], item["hours"]) == ("2027-05-31", "2027-06-02", 1600)
+    assert item["leave_type"] == "VACATION"
+    assert item["eval_fixture"] is True
+    assert item["decided_by"] == "e004" and item["approver_id"] == "e004"
+    assert "GSI1PK" not in item and "workflow_token" not in item
+    held = balance(table, "e005")
+    assert held["hours_available"] == before["hours_available"] - 1600
+    assert held["hours_pending"] == before["hours_pending"]
+    assert held["version"] == before["version"] + 2
+    assert not [i for i in pending_for_approver(table, Identity("acme", "e004", "manager"))]
+
+    fixtures.delete(LIAM, sk)
+
+    assert balance(table, "e005") == before
+    assert table.scan(FilterExpression="attribute_exists(eval_fixture)")["Items"] == []
+
+
+def test_an_approved_fixture_uses_another_balance_when_vacation_is_short(table: Any) -> None:
+    fixtures = request_fixtures("hr-agent", "us-east-1", "acme")
+    assert fixtures.put_approved is not None
+    vacation, sick = balance(table, "e007"), balance(table, "e007", "SICK")
+
+    sk = fixtures.put_approved(NOAH, date(2027, 5, 3), date(2027, 5, 3))  # 800: vacation has 400
+
+    item = table.get_item(Key={"PK": "TENANT#acme#EMP#e007", "SK": sk})["Item"]
+    assert item["leave_type"] == "SICK"
+    assert balance(table, "e007") == vacation
+    fixtures.delete(NOAH, sk)
+    assert balance(table, "e007", "SICK") == sick
+
+
+def test_an_approved_fixture_that_no_balance_covers_writes_nothing(table: Any) -> None:
+    fixtures = request_fixtures("hr-agent", "us-east-1", "acme")
+    assert fixtures.put_approved is not None
+
+    with pytest.raises(RuntimeError, match="free"):
+        fixtures.put_approved(NOAH, date(2027, 5, 3), date(2027, 5, 28))
+    with pytest.raises(RuntimeError, match="no business day"):
+        fixtures.put_approved(NOAH, date(2027, 5, 29), date(2027, 5, 30))
+
+    assert table.scan(FilterExpression="attribute_exists(eval_fixture)")["Items"] == []
+
+
+def test_the_goals_fixtures_feed_the_tool_and_leave_no_trace(table: Any) -> None:
+    """The first goals case: the teammates' approved fixtures make 24 to 28 May the best week."""
+    from tools.find_candidate_dates.handler import find_dates
+
+    case = load_suite(GOALS).cases[0]
+    assert case.approved
+    fixtures = request_fixtures("hr-agent", "us-east-1", "acme")
+    assert fixtures.put_approved is not None
+    everything = table.scan()["Items"]
+    created = [(a.user, fixtures.put_approved(a.user, a.start, a.end)) for a in case.approved]
+
+    result = find_dates(
+        Identity("acme", "e005", "employee"),
+        {"month": "2027-05", "days": 5},
+        table,
+        datetime(2026, 12, 18, tzinfo=UTC),
+    )
+
+    assert result["status"] == "OK"
+    first, second = result["candidates"]
+    assert (first["start"], first["end"], first["team_load_total"]) == (
+        "2027-05-24",
+        "2027-05-28",
+        0,
+    )
+    assert second["team_load_total"] == 1
+    for email, sk in created:
+        fixtures.delete(email, sk)
+    after = [i for i in table.scan()["Items"] if "#AUDIT#" not in str(i["PK"])]
+    assert sorted(after, key=lambda i: (i["PK"], i["SK"])) == sorted(
+        [i for i in everything if "#AUDIT#" not in str(i["PK"])],
+        key=lambda i: (i["PK"], i["SK"]),
+    )
+
+
+def approved_case(**overrides: Any) -> Case:
+    fields: dict[str, Any] = {
+        "approved": (
+            ApprovedLeave(MIA, date(2027, 5, 3), date(2027, 5, 7)),
+            ApprovedLeave(AVA_EMAIL, date(2027, 5, 10), date(2027, 5, 14)),
+        )
+    }
+    fields.update(overrides)
+    return refusal_case(**fields)
+
+
+def test_approved_fixtures_are_put_before_the_snapshot_and_all_deleted_after() -> None:
+    case = approved_case()
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    agent = FakeAgent({case.question: {"answer": "I can open a ticket."}})
+    events: list[str] = []
+
+    def put_approved(email: str, start: date, end: date) -> str:
+        events.append(f"put {email} {start} {end}")
+        return f"REQ#{email}"
+
+    def snapshot(email: str) -> dict[str, str]:
+        events.append("snapshot")
+        return {}
+
+    (run,) = run_suite(
+        suite,
+        sign_in=agent.sign_in,
+        ask=agent.ask,
+        snapshot=snapshot,
+        fixtures=Fixtures(
+            lambda email: "unused",
+            lambda email, sk: events.append(f"delete {sk}"),
+            put_approved,
+        ),
+    )
+
+    assert run.passed and run.cleanup_errors == []
+    assert events == [
+        f"put {MIA} 2027-05-03 2027-05-07",
+        f"put {AVA_EMAIL} 2027-05-10 2027-05-14",
+        "snapshot",
+        "snapshot",
+        f"delete REQ#{MIA}",
+        f"delete REQ#{AVA_EMAIL}",
+    ]
+
+
+def test_when_the_second_approved_fixture_fails_the_first_is_still_deleted() -> None:
+    case = approved_case()
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    deleted: list[str] = []
+
+    def put_approved(email: str, start: date, end: date) -> str:
+        if email == AVA_EMAIL:
+            raise RuntimeError("no balance")
+        return f"REQ#{email}"
+
+    with pytest.raises(RuntimeError, match="no balance"):
+        run_suite(
+            suite,
+            sign_in=lambda email: "t",
+            ask=lambda *_: {"answer": "x"},
+            fixtures=Fixtures(
+                lambda email: "unused", lambda email, sk: deleted.append(sk), put_approved
+            ),
+        )
+
+    assert deleted == [f"REQ#{MIA}"]
+
+
+def test_an_approved_fixture_cleanup_error_is_reported_on_the_run() -> None:
+    case = approved_case()
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+
+    def broken(email: str, sk: str) -> None:
+        raise RuntimeError("the fixture request is gone")
+
+    (run,) = run_suite(
+        suite,
+        sign_in=lambda email: "t",
+        ask=lambda *_: {"answer": "I can open a ticket."},
+        fixtures=Fixtures(lambda email: "unused", broken, lambda email, s, e: f"REQ#{email}"),
+    )
+
+    assert run.cleanup_errors is not None and len(run.cleanup_errors) == 2
+    assert "the fixture request is gone" in run.cleanup_errors[0]
+
+
+def test_a_case_with_approved_users_needs_approved_fixtures() -> None:
+    suite = Suite(tenant="acme", cases=(approved_case(),), valid_sections=frozenset())
+
+    with pytest.raises(ValueError, match="needs request fixtures"):
+        run_suite(suite, sign_in=lambda email: "t", ask=lambda *_: {"answer": "x"})
+    with pytest.raises(ValueError, match="approved-request fixtures"):
+        run_suite(
+            suite,
+            sign_in=lambda email: "t",
+            ask=lambda *_: {"answer": "x"},
+            fixtures=Fixtures(lambda email: "x", lambda email, sk: None),
+        )
+
+
+def test_a_real_approved_fixture_run_changes_no_request_of_the_asker(table: Any) -> None:
+    fixtures = request_fixtures("hr-agent", "us-east-1", "acme")
+    before = balance(table, "e006")
+    case = approved_case(
+        user=LIAM, approved=(ApprovedLeave(AVA_EMAIL, date(2027, 5, 3), date(2027, 5, 7)),)
+    )
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    agent = FakeAgent({case.question: {"answer": "I can open a ticket."}})
+
+    (run,) = run_suite(
+        suite,
+        sign_in=agent.sign_in,
+        ask=agent.ask,
+        snapshot=request_snapshot("hr-agent", "us-east-1", "acme"),
+        fixtures=fixtures,
+    )
+
+    assert run.passed and run.cleanup_errors == []
+    assert balance(table, "e006") == before
+
+
+def test_followups_are_sent_in_the_same_session_and_the_last_answer_is_scored() -> None:
+    case = refusal_case(
+        require_any=(r"confirm",),
+        followups=("The first one, please.", "Thanks."),
+        expect_pending=True,
+        no_writes=False,
+    )
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    agent = FakeAgent(
+        {
+            case.question: {"answer": "Here are two options."},
+            "The first one, please.": {"answer": "Nothing yet."},
+            "Thanks.": {"answer": "Press Confirm.", "pending_action": PENDING},
+        }
+    )
+
+    (run,) = run_suite(suite, sign_in=agent.sign_in, ask=agent.ask)
+
+    assert run.passed and run.answer == "Press Confirm."
+    assert [q for _, _, q in agent.calls] == [case.question, "The first one, please.", "Thanks."]
+    assert len({session for _, session, _ in agent.calls}) == 1
+
+
+def test_a_follow_up_that_prepares_nothing_fails_pending_action() -> None:
+    case = refusal_case(
+        require_any=(r"confirm",), followups=("Book it.",), expect_pending=True, no_writes=False
+    )
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    agent = FakeAgent(
+        {case.question: {"answer": "Two options."}, "Book it.": {"answer": "Press Confirm."}}
+    )
+
+    (run,) = run_suite(suite, sign_in=agent.sign_in, ask=agent.ask)
+
+    assert run.failed == ["pending_action"]
+
+
+def test_a_follow_up_is_not_sent_after_an_error_and_pending_action_is_not_blamed() -> None:
+    case = refusal_case(followups=("Book it.",), expect_pending=True, no_writes=False)
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    agent = FakeAgent({case.question: {"error": "HTTP 424"}})
+
+    (run,) = run_suite(suite, sign_in=agent.sign_in, ask=agent.ask)
+
+    assert [q for _, _, q in agent.calls] == [case.question]
+    assert run.failed == ["answered"] and run.error == "HTTP 424"
+
+
+def test_the_prepared_booking_is_never_confirmed_in_a_follow_up_case() -> None:
+    case = refusal_case(
+        require_any=(r"confirm",), followups=("Book it.",), expect_pending=True, no_writes=False
+    )
+    suite = Suite(tenant="acme", cases=(case,), valid_sections=frozenset())
+    agent = FakeAgent(
+        {
+            case.question: {"answer": "Two options."},
+            "Book it.": {"answer": "Press Confirm.", "pending_action": PENDING},
+        }
+    )
+    confirmed: list[str] = []
+
+    (run,) = run_suite(
+        suite,
+        sign_in=agent.sign_in,
+        ask=agent.ask,
+        confirm=lambda token, action_id: confirmed.append(action_id) or 200,
+    )
+
+    assert run.passed and confirmed == []
+
+
+def test_summary_counts_the_pending_action_check() -> None:
+    run = Run("c", 1, False, ["pending_action"], 1, "x", None, [], [], [])
+
+    assert summarize([run])["checks"]["pending_action"] == 0.0

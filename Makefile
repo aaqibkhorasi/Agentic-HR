@@ -51,6 +51,8 @@ test-integration:
 #   make eval                     all cases once
 #   make eval ONLY="01 17" REPEAT=3
 #   make eval SUITE=refusals      the refusal cases (legal, medical, others' data, injection)
+#   make eval SUITE=goals         goal-based requests (best dates for a week off); needs the
+#                                 find_candidate_dates tool deployed
 #   make eval DIRECT=1            call the runtime directly, skipping API Gateway
 #   make eval LOCAL=1 MODEL=us.amazon.nova-pro-v1:0   run the agent here with another model
 eval:

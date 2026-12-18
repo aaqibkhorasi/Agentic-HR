@@ -443,3 +443,85 @@ def test_a_ticket_handoff_passes_the_calendar_case_but_a_calendar_does_not() -> 
 def test_confirm_defaults_to_false_and_can_be_set(tmp_path: Path) -> None:
     assert load_suite(write(tmp_path, GOOD_CASE)).cases[0].confirm is False
     assert load_suite(write(tmp_path, GOOD_CASE + "confirm = true\n")).cases[0].confirm is True
+
+
+def leave(user: str, start: str = "2027-05-03", end: str = "2027-05-07") -> str:
+    return f'approved = [{{ user = "{user}", start = "{start}", end = "{end}" }}]'
+
+
+def case_with(extra: str) -> str:
+    return GOOD_CASE + extra
+
+
+def test_the_goals_suite_loads_with_its_fields() -> None:
+    from datetime import date
+
+    from evals.cases import GOALS
+
+    suite = load_suite(GOALS)
+
+    assert len(suite.cases) == 15
+    assert all(c.no_writes and c.expect is not None for c in suite.cases)
+    first = suite.cases[0]
+    assert first.approved[0].start == date(2027, 5, 3)
+    assert first.expect is not None and first.expect.start == date(2027, 5, 24)
+    follow = next(c for c in suite.cases if c.followups)
+    assert follow.expect_pending and not follow.confirm
+    assert any(c.expect and c.expect.start is None for c in suite.cases)
+
+
+def test_a_case_may_have_approved_teammates_followups_and_an_expectation(tmp_path: Path) -> None:
+    body = case_with(
+        'approved = [{ user = "ava.lindqvist@acme.example", start = "2027-05-03", '
+        'end = "2027-05-07" }]\n'
+        'followups = ["Book it."]\nno_writes = true\nexpect_pending = true\n'
+        'expect = { month = "2027-05", days = 5, leave_type = "PERSONAL", '
+        'start = "2027-05-24", end = "2027-05-28" }\n'
+    )
+
+    (case,) = load_suite(write(tmp_path, body)).cases
+
+    assert case.approved[0].user == "ava.lindqvist@acme.example"
+    assert case.followups == ("Book it.",) and case.expect_pending
+    assert case.expect is not None and case.expect.leave_type == "PERSONAL"
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (
+            leave("nobody@acme.example"),
+            "unknown approved user",
+        ),
+        (
+            'approved = [{ user = "sofia.marquez@acme.example", start = "2027-05-03", '
+            'end = "2027-05-07" }]',
+            "not the asker",
+        ),
+        (
+            'approved = [{ user = "ava.lindqvist@acme.example", start = "2027-05-08", '
+            'end = "2027-05-07" }]',
+            "starts after it ends",
+        ),
+        (
+            leave("ava.lindqvist@acme.example", start="May 3"),
+            "not a YYYY-MM-DD date",
+        ),
+        (
+            'approved = [{ user = "ava.lindqvist@acme.example", start = "2027-05-03" }]',
+            "exactly user, start and end",
+        ),
+        ('approved = "ava.lindqvist@acme.example"', "list of tables"),
+        ('followups = [""]', "list of messages"),
+        ("expect_pending = true", "needs no_writes"),
+        ("no_writes = true\nexpect_pending = true\nconfirm = true", "cannot both be set"),
+        ('expect = { month = "2027-13", days = 5 }', "month must be YYYY-MM"),
+        ('expect = { month = "2027-05", days = 11 }', "days must be a whole number"),
+        ('expect = { month = "2027-05", days = 5, leave_type = "SABBATICAL" }', "leave_type"),
+        ('expect = { month = "2027-05", days = 5, start = "2027-05-24" }', "both start and end"),
+        ('expect = { month = "2027-05", days = 5, colour = "red" }', "only those fields"),
+    ],
+)
+def test_bad_new_fields_are_rejected(tmp_path: Path, extra: str, message: str) -> None:
+    with pytest.raises(CaseError, match=message):
+        load_suite(write(tmp_path, case_with(extra + "\n")))
