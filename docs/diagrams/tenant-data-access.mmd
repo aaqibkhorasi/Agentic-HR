@@ -1,0 +1,16 @@
+sequenceDiagram
+    participant T as Tool Lambda<br/>(execution role)
+    participant S as STS
+    participant D as DynamoDB table
+
+    Note over T: tenant_id comes from the verified request context
+    T->>S: AssumeRole(data role, session policy for TENANT#acme)
+    S-->>T: scoped credentials (cached per tenant, about 14 minutes)
+    T->>D: GetItem TENANT#acme#EMP#e005 (scoped credentials)
+    D-->>T: allowed: role policy and session policy both match
+    T->>D: GetItem TENANT#globex#EMP#e005 (bug or forged key)
+    D-->>T: denied: key is outside TENANT#acme and TENANT#acme#*
+    T->>D: Scan (no leading key)
+    D-->>T: denied: session policy requires a leading key
+    T->>D: GetItem with the Lambda's own execution role credentials
+    D-->>T: denied: execution role has no table access

@@ -162,7 +162,7 @@ The app uses the pool model (shared tables, every row tagged by tenant) with two
    - **Gateway:** it verifies the token again. Its REQUEST interceptor reads the claims, checks them with the same rules as sign-in, and sets `x-tenant-id`, `x-employee-id` and `x-role` on every call. Headers from the interceptor override headers the caller sent, so forged identity headers never reach a tool.
    - **Tool targets:** each allowlists exactly those three headers. Each tool Lambda reads identity only from them; a call without them is refused.
    - **Why an interceptor:** Lambda targets never receive the caller's token or claims, so this is how identity reaches them.
-3. **IAM as a backstop.** Each tool call assumes a role with a session policy that uses `dynamodb:LeadingKeys` to allow only keys starting with `TENANT#<tenant_id>`. A code bug that asks for another tenant's data is denied by AWS.
+3. **IAM as a backstop.** Each tool has its own data role (`<prefix>-data-<tool>`) holding only the DynamoDB actions that tool uses today. The tool's execution role has no table access at all; it may only assume its data role (`search_policy` keeps `kms:Decrypt` only for the encrypted vector index). On every call the tool assumes the data role with a session policy built from the verified tenant. The policy allows only leading keys exactly `TENANT#<tenant_id>` and `TENANT#<tenant_id>#*` (never `TENANT#<tenant_id>*`, which would let `acme` reach `acme-eu`) and requires a leading key, so keyless calls such as `Scan` are denied. Credentials are cached per tenant and table for up to about 14 minutes in a warm Lambda. A code bug that asks for another tenant's data is denied by AWS. The hold and onboarding Lambdas keep direct table access: they are platform components acting on stream events or operator input, not on a user's request. It is proven by an integration test that runs the real session policy through the IAM policy simulator ([diagram](diagrams/tenant-data-access.drawio.png)).
 4. **Filtered search.** Every S3 Vectors query filters on `tenant_id` metadata. IAM cannot limit S3 Vectors queries by metadata, so there is no IAM backstop here: the filter is added in one place in code, from request context, and tests prove a query without a tenant cannot be built. Option for stricter isolation: one vector index per tenant.
 5. **Encryption.** DynamoDB and S3 use a KMS key. Per-tenant keys are a later option for enterprise tenants.
 6. **Least data to the model.** Tools return only the fields the answer needs. Guardrails mask emails and phone numbers in model output.
@@ -281,7 +281,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 **Week 3: Multi-tenant and safety**
 
 - [x] Second tenant (Globex) and the onboarding workflow
-- [ ] IAM session policy with `dynamodb:LeadingKeys`
+- [x] IAM session policy with `dynamodb:LeadingKeys`
 - [ ] Bedrock Guardrails and refusal behavior
 - [ ] Attack eval suites (cross-tenant, role, injection)
 
