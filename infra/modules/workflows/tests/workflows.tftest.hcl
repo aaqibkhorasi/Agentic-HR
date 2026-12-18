@@ -33,11 +33,16 @@ mock_provider "aws" {
 }
 
 variables {
-  name_prefix      = "agentic-hr-test"
-  table_name       = "agentic-hr-test-hr-agent"
-  table_arn        = "arn:aws:dynamodb:us-east-1:111111111111:table/agentic-hr-test-hr-agent"
-  table_stream_arn = "arn:aws:dynamodb:us-east-1:111111111111:table/agentic-hr-test-hr-agent/stream/2026-01-01T00:00:00.000"
-  kms_key_arn      = "arn:aws:kms:us-east-1:111111111111:key/test"
+  name_prefix        = "agentic-hr-test"
+  table_name         = "agentic-hr-test-hr-agent"
+  table_arn          = "arn:aws:dynamodb:us-east-1:111111111111:table/agentic-hr-test-hr-agent"
+  table_stream_arn   = "arn:aws:dynamodb:us-east-1:111111111111:table/agentic-hr-test-hr-agent/stream/2026-01-01T00:00:00.000"
+  kms_key_arn        = "arn:aws:kms:us-east-1:111111111111:key/test"
+  user_pool_id       = "us-east-1_test"
+  user_pool_arn      = "arn:aws:cognito-idp:us-east-1:111111111111:userpool/us-east-1_test"
+  vector_bucket_name = "agentic-hr-test-policy-vectors"
+  policy_index_name  = "policy-chunks"
+  policy_index_arn   = "arn:aws:s3vectors:us-east-1:111111111111:bucket/agentic-hr-test-policy-vectors/index/policy-chunks"
   # Any existing file works: the tests only need a hash.
   tools_zip_path = "versions.tf"
 }

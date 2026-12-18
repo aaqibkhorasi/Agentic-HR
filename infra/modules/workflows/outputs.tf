@@ -12,3 +12,13 @@ output "hold_function_name" {
   description = "Name of the hold_for_decision function."
   value       = aws_lambda_function.hold.function_name
 }
+
+output "onboarding_state_machine_arn" {
+  description = "ARN of the tenant onboarding state machine."
+  value       = aws_sfn_state_machine.onboarding.arn
+}
+
+output "onboarding_bucket_name" {
+  description = "Bucket the operator uploads tenant bundles to (tenants/<tenant_id>/)."
+  value       = aws_s3_bucket.onboarding.id
+}

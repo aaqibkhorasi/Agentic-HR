@@ -42,6 +42,13 @@ module "workflows" {
   table_stream_arn = module.data.table_stream_arn
   kms_key_arn      = module.data.kms_key_arn
 
+  user_pool_id             = module.auth.user_pool_id
+  user_pool_arn            = module.auth.user_pool_arn
+  vector_bucket_name       = module.data.vector_bucket_name
+  policy_index_name        = module.data.policy_index_name
+  policy_index_arn         = module.data.policy_index_arn
+  onboarding_force_destroy = true
+
   # Built by make build.
   tools_zip_path = "${path.root}/../../../dist/tools.zip"
 }

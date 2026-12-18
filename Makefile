@@ -1,4 +1,4 @@
-.PHONY: test test-integration seed ingest build chat eval diagrams lint format tf-fmt tf-validate tf-test tf-backend tf-init
+.PHONY: test test-integration seed ingest onboard demo-passwords build chat eval diagrams lint format tf-fmt tf-validate tf-test tf-backend tf-init
 
 TF_ENVS := infra/envs/dev infra/envs/prod
 TF_ROOTS := infra/bootstrap $(TF_ENVS)
@@ -84,6 +84,22 @@ ingest:
 	vbucket=$$(terraform -chdir=infra/envs/dev output -raw vector_bucket_name) && \
 	vindex=$$(terraform -chdir=infra/envs/dev output -raw policy_index_name) && \
 	uv run python -m ingest.run $(TENANT) --table $$table --bucket $$vbucket --index $$vindex $(if $(FORCE),--force)
+
+# Runs the onboarding workflow for a tenant bundle in seed/tenants/<TENANT>: uploads it to the
+# bundle bucket, starts the state machine and waits. Exit code 0 only on SUCCEEDED.
+onboard:
+	@test -n "$(TENANT)" || (echo "usage: make onboard TENANT=globex" && exit 2)
+	@bucket=$$(terraform -chdir=infra/envs/dev output -raw onboarding_bucket_name) && \
+	machine=$$(terraform -chdir=infra/envs/dev output -raw onboarding_state_machine_arn) && \
+	uv run python -m scripts.onboard run $(TENANT) --bucket $$bucket --state-machine $$machine
+
+# Sets AGENTIC_HR_DEMO_PASSWORD (from .env.demo) as the permanent password of the tenant's users.
+# Dev only. Refuses users that belong to another tenant.
+demo-passwords:
+	@test -n "$(TENANT)" || (echo "usage: make demo-passwords TENANT=globex" && exit 2)
+	@$(LOAD_DEMO_ENV); \
+	pool=$$(terraform -chdir=infra/envs/dev output -raw user_pool_id) && \
+	uv run python -m scripts.onboard demo-passwords $(TENANT) --user-pool-id $$pool
 
 # Rebuilds docs/diagrams/*.drawio.png from their Mermaid sources with the
 # draw.io desktop app. Set DRAWIO if it is not installed in the default place.

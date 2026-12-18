@@ -82,3 +82,13 @@ output "cognito_domain" {
   description = "Hosted sign-in domain."
   value       = module.auth.domain
 }
+
+output "onboarding_state_machine_arn" {
+  description = "Tenant onboarding workflow state machine."
+  value       = module.workflows.onboarding_state_machine_arn
+}
+
+output "onboarding_bucket_name" {
+  description = "Bucket for tenant bundles (tenants/<tenant_id>/)."
+  value       = module.workflows.onboarding_bucket_name
+}

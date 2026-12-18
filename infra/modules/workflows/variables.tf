@@ -39,3 +39,40 @@ variable "log_retention_days" {
   type        = number
   default     = 14
 }
+
+variable "user_pool_id" {
+  description = "Cognito user pool that onboarding creates tenant users in."
+  type        = string
+}
+
+variable "user_pool_arn" {
+  description = "ARN of the user pool."
+  type        = string
+}
+
+variable "vector_bucket_name" {
+  description = "S3 Vectors bucket that holds the policy index."
+  type        = string
+}
+
+variable "policy_index_name" {
+  description = "Name of the policy index the handbook is embedded into."
+  type        = string
+}
+
+variable "policy_index_arn" {
+  description = "ARN of the policy index."
+  type        = string
+}
+
+variable "embedding_model_id" {
+  description = "Bedrock model that embeds handbooks; must match ingest/embed.py and the search tool."
+  type        = string
+  default     = "amazon.titan-embed-text-v2:0"
+}
+
+variable "onboarding_force_destroy" {
+  description = "Let terraform destroy the bundle bucket even when it holds bundles. Dev only."
+  type        = bool
+  default     = false
+}

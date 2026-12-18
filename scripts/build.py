@@ -47,6 +47,13 @@ TOOLS_SOURCES: Final = (
     "ingest/__init__.py",
     "ingest/embed.py",
     "ingest/errors.py",
+    "ingest/chunks.py",
+    "ingest/markdown.py",
+    "ingest/run.py",
+    "ingest/store.py",
+    "seed/__init__.py",
+    "seed/load.py",
+    "seed/model.py",
     "tools/__init__.py",
     "tools/shared/__init__.py",
     "tools/shared/identity.py",
@@ -83,6 +90,8 @@ TOOLS_SOURCES: Final = (
     "workflows/__init__.py",
     "workflows/approval/__init__.py",
     "workflows/approval/hold.py",
+    "workflows/onboarding/__init__.py",
+    "workflows/onboarding/steps.py",
 )
 AGENT_MAIN: Final = b'from agent.app import app\n\nif __name__ == "__main__":\n    app.run()\n'
 

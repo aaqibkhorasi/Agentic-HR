@@ -11,7 +11,7 @@ from scripts.build import AGENT_SOURCES, ROOT, TOOLS_SOURCES, dependency_files, 
 def test_source_lists_exist_and_hold_no_local_only_files() -> None:
     for path in (*AGENT_SOURCES, *TOOLS_SOURCES):
         assert (ROOT / path).is_file(), path
-        assert not path.startswith(("tests/", "seed/")), path
+        assert not path.startswith(("tests/", "seed/tenants/")), path
         assert "chat.py" not in path and ".env" not in path
 
 
@@ -37,6 +37,18 @@ def test_handlers_and_their_imports_are_packaged() -> None:
     for module in ("workflows/__init__.py", "workflows/approval/__init__.py"):
         assert module in TOOLS_SOURCES
     assert "workflows/approval/hold.py" in TOOLS_SOURCES
+    for module in (
+        "workflows/onboarding/__init__.py",
+        "workflows/onboarding/steps.py",
+        "seed/__init__.py",
+        "seed/model.py",
+        "seed/load.py",
+        "ingest/store.py",
+        "ingest/run.py",
+        "ingest/chunks.py",
+        "ingest/markdown.py",
+    ):
+        assert module in TOOLS_SOURCES
     for shared in (
         "tools/shared/requests.py",
         "tools/shared/audit.py",
