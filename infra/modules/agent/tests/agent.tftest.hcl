@@ -308,8 +308,8 @@ run "escalate_to_hr_takes_a_topic_and_optional_details" {
   assert {
     condition = join(",", sort(flatten([
       for s in jsondecode(aws_iam_role_policy.data["escalate_to_hr"].policy).Statement : s.Action if s.Sid == "UseTable"
-    ]))) == "dynamodb:GetItem,dynamodb:PutItem"
-    error_message = "escalate_to_hr only reads a stored reply and puts items; it never queries, updates or deletes."
+    ]))) == "dynamodb:DeleteItem,dynamodb:GetItem,dynamodb:PutItem"
+    error_message = "escalate_to_hr reads a stored reply and the confirmation, puts items and spends the confirmation; it never queries or updates."
   }
 
   assert {
@@ -621,7 +621,7 @@ run "data_roles_keep_exactly_the_previous_table_actions" {
       search_policy          = "dynamodb:PutItem"
       get_pto_balance        = "dynamodb:PutItem,dynamodb:Query"
       get_my_requests        = "dynamodb:PutItem,dynamodb:Query"
-      escalate_to_hr         = "dynamodb:GetItem,dynamodb:PutItem"
+      escalate_to_hr         = "dynamodb:DeleteItem,dynamodb:GetItem,dynamodb:PutItem"
       get_team_calendar      = "dynamodb:PutItem,dynamodb:Query"
       list_pending_approvals = "dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query"
       submit_pto_request     = "dynamodb:ConditionCheckItem,dynamodb:DeleteItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"

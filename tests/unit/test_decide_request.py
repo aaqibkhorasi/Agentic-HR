@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -17,14 +18,18 @@ from tests.unit.request_helpers import (
     NOW,
     audit_items,
     balance,
+    confirm_action,
+    confirmation_items,
     items_with_prefix,
     requests_of,
     table,
 )
+from tests.unit.request_helpers import cancel_confirmed as cancel
+from tests.unit.request_helpers import decide_confirmed as decide
 from tests.unit.request_helpers import submit_confirmed as submit
 from tests.unit.tool_helpers import SOFIA_HEADERS, tool_context
-from tools.cancel_pto_request.handler import cancel
-from tools.decide_request.handler import decide, handler
+from tools.decide_request.handler import decide as decide_once
+from tools.decide_request.handler import handler
 
 __all__ = ["table"]
 
@@ -51,6 +56,14 @@ class FakeSfn:
 def use_sfn(monkeypatch: pytest.MonkeyPatch, fake: FakeSfn) -> FakeSfn:
     monkeypatch.setattr(module, "_sfn_client", lambda: fake)
     return fake
+
+
+def confirm_ready(table: Any, request_id: str, who: Identity = SOFIA, **kw: Any) -> str:
+    """Propose and confirm the decision, so only the final call runs under a test's patches."""
+    proposed = decide_once(who, args(request_id, **kw), table, NOW)
+    assert proposed["status"] == "NEEDS_CONFIRMATION"
+    confirm_action(table, who, proposed["action_id"])
+    return str(proposed["action_id"])
 
 
 def book(table: Any) -> str:
@@ -113,8 +126,10 @@ def test_one_audit_record_with_reason_chars_not_the_reason(table: Any) -> None:
     before = len(audit_items(table))
     decide(SOFIA, args(request_id, "REJECT", reason="Release week"), table, NOW)
     audits = audit_items(table)
-    assert len(audits) == before + 1
-    [mine] = [a for a in audits if a["tool"] == "decide_request"]
+    assert len(audits) == before + 2  # the proposal and the decision
+    [mine] = [
+        a for a in audits if a["tool"] == "decide_request" and a["result"]["status"] == "REJECTED"
+    ]
     assert mine["actor_id"] == "e004"
     assert mine["inputs"] == {
         "request_id": request_id,
@@ -135,7 +150,7 @@ def test_a_retry_returns_the_stored_result(table: Any, monkeypatch: pytest.Monke
     assert len(fake.calls) == 1
     assert balance(table, LIAM) == (20000, 0)
     audits = [a for a in audit_items(table) if a["tool"] == "decide_request"]
-    assert len(audits) == 2
+    assert len(audits) == 3  # the proposal, the decision and the replay
     [replay] = [a for a in audits if a["result"].get("replay")]
     assert replay["result"] == {"status": "APPROVED", "request_id": request_id, "replay": True}
     keys = [i["PK"] for i in items_with_prefix(table, "TENANT#acme#IDEM#decide-")]
@@ -183,6 +198,7 @@ def test_cancelled_after_the_read_is_not_pending(
     fake = use_sfn(monkeypatch, FakeSfn())
     request_id = book(table)
     hold_token(table)
+    confirm_ready(table, request_id)
     real = module.pending_for_approver
 
     def read_then_cancel(*a: Any) -> Any:
@@ -191,7 +207,7 @@ def test_cancelled_after_the_read_is_not_pending(
         return items
 
     monkeypatch.setattr(module, "pending_for_approver", read_then_cancel)
-    result = decide(SOFIA, args(request_id), table, NOW)
+    result = decide_once(SOFIA, args(request_id), table, NOW)
 
     assert result["status"] == "NOT_PENDING"
     assert result["request_status"] == "CANCELLED"
@@ -199,13 +215,14 @@ def test_cancelled_after_the_read_is_not_pending(
     assert requests_of(table, LIAM)[0]["status"] == "CANCELLED"
     assert fake.calls == []
     audits = [a for a in audit_items(table) if a["tool"] == "decide_request"]
-    assert [a["result"]["status"] for a in audits] == ["NOT_PENDING"]
+    assert sorted(a["result"]["status"] for a in audits) == ["NEEDS_CONFIRMATION", "NOT_PENDING"]
 
 
 def test_cancelled_between_the_get_and_the_write_is_not_pending(
     table: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     request_id = book(table)
+    confirm_ready(table, request_id)
     real = module.pending_for_approver
 
     def read_then_flip(*a: Any) -> Any:
@@ -224,7 +241,7 @@ def test_cancelled_between_the_get_and_the_write_is_not_pending(
         return items
 
     monkeypatch.setattr(module, "pending_for_approver", read_then_flip)
-    result = decide(SOFIA, args(request_id), table, NOW)
+    result = decide_once(SOFIA, args(request_id), table, NOW)
 
     assert result["status"] == "NOT_PENDING"
     assert balance(table, LIAM) == (24000, 0)
@@ -333,6 +350,9 @@ def test_pending_hours_guard_stops_a_double_release(table: Any) -> None:
 def test_handler_uses_the_context_identity(table: Any) -> None:
     request_id = book(table)
     ctx = tool_context(SOFIA_HEADERS, "decide___decide_request")
+    proposed = handler(args(request_id), ctx)
+    assert proposed["status"] == "NEEDS_CONFIRMATION"
+    confirm_action(table, SOFIA, proposed["action_id"])
     assert handler(args(request_id), ctx)["status"] == "APPROVED"
 
 
@@ -423,3 +443,199 @@ def test_the_handler_refuses_an_employee_identity(table: Any) -> None:
 def test_the_decision_is_case_insensitive(table: Any) -> None:
     request_id = book(table)
     assert decide(SOFIA, args(request_id, " approve "), table, NOW)["status"] == "APPROVED"
+
+
+# --- confirm before acting -------------------------------------------------------------
+
+
+def test_the_first_call_proposes_and_decides_nothing(table: Any) -> None:
+    request_id = book(table)
+    before = len(audit_items(table))
+    result = decide_once(SOFIA, args(request_id, reason="  Enjoy  "), table, NOW)
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert result["tool"] == "decide_request"
+    assert result["action"] == {
+        "request_id": request_id,
+        "decision": "APPROVE",
+        "reason": "Enjoy",  # stripped: what is shown is what is stored
+        "employee": result["action"]["employee"],
+        "leave_type": "VACATION",
+        "start": "2027-04-05",
+        "end": "2027-04-09",
+        "hours": 4000,
+    }
+    assert requests_of(table, LIAM)[0]["status"] == "PENDING"
+    assert balance(table, LIAM) == (20000, 4000)
+    assert items_with_prefix(table, "TENANT#acme#IDEM#decide-") == []
+    assert len(audit_items(table)) == before + 1
+    [record] = [a for a in audit_items(table) if a["tool"] == "decide_request"]
+    assert record["result"] == {
+        "status": "NEEDS_CONFIRMATION",
+        "action_id": result["action_id"],
+        "request_id": request_id,
+    }
+    assert "Enjoy" not in json.dumps(record, default=str)
+    [item] = confirmation_items(table)
+    assert item["PK"] == "TENANT#acme"
+    assert item["SK"] == f"CONFIRM#e004#{result['action_id']}"
+    assert item["status"] == "PROPOSED"
+
+
+def test_a_refused_decision_proposes_nothing(table: Any) -> None:
+    request_id = book(table)
+    assert decide_once(GRACE, args(request_id), table, NOW)["status"] == "NOT_FOUND"
+    assert decide_once(LIAM, args(request_id), table, NOW)["status"] == "NOT_ALLOWED"
+    assert decide_once(SOFIA, args("nope"), table, NOW)["status"] == "INVALID_INPUT"
+    assert decide_once(SOFIA, args(request_id, "MAYBE"), table, NOW)["status"] == "INVALID_INPUT"
+    assert decide_once(SOFIA, args(request_id, reason=5), table, NOW)["status"] == "INVALID_INPUT"
+    assert confirmation_items(table) == []
+
+
+def test_deciding_your_own_request_proposes_nothing(table: Any) -> None:
+    request_id = book(table)
+    [item] = requests_of(table, LIAM)
+    table.update_item(
+        Key={"PK": item["PK"], "SK": item["SK"]},
+        UpdateExpression="SET approver_id = :me, GSI1PK = :q",
+        ExpressionAttributeValues={":me": "e005", ":q": "TENANT#acme#APPROVER#e005"},
+    )
+    manager_liam = Identity("acme", "e005", "manager")
+    assert decide_once(manager_liam, args(request_id), table, NOW)["status"] == "NOT_ALLOWED"
+    assert confirmation_items(table) == []
+
+
+def test_a_request_that_is_not_pending_proposes_nothing(table: Any) -> None:
+    request_id = book(table)
+    [item] = requests_of(table, LIAM)
+    # Still in the queue (GSI1 kept) but no longer pending.
+    table.update_item(
+        Key={"PK": item["PK"], "SK": item["SK"]},
+        UpdateExpression="SET #s = :a",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":a": "CANCELLED"},
+    )
+    result = decide_once(SOFIA, args(request_id), table, NOW)
+
+    assert result["status"] in ("NOT_PENDING", "NOT_FOUND")
+    assert confirmation_items(table) == []
+
+
+def test_a_confirmed_decision_acts_and_spends_the_confirmation(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_sfn(monkeypatch, FakeSfn())
+    request_id = book(table)
+    confirm_ready(table, request_id, reason="  Enjoy ")
+    result = decide_once(SOFIA, args(request_id, reason="Enjoy"), table, NOW)
+
+    assert result["status"] == "APPROVED"
+    assert balance(table, LIAM) == (20000, 0)
+    assert requests_of(table, LIAM)[0]["decision_reason"] == "Enjoy"
+    assert confirmation_items(table) == []
+    records = [a for a in audit_items(table) if a["tool"] == "decide_request"]
+    assert sorted(r["result"]["status"] for r in records) == ["APPROVED", "NEEDS_CONFIRMATION"]
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [{"decision": "REJECT"}, {"reason": "Not this week"}, {"reason": ""}],
+    ids=["decision", "reason", "no_reason"],
+)
+def test_a_changed_param_needs_its_own_confirmation(table: Any, changed: dict[str, str]) -> None:
+    request_id = book(table)
+    confirmed = confirm_ready(table, request_id, reason="Enjoy")
+    result = decide_once(SOFIA, {**args(request_id, reason="Enjoy"), **changed}, table, NOW)
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert result["action_id"] != confirmed
+    assert requests_of(table, LIAM)[0]["status"] == "PENDING"
+    assert balance(table, LIAM) == (20000, 4000)
+
+
+def test_an_expired_confirmation_asks_again_and_decides_nothing(table: Any) -> None:
+    request_id = book(table)
+    confirm_ready(table, request_id)
+    result = decide_once(SOFIA, args(request_id), table, NOW + timedelta(minutes=16))
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert requests_of(table, LIAM)[0]["status"] == "PENDING"
+    assert balance(table, LIAM) == (20000, 4000)
+    [item] = confirmation_items(table)
+    assert item["status"] == "PROPOSED"
+
+
+def test_a_confirmation_that_expires_during_the_call_decides_nothing(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request_id = book(table)
+    confirm_ready(table, request_id)
+    monkeypatch.setattr(module, "is_confirmed", lambda *a: True)
+    result = decide_once(SOFIA, args(request_id), table, NOW + timedelta(minutes=16))
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert requests_of(table, LIAM)[0]["status"] == "PENDING"
+    assert balance(table, LIAM) == (20000, 4000)
+    assert items_with_prefix(table, "TENANT#acme#IDEM#decide-") == []
+    [item] = confirmation_items(table)
+    assert item["status"] == "PROPOSED"
+
+
+def test_only_the_approvers_own_confirmation_is_used(table: Any) -> None:
+    request_id = book(table)
+    proposed = decide_once(SOFIA, args(request_id), table, NOW)
+    # The requester's and another manager's confirmations of the same action id.
+    confirm_action(table, LIAM, proposed["action_id"])
+    confirm_action(table, GRACE, proposed["action_id"])
+    result = decide_once(SOFIA, args(request_id), table, NOW)
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert requests_of(table, LIAM)[0]["status"] == "PENDING"
+    sofia_item = next(i for i in confirmation_items(table) if "#e004#" in str(i["SK"]))
+    assert sofia_item["status"] == "PROPOSED"
+
+
+def test_a_retry_after_success_needs_no_confirmation(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_sfn(monkeypatch, FakeSfn())
+    request_id = book(table)
+    first = decide(SOFIA, args(request_id), table, NOW)
+    again = decide_once(SOFIA, args(request_id), table, NOW)
+
+    assert again == first
+    assert confirmation_items(table) == []
+
+
+def test_the_inbox_path_decides_without_a_confirmation(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_sfn(monkeypatch, FakeSfn())
+    request_id = book(table)
+    result = decide_once(SOFIA, args(request_id), table, NOW, require_confirmation=False)
+
+    assert result["status"] == "APPROVED"
+    assert confirmation_items(table) == []
+    assert balance(table, LIAM) == (20000, 0)
+    records = [a for a in audit_items(table) if a["tool"] == "decide_request"]
+    assert [r["result"]["status"] for r in records] == ["APPROVED"]
+
+
+def test_the_inbox_path_leaves_a_confirmation_alone(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_sfn(monkeypatch, FakeSfn())
+    request_id = book(table)
+    confirm_ready(table, request_id)
+    decide_once(SOFIA, args(request_id), table, NOW, require_confirmation=False)
+
+    [item] = confirmation_items(table)
+    assert item["status"] == "CONFIRMED"
+
+
+def test_every_confirmation_key_starts_with_the_tenant(table: Any) -> None:
+    request_id = book(table)
+    decide_once(SOFIA, args(request_id), table, NOW)
+    items = confirmation_items(table)
+    assert items
+    assert all(str(i["PK"]).startswith("TENANT#acme") for i in items)

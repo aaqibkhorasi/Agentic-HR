@@ -12,6 +12,11 @@ never in the audit record, only its length. After the commit the waiting
 approval workflow is resumed with the outcome. Only managers and HR may call it.
 The idempotency key ignores the decision, so a repeated call returns the first
 decision's stored reply (the first decision stands).
+
+The agent tool needs the approver's confirmation: without it the call only stores
+a proposal (keyed to this approver) and answers NEEDS_CONFIRMATION, see
+tools/shared/confirm.py. With it, the same transaction spends the confirmation.
+The inbox page is a direct human click, so it calls decide(require_confirmation=False).
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ from botocore.exceptions import ClientError
 
 from auth.pre_token import Identity
 from tools.shared.audit import audit_item
+from tools.shared.confirm import action_id, consume_item, is_confirmed, propose
 from tools.shared.errors import guarded
 from tools.shared.hours import hours
 from tools.shared.identity import identity_from_context, session_id_from_context
@@ -77,6 +83,7 @@ def decide(
     table: Any,
     now: datetime,
     session_id: str | None = None,
+    require_confirmation: bool = True,
 ) -> dict[str, Any]:
     if identity.role not in APPROVER_ROLES:
         refusal = not_allowed()
@@ -104,6 +111,7 @@ def decide(
         reason = ""
     if not isinstance(reason, str):
         return _refuse(table, identity, {}, _invalid("reason must be text"), now, session_id)
+    reason = reason.strip()
     if len(reason) > MAX_REASON:
         return _refuse(
             table,
@@ -143,6 +151,21 @@ def decide(
 
     held = int(item["hours"])
     name = _employee_name(table, identity, employee_id)
+    # The reason is shown to the employee, so it is part of the confirmed action, with the
+    # request's own values that tell the approver what they are deciding.
+    params = {
+        "request_id": request_id,
+        "decision": decision,
+        "reason": reason,
+        "employee": name,
+        "leave_type": item["leave_type"],
+        "start": item["start"],
+        "end": item["end"],
+        "hours": held,
+    }
+    action = action_id(TOOL, params)
+    if require_confirmation and not is_confirmed(table, identity, action, now):
+        return _propose(table, identity, params, inputs, now, session_id)
     verb = "Approved" if outcome == APPROVED else "Rejected"
     result = {
         "status": outcome,
@@ -181,6 +204,8 @@ def decide(
             }
         )
     idem_index = 2 + len(release)
+    consume_index = idem_index + 2
+    spend = [consume_item(table_name, identity, action, now)] if require_confirmation else []
     try:
         table.meta.client.transact_write_items(
             TransactItems=[
@@ -217,6 +242,7 @@ def decide(
                         "Item": _audit_item(identity, inputs, result, now, session_id),
                     }
                 },
+                *spend,
             ]
         )
     except ClientError as exc:
@@ -225,6 +251,14 @@ def decide(
             won = stored_result(table, identity, key) or result
             _refuse(table, identity, inputs, {**won, "replay": True}, now, session_id)
             return won
+        if (
+            require_confirmation
+            and len(failed) > consume_index
+            and failed[consume_index]
+            and not failed[0]
+        ):
+            # The confirmation expired or was spent since the check: nothing was decided.
+            return _propose(table, identity, params, inputs, now, session_id)
         if failed and failed[0]:
             # Cancelled or decided after we read it.
             current = table.get_item(Key={"PK": item["PK"], "SK": item["SK"]}, ConsistentRead=True)
@@ -233,6 +267,23 @@ def decide(
         raise
     resume_workflow(table, item, {"outcome": outcome}, TOOL, _sfn_client)
     return result
+
+
+def _propose(
+    table: Any,
+    identity: Identity,
+    params: Mapping[str, Any],
+    inputs: Mapping[str, Any],
+    now: datetime,
+    session_id: str | None,
+) -> dict[str, Any]:
+    reply = {
+        "status": "NEEDS_CONFIRMATION",
+        "action_id": action_id(TOOL, params),
+        "request_id": params["request_id"],
+    }
+    audit = _audit_item(identity, inputs, reply, now, session_id)
+    return propose(table, identity, TOOL, params, now, audit)
 
 
 def _employee_name(table: Any, identity: Identity, employee_id: str) -> str:
@@ -276,7 +327,9 @@ def _audit_item(
     now: datetime,
     session_id: str | None,
 ) -> dict[str, Any]:
-    summary = {k: v for k, v in result.items() if k in ("status", "request_id", "replay")}
+    summary = {
+        k: v for k, v in result.items() if k in ("status", "request_id", "replay", "action_id")
+    }
     return audit_item(identity, TOOL, inputs, summary, now, new_event_id(), session_id)
 
 

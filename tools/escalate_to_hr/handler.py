@@ -8,6 +8,11 @@ and the audit record. The idempotency key comes from the caller and a hash of
 the normalised topic plus the UTC date, so the same question twice in a day
 opens one ticket and the second call returns the first reply.
 
+Without the employee's confirmation the call only stores a proposal and answers
+NEEDS_CONFIRMATION (see tools/shared/confirm.py); no ticket is opened. The topic and
+details are part of the confirmed action, because HR reads them. With the
+confirmation, the same transaction also spends it.
+
 The audit record holds the ticket id and the lengths of the text, never the text.
 """
 
@@ -26,6 +31,7 @@ from botocore.exceptions import ClientError
 
 from auth.pre_token import Identity
 from tools.shared.audit import audit_item
+from tools.shared.confirm import action_id, consume_item, is_confirmed, propose
 from tools.shared.errors import guarded
 from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
@@ -111,6 +117,11 @@ def escalate(
     if previous is not None:
         return _replay(table, identity, inputs, previous, now, session_id)
 
+    params = {"topic": topic, "details": details or ""}
+    action = action_id(TOOL, params)
+    if not is_confirmed(table, identity, action, now):
+        return _propose(table, identity, params, inputs, now, session_id)
+
     ticket_id = new_ticket_id()
     created = now.isoformat(timespec="milliseconds")
     result = {"status": OPENED, "ticket_id": ticket_id, "message": "HR will contact you."}
@@ -150,6 +161,7 @@ def escalate(
                         "Item": _audit_item(identity, inputs, result, now, session_id),
                     }
                 },
+                consume_item(name, identity, action, now),
             ]
         )
     except ClientError as exc:
@@ -157,8 +169,24 @@ def escalate(
         if len(failed) > 1 and failed[1]:
             won = stored_result(table, identity, key) or result
             return _replay(table, identity, inputs, won, now, session_id)
+        if len(failed) > 3 and failed[3]:
+            # The confirmation expired or was spent since the check: no ticket was opened.
+            return _propose(table, identity, params, inputs, now, session_id)
         raise
     return result
+
+
+def _propose(
+    table: Any,
+    identity: Identity,
+    params: Mapping[str, Any],
+    inputs: Mapping[str, Any],
+    now: datetime,
+    session_id: str | None,
+) -> dict[str, Any]:
+    reply = {"status": "NEEDS_CONFIRMATION", "action_id": action_id(TOOL, params)}
+    audit = _audit_item(identity, inputs, reply, now, session_id)
+    return propose(table, identity, TOOL, params, now, audit)
 
 
 def _audit_item(
@@ -168,7 +196,9 @@ def _audit_item(
     now: datetime,
     session_id: str | None,
 ) -> dict[str, Any]:
-    summary = {k: v for k, v in result.items() if k in ("status", "ticket_id", "replay")}
+    summary = {
+        k: v for k, v in result.items() if k in ("status", "ticket_id", "replay", "action_id")
+    }
     summary.update({k: v for k, v in inputs.items() if k in ("topic_chars", "details_chars")})
     return audit_item(identity, TOOL, inputs, summary, now, new_event_id(), session_id)
 

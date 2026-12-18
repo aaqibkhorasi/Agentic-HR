@@ -8,6 +8,10 @@ it out of the manager's queue, moves its hours from pending back to
 available, deletes the submit's idempotency record so the same dates can be
 booked again, and puts this cancel's idempotency and audit records.
 Approved requests are cancelled by the manager (handbook: ask your manager).
+
+Without the employee's confirmation the call only stores a proposal and answers
+NEEDS_CONFIRMATION (see tools/shared/confirm.py); nothing is cancelled. With it,
+the same transaction also spends the confirmation.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from botocore.exceptions import ClientError
 
 from auth.pre_token import Identity
 from tools.shared.audit import audit_item
+from tools.shared.confirm import action_id, consume_item, is_confirmed, propose
 from tools.shared.errors import guarded
 from tools.shared.hours import hours
 from tools.shared.identity import identity_from_context, session_id_from_context
@@ -80,6 +85,18 @@ def cancel(
         return result
 
     held = int(item["hours"])
+    # The request's own values are fixed once booked; they are shown so the employee sees
+    # exactly which request goes.
+    params = {
+        "request_id": request_id,
+        "leave_type": item["leave_type"],
+        "start": item["start"],
+        "end": item["end"],
+        "hours": held,
+    }
+    action = action_id(TOOL, params)
+    if not is_confirmed(table, identity, action, now):
+        return _propose(table, identity, params, inputs, now, session_id)
     result = {
         "status": CANCELLED,
         "request_id": request_id,
@@ -134,6 +151,7 @@ def cancel(
                         "Item": _audit_item(identity, inputs, result, now, session_id),
                     }
                 },
+                consume_item(name, identity, action, now),
             ]
         )
     except ClientError as exc:
@@ -141,6 +159,9 @@ def cancel(
         if len(failed) > 3 and failed[3]:
             won = stored_result(table, identity, key) or result
             return _replay(table, identity, inputs, won, now, session_id)
+        if len(failed) > 5 and failed[5] and not failed[0]:
+            # The confirmation expired or was spent since the check: nothing was cancelled.
+            return _propose(table, identity, params, inputs, now, session_id)
         if failed and failed[0]:
             # Decided or cancelled after we read it.
             current = next(
@@ -152,6 +173,19 @@ def cancel(
         raise
     resume_workflow(table, item, {"outcome": CANCELLED}, TOOL, _sfn_client)
     return result
+
+
+def _propose(
+    table: Any,
+    identity: Identity,
+    params: Mapping[str, Any],
+    inputs: Mapping[str, Any],
+    now: datetime,
+    session_id: str | None,
+) -> dict[str, Any]:
+    reply = {"status": "NEEDS_CONFIRMATION", "action_id": action_id(TOOL, params)}
+    audit = _audit_item(identity, inputs, reply, now, session_id)
+    return propose(table, identity, TOOL, params, now, audit)
 
 
 def _sfn_client() -> Any:
@@ -175,7 +209,9 @@ def _audit_item(
     session_id: str | None,
 ) -> dict[str, Any]:
     summary = {
-        k: v for k, v in result.items() if k in ("status", "request_id", "hours_returned", "replay")
+        k: v
+        for k, v in result.items()
+        if k in ("status", "request_id", "hours_returned", "replay", "action_id")
     }
     return audit_item(identity, TOOL, inputs, summary, now, new_event_id(), session_id)
 

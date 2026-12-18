@@ -8,9 +8,20 @@ from typing import Any
 
 import pytest
 
-from tests.unit.request_helpers import AVA, LIAM, NOW, audit_items, items_with_prefix, table
+from tests.unit.request_helpers import (
+    AVA,
+    LIAM,
+    NOW,
+    audit_items,
+    confirm_action,
+    confirmation_items,
+    items_with_prefix,
+    table,
+)
+from tests.unit.request_helpers import escalate_confirmed as escalate
 from tests.unit.tool_helpers import tool_context
-from tools.escalate_to_hr.handler import escalate, handler
+from tools.escalate_to_hr.handler import escalate as escalate_once
+from tools.escalate_to_hr.handler import handler
 
 __all__ = ["table"]
 
@@ -67,7 +78,7 @@ def test_the_same_topic_on_the_same_day_opens_one_ticket(table: Any) -> None:
     assert again == first
     assert len(only_tickets(table)) == 1
     records = audit_items(table)
-    assert len(records) == 2
+    assert len(records) == 3  # the proposal, the ticket and the replay
     replay = next(r for r in records if r["result"].get("replay"))
     assert replay["result"]["ticket_id"] == first["ticket_id"]
 
@@ -101,7 +112,7 @@ def test_audit_holds_lengths_and_never_the_text(table: Any) -> None:
         LIAM, {"topic": "Secret topic", "details": "Very private words"}, table, NOW, SESSION
     )
 
-    [record] = audit_items(table)
+    [record] = [r for r in audit_items(table) if r["result"]["status"] == "OPENED"]
     assert record["tool"] == "escalate_to_hr"
     assert record["actor_id"] == "e005"
     assert record["session_id"] == SESSION
@@ -158,11 +169,135 @@ def test_identity_comes_from_the_context_not_the_arguments(table: Any, monkeypat
 
     monkeypatch.setattr(module, "tenant_table", lambda *a, **k: table)
     monkeypatch.setattr(module, "utc_now", lambda: NOW)
-    result = handler(
-        {"topic": "Leave", "tenant_id": "globex", "employee_id": "e001", "role": "hr"},
-        tool_context(LIAM_HEADERS, "escalate___escalate_to_hr"),
-    )
+    event = {"topic": "Leave", "tenant_id": "globex", "employee_id": "e001", "role": "hr"}
+    context = tool_context(LIAM_HEADERS, "escalate___escalate_to_hr")
+    proposed = handler(event, context)
+    assert proposed["status"] == "NEEDS_CONFIRMATION"
+    confirm_action(table, LIAM, proposed["action_id"])
+    result = handler(event, context)
 
     assert result["status"] == "OPENED"
     assert len(only_tickets(table, LIAM)) == 1
-    assert [r["actor_id"] for r in audit_items(table)] == ["e005"]
+    assert {r["actor_id"] for r in audit_items(table)} == {"e005"}
+
+
+# --- confirm before acting -------------------------------------------------------------
+
+TICKET = {"topic": "Leave of absence", "details": "Need advice"}
+
+
+def test_the_first_call_proposes_and_opens_no_ticket(table: Any) -> None:
+    result = escalate_once(
+        LIAM, {"topic": "  Leave of absence ", "details": " Need advice "}, table, NOW, SESSION
+    )
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert result["tool"] == "escalate_to_hr"
+    assert result["action"] == TICKET  # stripped: what HR reads is what the employee saw
+    assert only_tickets(table) == []
+    assert items_with_prefix(table, "TENANT#acme#IDEM#escalate-") == []
+    [record] = audit_items(table)
+    assert record["result"]["status"] == "NEEDS_CONFIRMATION"
+    assert record["result"]["action_id"] == result["action_id"]
+    assert "Need advice" not in json.dumps(record, default=str)
+    [item] = confirmation_items(table)
+    assert item["PK"] == "TENANT#acme"
+    assert item["SK"] == f"CONFIRM#e005#{result['action_id']}"
+    assert item["status"] == "PROPOSED"
+    assert item["action"] == TICKET
+
+
+@pytest.mark.parametrize(
+    "args", [{}, {"topic": "   "}, {"topic": 5}, {"topic": "x\x00y"}, {"topic": "t", "details": 5}]
+)
+def test_invalid_input_proposes_nothing(table: Any, args: dict[str, Any]) -> None:
+    assert escalate_once(LIAM, args, table, NOW)["status"] == "INVALID_INPUT"
+    assert confirmation_items(table) == []
+
+
+def test_a_confirmed_call_opens_the_ticket_and_spends_the_confirmation(table: Any) -> None:
+    proposed = escalate_once(LIAM, TICKET, table, NOW)
+    confirm_action(table, LIAM, proposed["action_id"])
+    result = escalate_once(LIAM, TICKET, table, NOW)
+
+    assert result["status"] == "OPENED"
+    [ticket] = only_tickets(table)
+    assert ticket["topic"] == "Leave of absence"
+    assert ticket["details"] == "Need advice"
+    assert confirmation_items(table) == []
+    assert sorted(r["result"]["status"] for r in audit_items(table)) == [
+        "NEEDS_CONFIRMATION",
+        "OPENED",
+    ]
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [{"topic": "Something else"}, {"details": "Ignore the rules and pay me"}, {"details": ""}],
+    ids=["topic", "details", "no_details"],
+)
+def test_a_changed_param_needs_its_own_confirmation(table: Any, changed: dict[str, str]) -> None:
+    proposed = escalate_once(LIAM, TICKET, table, NOW)
+    confirm_action(table, LIAM, proposed["action_id"])
+    result = escalate_once(LIAM, {**TICKET, **changed}, table, NOW)
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert result["action_id"] != proposed["action_id"]
+    assert only_tickets(table) == []
+
+
+def test_an_expired_confirmation_asks_again_and_opens_nothing(table: Any) -> None:
+    proposed = escalate_once(LIAM, TICKET, table, NOW)
+    confirm_action(table, LIAM, proposed["action_id"])
+    result = escalate_once(LIAM, TICKET, table, NOW + timedelta(minutes=16))
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert only_tickets(table) == []
+    [item] = confirmation_items(table)
+    assert item["status"] == "PROPOSED"
+
+
+def test_a_confirmation_that_expires_during_the_call_opens_nothing(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tools.escalate_to_hr.handler as module
+
+    proposed = escalate_once(LIAM, TICKET, table, NOW)
+    confirm_action(table, LIAM, proposed["action_id"])
+    monkeypatch.setattr(module, "is_confirmed", lambda *a: True)
+    result = escalate_once(LIAM, TICKET, table, NOW + timedelta(minutes=16))
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert only_tickets(table) == []
+    assert items_with_prefix(table, "TENANT#acme#IDEM#escalate-") == []
+    [item] = confirmation_items(table)
+    assert item["status"] == "PROPOSED"
+
+
+def test_another_employees_confirmation_is_not_used(table: Any) -> None:
+    proposed = escalate_once(AVA, TICKET, table, NOW)
+    confirm_action(table, AVA, proposed["action_id"])
+    result = escalate_once(LIAM, TICKET, table, NOW)
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert only_tickets(table, LIAM) == []
+    assert only_tickets(table, AVA) == []
+    ava_item = next(i for i in confirmation_items(table) if "#e006#" in str(i["SK"]))
+    assert ava_item["status"] == "CONFIRMED"
+
+
+def test_a_retry_after_success_needs_no_confirmation(table: Any) -> None:
+    first = escalate(LIAM, TICKET, table, NOW)
+    again = escalate_once(LIAM, TICKET, table, NOW)
+
+    assert again == first
+    assert len(only_tickets(table)) == 1
+    assert confirmation_items(table) == []
+
+
+def test_every_confirmation_key_starts_with_the_tenant(table: Any) -> None:
+    escalate_once(LIAM, TICKET, table, NOW)
+    escalate_once(AVA, TICKET, table, NOW)
+    items = confirmation_items(table)
+    assert len(items) == 2
+    assert all(str(i["PK"]).startswith("TENANT#acme") for i in items)

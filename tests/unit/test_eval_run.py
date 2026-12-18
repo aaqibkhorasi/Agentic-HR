@@ -27,8 +27,8 @@ from evals.run import (
     select,
     summarize,
 )
+from tests.unit.request_helpers import decide_confirmed as decide
 from tests.unit.request_helpers import table
-from tools.decide_request.handler import decide
 from tools.shared.requests import pending_for_approver
 
 __all__ = ["table"]

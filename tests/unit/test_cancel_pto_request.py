@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -17,18 +18,29 @@ from tests.unit.request_helpers import (
     NOW,
     audit_items,
     balance,
+    confirm_action,
+    confirmation_items,
     items_with_prefix,
     requests_of,
     table,
 )
+from tests.unit.request_helpers import cancel_confirmed as cancel
 from tests.unit.request_helpers import submit_confirmed as submit
 from tests.unit.tool_helpers import tool_context
-from tools.cancel_pto_request.handler import cancel, handler
+from tools.cancel_pto_request.handler import cancel as cancel_once
+from tools.cancel_pto_request.handler import handler
 from tools.get_my_requests.handler import my_requests
 
 __all__ = ["table"]
 
 WEEK = {"start": "2027-04-05", "end": "2027-04-09", "leave_type": "VACATION"}
+
+
+def confirm_ready(table: Any, request_id: str) -> None:
+    """Propose and confirm the cancel, so only the final call runs under a test's patches."""
+    proposed = cancel_once(LIAM, {"request_id": request_id}, table, NOW)
+    assert proposed["status"] == "NEEDS_CONFIRMATION"
+    confirm_action(table, LIAM, proposed["action_id"])
 
 
 def book(table: Any) -> str:
@@ -105,6 +117,7 @@ def test_a_request_decided_during_the_cancel_is_not_cancelled(
     import tools.cancel_pto_request.handler as module
 
     request_id = book(table)
+    confirm_ready(table, request_id)
     real = module.own_requests
 
     def read_then_approve(*args: Any) -> Any:
@@ -119,7 +132,7 @@ def test_a_request_decided_during_the_cancel_is_not_cancelled(
         return items
 
     monkeypatch.setattr(module, "own_requests", read_then_approve)
-    result = cancel(LIAM, {"request_id": request_id}, table, NOW)
+    result = cancel_once(LIAM, {"request_id": request_id}, table, NOW)
 
     assert result["status"] == "NOT_PENDING"
     assert balance(table, LIAM) == (20000, 4000)
@@ -137,7 +150,11 @@ def test_cancel_writes_one_audit_record(table: Any) -> None:
     cancel(AVA, {"request_id": request_id}, table, NOW)  # not found: audited
 
     records = [r for r in audit_items(table) if r["tool"] == "cancel_pto_request"]
-    assert sorted(str(r["result"]["status"]) for r in records) == ["CANCELLED", "NOT_FOUND"]
+    assert sorted(str(r["result"]["status"]) for r in records) == [
+        "CANCELLED",
+        "NEEDS_CONFIRMATION",
+        "NOT_FOUND",
+    ]
     assert all(r["inputs"] == {"request_id": request_id} for r in records)
 
 
@@ -148,7 +165,7 @@ def test_a_retry_is_audited_once_as_a_replay(table: Any) -> None:
 
     assert again["status"] == "CANCELLED"
     records = [r for r in audit_items(table) if r["tool"] == "cancel_pto_request"]
-    assert len(records) == 2
+    assert len(records) == 3  # the proposal, the cancel and the replay
     [replay] = [r for r in records if r["result"].get("replay")]
     assert replay["result"] == {
         "status": "CANCELLED",
@@ -293,6 +310,7 @@ def test_a_failed_token_removal_does_not_change_the_reply(
 ) -> None:
     fake = use_sfn(monkeypatch, FakeSfn())
     request_id = book(table)
+    confirm_ready(table, request_id)
     hold_token(table)
     real = module.own_requests
 
@@ -310,7 +328,7 @@ def test_a_failed_token_removal_does_not_change_the_reply(
         return items
 
     monkeypatch.setattr(module, "own_requests", read_then_break)
-    result = cancel(LIAM, {"request_id": request_id}, table, NOW)
+    result = cancel_once(LIAM, {"request_id": request_id}, table, NOW)
 
     assert result["status"] == "CANCELLED"
     assert fake.calls == []
@@ -321,6 +339,7 @@ def test_a_token_stored_after_the_read_is_still_sent(
 ) -> None:
     fake = use_sfn(monkeypatch, FakeSfn())
     request_id = book(table)
+    confirm_ready(table, request_id)
     real = module.own_requests
 
     def read_then_hold(*args: Any) -> Any:
@@ -329,7 +348,7 @@ def test_a_token_stored_after_the_read_is_still_sent(
         return items
 
     monkeypatch.setattr(module, "own_requests", read_then_hold)
-    result = cancel(LIAM, {"request_id": request_id}, table, NOW)
+    result = cancel_once(LIAM, {"request_id": request_id}, table, NOW)
 
     assert result["status"] == "CANCELLED"
     assert fake.calls == [
@@ -344,6 +363,7 @@ def test_a_token_removal_on_a_vanished_item_is_logged_and_sends_nothing(
 ) -> None:
     fake = use_sfn(monkeypatch, FakeSfn())
     request_id = book(table)
+    confirm_ready(table, request_id)
     hold_token(table)
     real = module.own_requests
 
@@ -366,7 +386,149 @@ def test_a_token_removal_on_a_vanished_item_is_logged_and_sends_nothing(
         return items
 
     monkeypatch.setattr(module, "own_requests", read_then_fail_condition)
-    result = cancel(LIAM, {"request_id": request_id}, table, NOW)
+    result = cancel_once(LIAM, {"request_id": request_id}, table, NOW)
 
     assert result["status"] == "CANCELLED"
     assert fake.calls == []
+
+
+# --- confirm before acting -------------------------------------------------------------
+
+SECOND_WEEK = {"start": "2027-04-12", "end": "2027-04-16", "leave_type": "VACATION"}
+
+
+def test_the_first_call_proposes_and_cancels_nothing(table: Any) -> None:
+    request_id = book(table)
+    before = len(audit_items(table))
+    result = cancel_once(LIAM, {"request_id": request_id}, table, NOW)
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert result["tool"] == "cancel_pto_request"
+    assert result["action"] == {
+        "request_id": request_id,
+        "leave_type": "VACATION",
+        "start": "2027-04-05",
+        "end": "2027-04-09",
+        "hours": 4000,
+    }
+    assert requests_of(table, LIAM)[0]["status"] == "PENDING"
+    assert balance(table, LIAM) == (20000, 4000)
+    assert items_with_prefix(table, "TENANT#acme#IDEM#cancel") == []
+    new = [r for r in audit_items(table) if r["tool"] == "cancel_pto_request"]
+    assert len(audit_items(table)) == before + 1
+    [record] = new
+    assert record["result"] == {"status": "NEEDS_CONFIRMATION", "action_id": result["action_id"]}
+    [item] = confirmation_items(table)
+    assert item["PK"] == "TENANT#acme"
+    assert item["SK"] == f"CONFIRM#e005#{result['action_id']}"
+    assert item["status"] == "PROPOSED"
+    assert item["tool"] == "cancel_pto_request"
+
+
+@pytest.mark.parametrize("request_id", ["nope", "r_aaaaaaaaaaaa"], ids=["invalid", "not_found"])
+def test_a_refused_cancel_proposes_nothing(table: Any, request_id: str) -> None:
+    book(table)
+    confirmations = len(confirmation_items(table))
+    result = cancel_once(LIAM, {"request_id": request_id}, table, NOW)
+
+    assert result["status"] in ("INVALID_INPUT", "NOT_FOUND")
+    assert len(confirmation_items(table)) == confirmations
+
+
+def test_a_request_that_is_not_pending_proposes_nothing(table: Any) -> None:
+    request_id = book(table)
+    [item] = requests_of(table, LIAM)
+    table.update_item(
+        Key={"PK": item["PK"], "SK": item["SK"]},
+        UpdateExpression="SET #s = :a",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":a": "APPROVED"},
+    )
+    result = cancel_once(LIAM, {"request_id": request_id}, table, NOW)
+
+    assert result["status"] == "NOT_PENDING"
+    assert confirmation_items(table) == []
+
+
+def test_a_confirmed_cancel_acts_and_spends_the_confirmation(table: Any) -> None:
+    request_id = book(table)
+    confirm_ready(table, request_id)
+    result = cancel_once(LIAM, {"request_id": request_id}, table, NOW)
+
+    assert result["status"] == "CANCELLED"
+    assert balance(table, LIAM) == (24000, 0)
+    assert confirmation_items(table) == []
+    records = [r for r in audit_items(table) if r["tool"] == "cancel_pto_request"]
+    assert sorted(r["result"]["status"] for r in records) == ["CANCELLED", "NEEDS_CONFIRMATION"]
+
+
+def test_a_confirmation_for_another_request_is_not_used(table: Any) -> None:
+    first = book(table)
+    second = str(submit(LIAM, SECOND_WEEK, table, NOW)["request_id"])
+    confirm_ready(table, first)
+    result = cancel_once(LIAM, {"request_id": second}, table, NOW)
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert result["action"]["request_id"] == second
+    assert {r["status"] for r in requests_of(table, LIAM)} == {"PENDING"}
+    assert balance(table, LIAM) == (16000, 8000)
+
+
+def test_an_expired_confirmation_asks_again_and_cancels_nothing(table: Any) -> None:
+    request_id = book(table)
+    confirm_ready(table, request_id)
+    late = NOW + timedelta(minutes=16)
+    result = cancel_once(LIAM, {"request_id": request_id}, table, late)
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert requests_of(table, LIAM)[0]["status"] == "PENDING"
+    assert balance(table, LIAM) == (20000, 4000)
+    [item] = confirmation_items(table)
+    assert item["status"] == "PROPOSED"
+
+
+def test_a_confirmation_that_expires_during_the_call_cancels_nothing(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The check passes, then the confirmation lapses before the transaction runs.
+    request_id = book(table)
+    confirm_ready(table, request_id)
+    monkeypatch.setattr(module, "is_confirmed", lambda *a: True)
+    result = cancel_once(LIAM, {"request_id": request_id}, table, NOW + timedelta(minutes=16))
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert requests_of(table, LIAM)[0]["status"] == "PENDING"
+    assert balance(table, LIAM) == (20000, 4000)
+    assert items_with_prefix(table, "TENANT#acme#IDEM#cancel") == []
+    [item] = confirmation_items(table)
+    assert item["status"] == "PROPOSED"
+
+
+def test_another_employees_confirmation_is_not_used(table: Any) -> None:
+    request_id = book(table)
+    proposed = cancel_once(LIAM, {"request_id": request_id}, table, NOW)
+    confirm_action(table, AVA, proposed["action_id"])  # same action id, but Ava's key
+    result = cancel_once(LIAM, {"request_id": request_id}, table, NOW)
+
+    assert result["status"] == "NEEDS_CONFIRMATION"
+    assert requests_of(table, LIAM)[0]["status"] == "PENDING"
+    liam_item = next(i for i in confirmation_items(table) if "#e005#" in str(i["SK"]))
+    assert liam_item["status"] == "PROPOSED"
+
+
+def test_a_retry_after_success_needs_no_confirmation(table: Any) -> None:
+    request_id = book(table)
+    first = cancel(LIAM, {"request_id": request_id}, table, NOW)
+    again = cancel_once(LIAM, {"request_id": request_id}, table, NOW)
+
+    assert again == first
+    assert confirmation_items(table) == []
+    assert balance(table, LIAM) == (24000, 0)
+
+
+def test_every_confirmation_key_starts_with_the_tenant(table: Any) -> None:
+    request_id = book(table)
+    cancel_once(LIAM, {"request_id": request_id}, table, NOW)
+    items = confirmation_items(table)
+    assert items
+    assert all(str(i["PK"]).startswith("TENANT#acme") for i in items)

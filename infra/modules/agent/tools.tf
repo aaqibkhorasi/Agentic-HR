@@ -83,9 +83,10 @@ locals {
       "dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem",
       "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem",
     ]
-    # One transaction puts the ticket, the idempotency record and the audit item;
-    # GetItem reads the stored reply of a repeated call.
-    escalate_to_hr = ["dynamodb:GetItem", "dynamodb:PutItem"]
+    # One transaction puts the ticket, the idempotency record and the audit item and
+    # spends the one-time confirmation (DeleteItem); GetItem reads the stored reply of a
+    # repeated call and the confirmation.
+    escalate_to_hr = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"]
     # Read tools also put one audit item per call.
     get_my_requests = ["dynamodb:Query", "dynamodb:PutItem"]
     # Manager tools. The queue is read through GSI1; names come from GetItem.

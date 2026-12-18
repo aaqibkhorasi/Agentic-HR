@@ -3,9 +3,10 @@
 GET /inbox lists the caller's pending approvals and POST /inbox/{request_id}/decision
 approves or rejects one. Both call the same functions as the agent tools, so role
 checks, idempotency, the workflow resume and the one audit record per call are
-unchanged. Identity comes only from the claims the authorizer verified, never from
-the body, the query or the path (the path only names the request). Web calls have no
-agent session id.
+unchanged. A decision here is a direct human click, so it does not need the
+confirmation token the agent's decide tool asks for. Identity comes only from the claims
+the authorizer verified, never from the body, the query or the path (the path only names
+the request). Web calls have no agent session id.
 
 Status codes: 200 with the tool's JSON (its own status is in the body), 403 for
 NOT_ALLOWED, 400 for a malformed body, 404 for an unknown route.
@@ -78,7 +79,7 @@ def _route(identity: Identity, event: Mapping[str, Any], table: Any) -> dict[str
             "decision": body.get("decision"),
             "reason": body.get("reason"),
         }
-        return _tool_response(decide(identity, args, table, now, None))
+        return _tool_response(decide(identity, args, table, now, None, require_confirmation=False))
     return _response(404, {"status": "NOT_FOUND", "message": "Unknown route."})
 
 

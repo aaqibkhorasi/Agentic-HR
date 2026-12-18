@@ -8,11 +8,11 @@ from typing import Any
 import pytest
 
 from tests.unit.request_helpers import LIAM, NOW, audit_items, confirm_action, table
+from tests.unit.request_helpers import cancel_confirmed as cancel
+from tests.unit.request_helpers import decide_confirmed as decide
 from tests.unit.request_helpers import submit_confirmed as submit
 from tests.unit.tool_helpers import SOFIA_HEADERS, tool_context
-from tools.cancel_pto_request.handler import cancel
 from tools.cancel_pto_request.handler import handler as cancel_handler
-from tools.decide_request.handler import decide
 from tools.decide_request.handler import handler as decide_handler
 from tools.get_my_requests.handler import handler as my_requests_handler
 from tools.get_pto_balance.handler import handler as balance_handler
@@ -160,6 +160,7 @@ def test_cancel_audits_every_path_with_the_session_id(table: Any) -> None:
     assert sorted(r["result"]["status"] for r in records) == [
         "CANCELLED",
         "INVALID_INPUT",
+        "NEEDS_CONFIRMATION",
         "NOT_FOUND",
     ]
     assert {r["session_id"] for r in records} == {SESSION}
@@ -179,6 +180,7 @@ def test_decide_audits_every_path_with_the_session_id(table: Any) -> None:
     records = [r for r in audit_items(table) if r["tool"] == "decide_request"]
     assert sorted(r["result"]["status"] for r in records) == [
         "INVALID_INPUT",
+        "NEEDS_CONFIRMATION",
         "NOT_ALLOWED",
         "NOT_FOUND",
         "REJECTED",

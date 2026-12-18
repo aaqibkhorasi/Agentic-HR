@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -87,6 +87,22 @@ def confirm_action(table: Any, who: Identity, action_id: str) -> None:
     )
 
 
+def act_confirmed(
+    call: Callable[..., dict[str, Any]],
+    who: Identity,
+    args: dict[str, Any],
+    table: Any,
+    now: datetime,
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    """Propose, confirm and call again, so a test can act as the employee would."""
+    first = call(who, args, table, now, session_id)
+    if first["status"] != "NEEDS_CONFIRMATION":
+        return first
+    confirm_action(table, who, first["action_id"])
+    return call(who, args, table, now, session_id)
+
+
 def submit_confirmed(
     who: Identity,
     args: dict[str, Any],
@@ -94,11 +110,49 @@ def submit_confirmed(
     now: datetime,
     session_id: str | None = None,
 ) -> dict[str, Any]:
-    """Propose, confirm and submit, so a test can book time off as the employee would."""
+    """Book time off as the employee would: propose, confirm, submit."""
     from tools.submit_pto_request.handler import submit
 
-    first = submit(who, args, table, now, session_id)
-    if first["status"] != "NEEDS_CONFIRMATION":
-        return first
-    confirm_action(table, who, first["action_id"])
-    return submit(who, args, table, now, session_id)
+    return act_confirmed(submit, who, args, table, now, session_id)
+
+
+def cancel_confirmed(
+    who: Identity,
+    args: dict[str, Any],
+    table: Any,
+    now: datetime,
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    from tools.cancel_pto_request.handler import cancel
+
+    return act_confirmed(cancel, who, args, table, now, session_id)
+
+
+def decide_confirmed(
+    who: Identity,
+    args: dict[str, Any],
+    table: Any,
+    now: datetime,
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    from tools.decide_request.handler import decide
+
+    return act_confirmed(decide, who, args, table, now, session_id)
+
+
+def escalate_confirmed(
+    who: Identity,
+    args: dict[str, Any],
+    table: Any,
+    now: datetime,
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    from tools.escalate_to_hr.handler import escalate
+
+    return act_confirmed(escalate, who, args, table, now, session_id)
+
+
+def confirmation_items(table: Any) -> list[dict[str, Any]]:
+    return [
+        i for i in items_with_prefix(table, "TENANT#acme") if str(i["SK"]).startswith("CONFIRM#")
+    ]

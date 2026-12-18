@@ -8,7 +8,15 @@ from typing import Any
 import pytest
 
 import tools.decide_request.handler as decide_module
-from tests.unit.request_helpers import LIAM, NOW, audit_items, balance, requests_of, table
+from tests.unit.request_helpers import (
+    LIAM,
+    NOW,
+    audit_items,
+    balance,
+    confirmation_items,
+    requests_of,
+    table,
+)
 from tests.unit.request_helpers import submit_confirmed as submit
 from tools.inbox_api.handler import handler
 
@@ -124,6 +132,7 @@ def test_decide_changes_the_balance_audits_once_and_resumes(table: Any, sfn: Fak
     assert response["statusCode"] == 200
     assert json.loads(response["body"])["status"] == "REJECTED"
     assert balance(table, LIAM) == (24000, 0)
+    assert confirmation_items(table) == []  # a click on the inbox page needs no token
     records = [r for r in audit_items(table) if r["tool"] == "decide_request"]
     assert len(records) == 1
     assert len(sfn.calls) == 1

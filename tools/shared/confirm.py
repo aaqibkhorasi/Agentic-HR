@@ -35,6 +35,9 @@ NEEDS_CONFIRMATION: Final = "NEEDS_CONFIRMATION"
 PROPOSED: Final = "PROPOSED"
 CONFIRMED: Final = "CONFIRMED"
 CONFIRMATION_TTL: Final = timedelta(minutes=15)
+# propose() puts the confirmation item first in its transaction, so a cancellation reason at
+# this index is about the confirmation condition. Keep it first if the items are reordered.
+CONFIRMATION_ITEM_INDEX: Final = 0
 
 
 def action_id(tool: str, params: Mapping[str, Any]) -> str:
@@ -135,7 +138,10 @@ def _confirmation_condition_failed(exc: ClientError) -> bool:
     if exc.response.get("Error", {}).get("Code") != "TransactionCanceledException":
         return False
     reasons = exc.response.get("CancellationReasons") or []
-    return bool(reasons) and reasons[0].get("Code") == "ConditionalCheckFailed"
+    return (
+        len(reasons) > CONFIRMATION_ITEM_INDEX
+        and reasons[CONFIRMATION_ITEM_INDEX].get("Code") == "ConditionalCheckFailed"
+    )
 
 
 def needs_confirmation(tool: str, action: str, params: Mapping[str, Any]) -> dict[str, Any]:
