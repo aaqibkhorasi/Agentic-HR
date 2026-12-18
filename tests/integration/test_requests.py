@@ -1,7 +1,8 @@
 """Booking, listing and cancelling time off on the deployed gateway and tools.
 
 Calls the tools through the gateway directly (no model), as seeded Acme users.
-Every test cancels what it books, so balances end where they started.
+Every test cancels what it books, so balances end where they started, and then deletes
+the request item and its submit idempotency record so runs do not pile up items.
 Needs `make seed TENANT=acme` and the applied agent module.
 """
 
@@ -15,6 +16,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import boto3
 import pytest
 
 from agent.chat import sign_in
@@ -25,6 +27,7 @@ USER_POOL_ID = os.environ.get("AGENTIC_HR_USER_POOL_ID", "")
 CLIENT_ID = os.environ.get("AGENTIC_HR_CLIENT_ID", "")
 GATEWAY_URL = os.environ.get("AGENTIC_HR_GATEWAY_URL", "")
 PASSWORD = os.environ.get("AGENTIC_HR_DEMO_PASSWORD", "")
+TABLE = os.environ.get("AGENTIC_HR_TABLE_NAME", "")
 
 LIAM = "liam.chen@acme.example"  # Engineering, 240 h vacation
 AVA = "ava.lindqvist@acme.example"
@@ -80,6 +83,18 @@ def three_days_ahead(weeks: int) -> tuple[str, str]:
     return day.isoformat(), (day + timedelta(days=2)).isoformat()
 
 
+def delete_request(request_id: str, start: str, employee_id: str = "e005") -> None:
+    """Test-only cleanup: delete a request item and its submit idempotency record."""
+    if not (TABLE and USER_POOL_ID):
+        return
+    table = boto3.resource("dynamodb", region_name=USER_POOL_ID.split("_")[0]).Table(TABLE)
+    key = {"PK": f"TENANT#acme#EMP#{employee_id}", "SK": f"REQ#{start}#{request_id}"}
+    item = table.get_item(Key=key, ConsistentRead=True).get("Item")
+    if item and item.get("idempotency_key"):
+        table.delete_item(Key={"PK": f"TENANT#acme#IDEM#{item['idempotency_key']}", "SK": "IDEM"})
+    table.delete_item(Key=key)
+
+
 @contextmanager
 def booked(token: str, start: str, end: str, **headers: str) -> Iterator[dict[str, Any]]:
     result = call(
@@ -93,6 +108,7 @@ def booked(token: str, start: str, end: str, **headers: str) -> Iterator[dict[st
     finally:
         if result.get("status") == "PENDING":
             call(token, "cancel_pto_request", {"request_id": result["request_id"]})
+            delete_request(result["request_id"], result["start"])
 
 
 def test_book_retry_list_cancel_and_rebook(token: Callable[[str], str]) -> None:
@@ -173,3 +189,4 @@ def test_tool_arguments_cannot_name_another_employee(token: Callable[[str], str]
     finally:
         if result.get("status") == "PENDING":
             call(token(LIAM), "cancel_pto_request", {"request_id": result["request_id"]})
+            delete_request(result["request_id"], result["start"])

@@ -18,19 +18,45 @@ from auth.pre_token import Identity
 from tools.shared.audit import put_audit
 from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
-from tools.shared.requests import own_requests, request_view
+from tools.shared.requests import ACTIVE_STATUSES, own_requests, request_view
 
 TOOL: Final = "get_my_requests"
 MAX_REQUESTS: Final = 50
 
 
+def _by_start(item: dict[str, Any]) -> tuple[str, str]:
+    return str(item["start"]), str(item["SK"])
+
+
 def my_requests(identity: Identity, table: Any) -> dict[str, Any]:
-    items = sorted(own_requests(table, identity), key=lambda i: str(i["SK"]), reverse=True)
+    """Active requests (pending, approved) always come first, soonest start first.
+
+    The rest of the MAX_REQUESTS slots go to the other requests with the latest start
+    dates. The message says what was left out.
+    """
+    items = own_requests(table, identity)
     if not items:
         return {"requests": [], "message": "You have no requests."}
-    result: dict[str, Any] = {"requests": [request_view(i) for i in items[:MAX_REQUESTS]]}
-    if len(items) > MAX_REQUESTS:
-        result["message"] = f"You have {len(items)} requests; showing the newest {MAX_REQUESTS}."
+    active = sorted((i for i in items if i["status"] in ACTIVE_STATUSES), key=_by_start)
+    closed = sorted((i for i in items if i["status"] not in ACTIVE_STATUSES), key=_by_start)
+    closed.reverse()
+    if len(active) > MAX_REQUESTS:
+        shown = active[:MAX_REQUESTS]
+        message = (
+            f"You have {len(active)} active requests; showing the {MAX_REQUESTS} that start "
+            "soonest."
+        )
+        if closed:
+            message += f" None of your {len(closed)} past or closed requests are shown."
+        return {"requests": [request_view(i) for i in shown], "message": message}
+    room = MAX_REQUESTS - len(active)
+    shown = active + closed[:room]
+    result: dict[str, Any] = {"requests": [request_view(i) for i in shown]}
+    if len(closed) > room:
+        result["message"] = (
+            f"Showing all {len(active)} active requests and the {room} with the latest start "
+            f"dates of {len(closed)} past or closed requests."
+        )
     return result
 
 
