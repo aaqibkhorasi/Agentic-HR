@@ -23,6 +23,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 from auth.pre_token import Identity
+from rules.briefing import stored_lines
 from tools.shared.audit import audit_item
 from tools.shared.hours import hours
 from tools.shared.logs import log_event
@@ -83,18 +84,21 @@ def hold(table: Any, sns: Any, sfn: Any, event: dict[str, Any], now: datetime) -
     employee = table.get_item(
         Key={"PK": f"TENANT#{tenant_id}", "SK": f"EMP#{employee_id}"}, ConsistentRead=True
     ).get("Item")
+    message: dict[str, Any] = {
+        "request_id": item["request_id"],
+        "employee_name": (employee or {}).get("name", ""),
+        "leave_type": item["leave_type"],
+        "start": item["start"],
+        "end": item["end"],
+        "hours": hours(int(item["hours"])),
+    }
+    # The briefing step may have failed or not run: then the message has no lines.
+    briefing = item.get("briefing")
+    if isinstance(briefing, dict):
+        message["briefing_lines"] = stored_lines(briefing)
     sns.publish(
         TopicArn=os.environ["TOPIC_ARN"],
-        Message=json.dumps(
-            {
-                "request_id": item["request_id"],
-                "employee_name": (employee or {}).get("name", ""),
-                "leave_type": item["leave_type"],
-                "start": item["start"],
-                "end": item["end"],
-                "hours": hours(int(item["hours"])),
-            }
-        ),
+        Message=json.dumps(message),
         MessageAttributes={
             "kind": _text("APPROVAL_NEEDED" if stage == MANAGER else ESCALATED),
             "tenant_id": _text(tenant_id),

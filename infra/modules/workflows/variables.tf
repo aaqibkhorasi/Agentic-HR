@@ -76,3 +76,20 @@ variable "onboarding_force_destroy" {
   type        = bool
   default     = false
 }
+
+variable "model_id" {
+  description = "Bedrock inference profile id of the agent model (the same one the agent uses); the briefing step asks it for a short summary."
+  type        = string
+}
+
+variable "price_in_micro_usd_per_1k" {
+  description = "Price of 1,000 input tokens of the agent model, in micro-dollars, for the per-tenant cost estimate."
+  type        = number
+  default     = 800
+}
+
+variable "price_out_micro_usd_per_1k" {
+  description = "Price of 1,000 output tokens of the agent model, in micro-dollars."
+  type        = number
+  default     = 3200
+}

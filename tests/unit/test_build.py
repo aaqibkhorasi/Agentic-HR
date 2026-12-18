@@ -42,11 +42,13 @@ def test_handlers_and_their_imports_are_packaged() -> None:
         "rules/calendar.py",
         "rules/candidates.py",
         "rules/events.py",
+        "rules/briefing.py",
     ):
         assert module in TOOLS_SOURCES
     for module in ("workflows/__init__.py", "workflows/approval/__init__.py"):
         assert module in TOOLS_SOURCES
     assert "workflows/approval/hold.py" in TOOLS_SOURCES
+    assert "workflows/approval/brief.py" in TOOLS_SOURCES
     for module in (
         "workflows/onboarding/__init__.py",
         "workflows/onboarding/steps.py",

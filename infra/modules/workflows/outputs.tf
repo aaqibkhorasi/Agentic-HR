@@ -27,3 +27,8 @@ output "onboarding_steps_function_name" {
   description = "Name of the onboarding steps function."
   value       = aws_lambda_function.onboarding_steps.function_name
 }
+
+output "brief_function_name" {
+  description = "Name of the briefing function."
+  value       = aws_lambda_function.brief.function_name
+}

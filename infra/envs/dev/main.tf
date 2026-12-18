@@ -2,6 +2,8 @@ locals {
   project     = "agentic-hr"
   environment = "dev"
   name_prefix = "${local.project}-${local.environment}"
+  # The agent model; the approval briefing step uses it too.
+  model_id = "us.amazon.nova-pro-v1:0"
 }
 
 # The site has no dependency on auth or api (its CSP uses regional wildcards), so
@@ -42,6 +44,11 @@ module "workflows" {
   table_stream_arn = module.data.table_stream_arn
   kms_key_arn      = module.data.kms_key_arn
 
+  # The briefing step uses the agent's model and the same token prices.
+  model_id                   = local.model_id
+  price_in_micro_usd_per_1k  = var.price_in_micro_usd_per_1k
+  price_out_micro_usd_per_1k = var.price_out_micro_usd_per_1k
+
   user_pool_id             = module.auth.user_pool_id
   user_pool_arn            = module.auth.user_pool_arn
   vector_bucket_name       = module.data.vector_bucket_name
@@ -59,7 +66,7 @@ module "agent" {
   name_prefix = local.name_prefix
   issuer_url  = module.auth.issuer_url
   client_id   = module.auth.client_id
-  model_id    = "us.amazon.nova-pro-v1:0"
+  model_id    = local.model_id
 
   table_name         = module.data.table_name
   table_arn          = module.data.table_arn
@@ -116,6 +123,7 @@ module "observability" {
       module.api.confirm_function_name,
       module.auth.pre_token_function_name,
       module.workflows.hold_function_name,
+      module.workflows.brief_function_name,
       module.workflows.onboarding_steps_function_name,
     ],
   )

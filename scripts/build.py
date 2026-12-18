@@ -97,6 +97,7 @@ TOOLS_SOURCES: Final = (
     "tools/shared/usage.py",
     "tools/shared/workflow.py",
     "rules/__init__.py",
+    "rules/briefing.py",
     "rules/calendar.py",
     "rules/candidates.py",
     "rules/engine.py",
@@ -105,6 +106,7 @@ TOOLS_SOURCES: Final = (
     "workflows/__init__.py",
     "workflows/approval/__init__.py",
     "workflows/approval/hold.py",
+    "workflows/approval/brief.py",
     "workflows/onboarding/__init__.py",
     "workflows/onboarding/steps.py",
 )

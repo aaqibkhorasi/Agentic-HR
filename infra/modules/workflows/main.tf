@@ -153,6 +153,12 @@ resource "aws_iam_role_policy" "machine" {
         Resource = aws_lambda_function.hold.arn
       },
       {
+        Sid      = "InvokeBrief"
+        Effect   = "Allow"
+        Action   = "lambda:InvokeFunction"
+        Resource = aws_lambda_function.brief.arn
+      },
+      {
         Sid      = "PublishNotices"
         Effect   = "Allow"
         Action   = "sns:Publish"
@@ -193,6 +199,7 @@ resource "aws_sfn_state_machine" "approval" {
 
   definition = templatefile("${path.module}/../../../workflows/approval/definition.asl.json", {
     hold_function_arn  = aws_lambda_function.hold.arn
+    brief_function_arn = aws_lambda_function.brief.arn
     topic_arn          = aws_sns_topic.notices.arn
     escalation_seconds = var.escalation_seconds
   })

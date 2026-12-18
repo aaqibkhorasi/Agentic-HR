@@ -11,6 +11,16 @@ mock_provider "aws" {
     defaults = { partition = "aws" }
   }
 
+  mock_data "aws_bedrock_inference_profile" {
+    defaults = {
+      inference_profile_arn = "arn:aws:bedrock:us-east-1:111111111111:inference-profile/us.amazon.nova-pro-v1:0"
+      models = [
+        { model_arn = "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-pro-v1:0" },
+        { model_arn = "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-pro-v1:0" },
+      ]
+    }
+  }
+
   mock_resource "aws_iam_role" {
     defaults = { arn = "arn:aws:iam::111111111111:role/agentic-hr-test-role" }
   }
@@ -42,6 +52,7 @@ variables {
   user_pool_arn      = "arn:aws:cognito-idp:us-east-1:111111111111:userpool/us-east-1_test"
   vector_bucket_name = "agentic-hr-test-policy-vectors"
   policy_index_name  = "policy-chunks"
+  model_id           = "us.amazon.nova-pro-v1:0"
   policy_index_arn   = "arn:aws:s3vectors:us-east-1:111111111111:bucket/agentic-hr-test-policy-vectors/index/policy-chunks"
   # Any existing file works: the tests only need a hash.
   tools_zip_path = "versions.tf"
@@ -92,7 +103,7 @@ run "first_state_unwraps_the_pipe_array" {
   }
 
   assert {
-    condition     = jsondecode(aws_sfn_state_machine.approval.definition).States.Unwrap.InputPath == "$[0]" && jsondecode(aws_sfn_state_machine.approval.definition).States.Unwrap.Next == "WaitForManager"
+    condition     = jsondecode(aws_sfn_state_machine.approval.definition).States.Unwrap.InputPath == "$[0]" && jsondecode(aws_sfn_state_machine.approval.definition).States.Unwrap.Next == "Brief"
     error_message = "Pipes sends a one-element array; Unwrap must take its first item."
   }
 }
@@ -274,5 +285,145 @@ run "outputs" {
   assert {
     condition     = output.state_machine_arn == aws_sfn_state_machine.approval.arn && output.notices_topic_arn == aws_sns_topic.notices.arn && output.hold_function_name == "agentic-hr-test-hold-for-decision"
     error_message = "Outputs must give the machine ARN, the topic ARN and the hold function name."
+  }
+}
+
+run "brief_state_sits_between_unwrap_and_the_wait_and_never_blocks_it" {
+  assert {
+    condition     = jsondecode(aws_sfn_state_machine.approval.definition).States.Brief.Next == "WaitForManager"
+    error_message = "Brief must lead to WaitForManager."
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_sfn_state_machine.approval.definition).States.Brief.TimeoutSeconds == 30 &&
+      jsondecode(aws_sfn_state_machine.approval.definition).States.Brief.ResultPath == null
+    )
+    error_message = "Brief times out after 30 seconds and keeps no result."
+  }
+
+  assert {
+    condition = (
+      length(jsondecode(aws_sfn_state_machine.approval.definition).States.Brief.Catch) == 1 &&
+      jsondecode(aws_sfn_state_machine.approval.definition).States.Brief.Catch[0].ErrorEquals == ["States.ALL"] &&
+      jsondecode(aws_sfn_state_machine.approval.definition).States.Brief.Catch[0].Next == "WaitForManager" &&
+      jsondecode(aws_sfn_state_machine.approval.definition).States.Brief.Catch[0].ResultPath == "$.brief_error"
+    )
+    error_message = "Any briefing failure must fall through to WaitForManager."
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_sfn_state_machine.approval.definition).States.Brief.Retry[0].MaxAttempts == 1 &&
+      join(",", sort(jsondecode(aws_sfn_state_machine.approval.definition).States.Brief.Retry[0].ErrorEquals)) == "Lambda.AWSLambdaException,Lambda.SdkClientException,Lambda.ServiceException,Lambda.TooManyRequestsException"
+    )
+    error_message = "Brief retries once, and only Lambda service errors."
+  }
+
+  assert {
+    condition     = jsondecode(aws_sfn_state_machine.approval.definition).States.Brief.Parameters.Payload == { "pk.$" = "$.pk", "sk.$" = "$.sk" }
+    error_message = "Brief receives only the request keys."
+  }
+}
+
+run "machine_may_invoke_the_brief_function" {
+  assert {
+    condition = length([
+      for s in jsondecode(aws_iam_role_policy.machine.policy).Statement :
+      s if s.Sid == "InvokeBrief" && s.Action == "lambda:InvokeFunction" && s.Resource == aws_lambda_function.brief.arn
+    ]) == 1
+    error_message = "The state machine role must be allowed to invoke the brief function."
+  }
+}
+
+run "brief_data_role_is_tenant_scoped_and_narrow" {
+  assert {
+    condition = (
+      jsondecode(aws_iam_role.brief_data.assume_role_policy).Statement[0].Principal.AWS == aws_iam_role.brief.arn &&
+      jsondecode(aws_iam_role.brief_data.assume_role_policy).Statement[0].Condition.StringLike["aws:RequestTag/tenant_id"] == "?*"
+    )
+    error_message = "Only the brief role may assume its data role, and only with a tenant_id tag."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement :
+      s.Condition.Null == { "dynamodb:LeadingKeys" = "false" } if s.Sid != "UseDataKey"
+    ])
+    error_message = "Every table statement requires a leading key."
+  }
+
+  assert {
+    condition = (
+      [for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement : s if s.Sid == "ReadTenantData"][0].Action == ["dynamodb:GetItem", "dynamodb:Query"] &&
+      [for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement : s if s.Sid == "ReadTenantData"][0].Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["TENANT#$${aws:PrincipalTag/tenant_id}", "TENANT#$${aws:PrincipalTag/tenant_id}#*"]
+    )
+    error_message = "Reads are limited to the tagged tenant's keys."
+  }
+
+  assert {
+    condition = (
+      [for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement : s if s.Sid == "UpdateRequestAndUsageItems"][0].Action == ["dynamodb:UpdateItem"] &&
+      [for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement : s if s.Sid == "UpdateRequestAndUsageItems"][0].Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["TENANT#$${aws:PrincipalTag/tenant_id}#EMP#*", "TENANT#$${aws:PrincipalTag/tenant_id}#USAGE#*"]
+    )
+    error_message = "UpdateItem only on request and usage items of the tagged tenant."
+  }
+
+  assert {
+    condition = (
+      [for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement : s if s.Sid == "PutAuditItems"][0].Action == ["dynamodb:PutItem"] &&
+      [for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement : s if s.Sid == "PutAuditItems"][0].Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["TENANT#$${aws:PrincipalTag/tenant_id}#AUDIT#*"]
+    )
+    error_message = "PutItem only on audit items of the tagged tenant."
+  }
+
+  assert {
+    condition     = length(aws_iam_role.brief_data.name) <= 64
+    error_message = "IAM role names are limited to 64 characters."
+  }
+}
+
+run "brief_function_may_call_only_the_agent_model" {
+  assert {
+    condition = (
+      [for s in jsondecode(aws_iam_role_policy.brief.policy).Statement : s if s.Sid == "InvokeBriefModel"][0].Action == "bedrock:InvokeModel" &&
+      toset([for s in jsondecode(aws_iam_role_policy.brief.policy).Statement : s if s.Sid == "InvokeBriefModel"][0].Resource) == toset([
+        "arn:aws:bedrock:us-east-1:111111111111:inference-profile/us.amazon.nova-pro-v1:0",
+        "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-pro-v1:0",
+        "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-pro-v1:0",
+      ])
+    )
+    error_message = "InvokeModel only on the model's inference profile and its foundation models."
+  }
+
+  assert {
+    condition = length([
+      for s in jsondecode(aws_iam_role_policy.brief.policy).Statement : s if s.Resource == "*"
+    ]) == 0
+    error_message = "The brief function role has no wildcard resource."
+  }
+
+  assert {
+    condition = (
+      length([for s in jsondecode(aws_iam_role_policy.brief.policy).Statement : s if s.Sid == "AssumeDataRole" && s.Resource == aws_iam_role.brief_data.arn]) == 1 &&
+      length([for s in jsondecode(aws_iam_role_policy.brief.policy).Statement : s if can(regex("dynamodb", jsonencode(s.Action)))]) == 0
+    )
+    error_message = "The function reaches the table only through its data role."
+  }
+}
+
+run "brief_function_environment" {
+  assert {
+    condition = (
+      aws_lambda_function.brief.handler == "workflows.approval.brief.handler" &&
+      aws_lambda_function.brief.timeout < 30 &&
+      aws_lambda_function.brief.environment[0].variables.TABLE_NAME == "agentic-hr-test-hr-agent" &&
+      aws_lambda_function.brief.environment[0].variables.TABLE_ARN == var.table_arn &&
+      aws_lambda_function.brief.environment[0].variables.DATA_ROLE_ARN == aws_iam_role.brief_data.arn &&
+      aws_lambda_function.brief.environment[0].variables.MODEL_ID == "us.amazon.nova-pro-v1:0" &&
+      aws_lambda_function.brief.environment[0].variables.PRICE_IN_MICRO_USD_PER_1K == "800" &&
+      aws_lambda_function.brief.environment[0].variables.PRICE_OUT_MICRO_USD_PER_1K == "3200"
+    )
+    error_message = "The brief function needs the table, data role, model and prices."
   }
 }

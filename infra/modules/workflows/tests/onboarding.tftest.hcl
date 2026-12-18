@@ -11,6 +11,13 @@ mock_provider "aws" {
     defaults = { partition = "aws" }
   }
 
+  mock_data "aws_bedrock_inference_profile" {
+    defaults = {
+      inference_profile_arn = "arn:aws:bedrock:us-east-1:111111111111:inference-profile/us.amazon.nova-pro-v1:0"
+      models                = [{ model_arn = "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-pro-v1:0" }]
+    }
+  }
+
   mock_resource "aws_iam_role" {
     defaults = { arn = "arn:aws:iam::111111111111:role/agentic-hr-test-role" }
   }
@@ -42,6 +49,7 @@ variables {
   user_pool_arn      = "arn:aws:cognito-idp:us-east-1:111111111111:userpool/us-east-1_test"
   vector_bucket_name = "agentic-hr-test-policy-vectors"
   policy_index_name  = "policy-chunks"
+  model_id           = "us.amazon.nova-pro-v1:0"
   policy_index_arn   = "arn:aws:s3vectors:us-east-1:111111111111:bucket/agentic-hr-test-policy-vectors/index/policy-chunks"
   # Any existing file works: the tests only need a hash.
   tools_zip_path = "versions.tf"

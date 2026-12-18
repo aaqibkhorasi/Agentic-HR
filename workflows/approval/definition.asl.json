@@ -5,6 +5,40 @@
     "Unwrap": {
       "Type": "Pass",
       "InputPath": "$[0]",
+      "Next": "Brief"
+    },
+    "Brief": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${brief_function_arn}",
+        "Payload": {
+          "pk.$": "$.pk",
+          "sk.$": "$.sk"
+        }
+      },
+      "ResultPath": null,
+      "TimeoutSeconds": 30,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 1,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.brief_error",
+          "Next": "WaitForManager"
+        }
+      ],
       "Next": "WaitForManager"
     },
     "WaitForManager": {

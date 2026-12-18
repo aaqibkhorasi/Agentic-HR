@@ -172,24 +172,39 @@ class Briefing:
 
     def lines(self) -> list[str]:
         """The briefing as plain text lines for a message."""
-        if self.facts is None:
-            return [str(self.label)]
-        f = self.facts
-        out = [
-            f"Team: at most {f.peers_off_max} of {f.team_size} teammates off on one day; "
-            f"{f.days_with_peers_off} of {f.business_days} requested business days "
-            "have a teammate off.",
-            f"Balance after this request: {f.balance_after_text} hours.",
-        ]
-        if f.notice is not None:
-            out.append(
-                f"Notice: {f.notice.given} {f.notice.unit} given; "
-                f"policy minimum is {f.notice.minimum} {f.notice.unit}."
-            )
-        if f.events:
-            out.append(f"Team events: {', '.join(f.events)}.")
-        out.extend(flag.text for flag in self.flags)
-        return out
+        return stored_lines(self.to_dict())
+
+
+def stored_lines(stored: dict[str, Any]) -> list[str]:
+    """Plain text lines for a briefing as stored on a request (Briefing.to_dict plus summary).
+
+    Only what is stored is shown: the label for protected leave, otherwise the facts,
+    the flags and the summary when there is one. Nothing is added.
+    """
+    facts = stored.get("facts")
+    if not isinstance(facts, dict):
+        label = stored.get("label")
+        return [str(label)] if label else []
+    team = facts["team_overlap"]
+    out = [
+        f"Team: at most {team['peers_off_max']} of {team['team_size']} teammates off on one day; "
+        f"{team['days_with_peers_off']} of {facts['request']['business_days']} requested "
+        "business days have a teammate off.",
+        f"Balance after this request: {facts['balance_after']} hours.",
+    ]
+    notice = facts.get("notice")
+    if notice:
+        out.append(
+            f"Notice: {notice['given']} {notice['unit']} given; "
+            f"policy minimum is {notice['minimum']} {notice['unit']}."
+        )
+    if facts.get("team_events"):
+        out.append(f"Team events: {', '.join(facts['team_events'])}.")
+    out.extend(str(flag["text"]) for flag in stored.get("flags", []))
+    summary = stored.get("summary")
+    if isinstance(summary, str) and summary:
+        out.append(summary)
+    return out
 
 
 def build_briefing(

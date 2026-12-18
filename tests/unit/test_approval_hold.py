@@ -106,6 +106,7 @@ def test_manager_stage_stores_token_and_notifies_the_approver(table: Any, sns_to
     assert body["employee_name"]
     assert "Private family matter" not in json.dumps(body)
     assert "note" not in body
+    assert "briefing_lines" not in body
     # One record for the proposal and one for the booking.
     assert [i["tool"] for i in audit_items(table)] == ["submit_pto_request"] * 2
 
@@ -133,6 +134,74 @@ def test_escalated_stage_notifies_top_approver_and_audits(table: Any, sns_topic:
     assert new[0]["actor_id"] == "workflow"
     assert new[0]["role"] == "system"
     assert "Private family matter" not in json.dumps(new[0], default=str)
+
+
+BRIEFING = {
+    "facts": {
+        "request": {
+            "leave_type": "VACATION",
+            "start": "2027-04-05",
+            "end": "2027-04-09",
+            "business_days": 5,
+            "hours": "40.00",
+        },
+        "team_overlap": {"peers_off_max": 2, "days_with_peers_off": 3, "team_size": 4},
+        "balance_after": "16.00",
+        "notice": {"given": 20, "minimum": 14, "unit": "days"},
+        "team_events": ["Offsite"],
+    },
+    "flags": [{"code": "TEAM_EVENT", "text": "A team event overlaps this request."}],
+}
+
+
+def _store_briefing(table: Any, item: dict[str, Any], briefing: dict[str, Any]) -> None:
+    table.update_item(
+        Key={"PK": item["PK"], "SK": item["SK"]},
+        UpdateExpression="SET briefing = :b",
+        ExpressionAttributeValues={":b": briefing},
+    )
+
+
+def test_the_notice_carries_the_briefing_lines_when_there_is_a_briefing(
+    table: Any, sns_topic: Any
+) -> None:
+    sns, sqs, _, url = sns_topic
+    item = pending(table)
+    _store_briefing(table, item, {**BRIEFING, "summary": "Two of four teammates are off."})
+
+    hold.hold(table, sns, FakeSfn(), event(item), NOW)
+
+    lines = messages(sqs, url)[0]["body"]["briefing_lines"]
+    assert lines == [
+        "Team: at most 2 of 4 teammates off on one day; "
+        "3 of 5 requested business days have a teammate off.",
+        "Balance after this request: 16.00 hours.",
+        "Notice: 20 days given; policy minimum is 14 days.",
+        "Team events: Offsite.",
+        "A team event overlaps this request.",
+        "Two of four teammates are off.",
+    ]
+
+
+def test_the_escalation_notice_carries_the_briefing_lines(table: Any, sns_topic: Any) -> None:
+    sns, sqs, _, url = sns_topic
+    item = pending(table)
+    _store_briefing(table, item, BRIEFING)
+
+    hold.hold(table, sns, FakeSfn(), event(item, "ESCALATED", "tok-2"), NOW)
+
+    lines = messages(sqs, url)[0]["body"]["briefing_lines"]
+    assert len(lines) == 5 and lines[-1] == "A team event overlaps this request."
+
+
+def test_a_protected_briefing_is_only_the_label(table: Any, sns_topic: Any) -> None:
+    sns, sqs, _, url = sns_topic
+    item = pending(table)
+    _store_briefing(table, item, {"label": "approve per policy", "summary_status": "protected"})
+
+    hold.hold(table, sns, FakeSfn(), event(item), NOW)
+
+    assert messages(sqs, url)[0]["body"]["briefing_lines"] == ["approve per policy"]
 
 
 def _cancel(table: Any, item: dict[str, Any]) -> None:
