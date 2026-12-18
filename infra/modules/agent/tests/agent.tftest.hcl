@@ -460,9 +460,27 @@ run "execution_roles_have_no_direct_table_access" {
   assert {
     condition = alltrue([
       for f, p in aws_iam_role_policy.function :
-      !strcontains(p.policy, "dynamodb:") && !strcontains(p.policy, "kms:")
+      !strcontains(p.policy, "dynamodb:")
     ])
-    error_message = "No tool execution role may hold a dynamodb or kms action; table access is only through the data role."
+    error_message = "No tool execution role may hold a dynamodb action; table access is only through the data role."
+  }
+
+  # KMS alone cannot read the table. Only search_policy needs the key, to
+  # read the policy index in the encrypted vector bucket, and only Decrypt.
+  assert {
+    condition = alltrue([
+      for f, p in aws_iam_role_policy.function :
+      f == "search_policy" || !strcontains(p.policy, "kms:")
+    ])
+    error_message = "Only search_policy's execution role may hold a kms action."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.function["search_policy"].policy).Statement :
+      [s.Action, s.Resource] if s.Sid == "DecryptPolicyIndex"
+    ] == [["kms:Decrypt", var.kms_key_arn]]
+    error_message = "search_policy may only Decrypt with the data key, for the policy index."
   }
 }
 

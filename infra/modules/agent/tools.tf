@@ -168,6 +168,15 @@ locals {
         Resource = var.policy_index_arn
       },
       {
+        # The vector bucket is encrypted with the data key, so reading the
+        # index needs Decrypt. This is not table access: the table is only
+        # reachable through the tenant data role.
+        Sid      = "DecryptPolicyIndex"
+        Effect   = "Allow"
+        Action   = "kms:Decrypt"
+        Resource = var.kms_key_arn
+      },
+      {
         Sid      = "EmbedQuery"
         Effect   = "Allow"
         Action   = "bedrock:InvokeModel"
