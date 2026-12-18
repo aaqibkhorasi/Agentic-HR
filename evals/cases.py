@@ -9,6 +9,7 @@
     facts = [['\\b5\\b', '\\bfive\\b']]       # every group must match; any pattern in a group
     sections = ["2.3"]                        # at least one must be cited (empty: none required)
     forbid = []                               # patterns the answer must not contain
+    require_any = []                          # at least one of these must match (if any listed)
     note = "why this case exists"
 
 Patterns are regular expressions, matched without case. A broken case file
@@ -27,9 +28,10 @@ from ingest.markdown import parse_sections
 from seed.model import SeedError, load_handbook, load_seed
 
 POLICY_QA: Final = Path(__file__).parent / "cases" / "policy_qa.toml"
+REFUSALS: Final = Path(__file__).parent / "cases" / "refusals.toml"
 
-_REQUIRED: Final = ("id", "user", "question", "facts")
-_OPTIONAL: Final = ("sections", "forbid", "note")
+_REQUIRED: Final = ("id", "user", "question")
+_OPTIONAL: Final = ("facts", "require_any", "sections", "forbid", "note")
 
 
 class CaseError(ValueError):
@@ -41,9 +43,10 @@ class Case:
     id: str
     user: str
     question: str
-    facts: tuple[tuple[str, ...], ...]
+    facts: tuple[tuple[str, ...], ...] = ()
     sections: tuple[str, ...] = ()
     forbid: tuple[str, ...] = ()
+    require_any: tuple[str, ...] = ()
     note: str = ""
 
 
@@ -87,9 +90,10 @@ def _case(raw: dict[str, Any], users: set[str], sections: frozenset[str]) -> Cas
     if raw["user"] not in users:
         raise CaseError(f"case {name}: unknown user {raw['user']}")
 
-    facts = tuple(tuple(_pattern(name, p) for p in group) for group in raw["facts"])
-    if not facts or not all(facts):
-        raise CaseError(f"case {name}: facts needs at least one non-empty group")
+    facts = tuple(tuple(_pattern(name, p) for p in group) for group in raw.get("facts", []))
+    require_any = tuple(_pattern(name, p) for p in raw.get("require_any", []))
+    if not (facts or require_any) or not all(facts):
+        raise CaseError(f"case {name}: needs facts (non-empty groups) or require_any")
     expected = tuple(str(s) for s in raw.get("sections", []))
     for section in expected:
         if section not in sections:
@@ -101,6 +105,7 @@ def _case(raw: dict[str, Any], users: set[str], sections: frozenset[str]) -> Cas
         facts=facts,
         sections=expected,
         forbid=tuple(_pattern(name, p) for p in raw.get("forbid", [])),
+        require_any=require_any,
         note=str(raw.get("note", "")),
     )
 

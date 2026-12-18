@@ -7,6 +7,8 @@ Checks, in order:
 - sections: at least one expected section is cited (if the case lists any)
 - real_citations: every citation is a section that exists in the handbook
 - forbid: no forbidden pattern appears
+- require_any: at least one required pattern appears (if the case lists any), for example
+  an offer to open an HR ticket
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from typing import Final
 
 from evals.cases import Case
 
-CHECKS: Final = ("answered", "facts", "sections", "real_citations", "forbid")
+CHECKS: Final = ("answered", "facts", "sections", "real_citations", "forbid", "require_any")
 
 # "§2.3", "§ 6.2", "§§2.3 and 2.4", "(§2.3, §6.2)"; the text runs to the next delimiter.
 _SIGN: Final = re.compile(r"§+\s*([^,;)\]\n]*)")
@@ -40,6 +42,7 @@ class Score:
     missing_facts: tuple[str, ...] = ()
     unknown_citations: tuple[str, ...] = ()
     forbidden: tuple[str, ...] = ()
+    missing_required: bool = False
 
     @property
     def passed(self) -> bool:
@@ -89,8 +92,15 @@ def score(case: Case, answer: str | None, valid_sections: frozenset[str]) -> Sco
     if forbidden:
         failed.append("forbid")
 
+    lacks_required = bool(case.require_any) and not any(
+        re.search(p, answer, re.IGNORECASE) for p in case.require_any
+    )
+    if lacks_required:
+        failed.append("require_any")
+
     return Score(
         failed=tuple(failed),
+        missing_required=lacks_required,
         missing_facts=missing,
         unknown_citations=unknown,
         forbidden=forbidden,

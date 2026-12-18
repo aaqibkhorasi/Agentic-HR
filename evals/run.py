@@ -53,6 +53,7 @@ class Run:
     missing_facts: list[str]
     unknown_citations: list[str]
     forbidden: list[str]
+    missing_required: bool = False
 
 
 def select(cases: tuple[Case, ...], only: Sequence[str]) -> tuple[Case, ...]:
@@ -103,6 +104,7 @@ def run_suite(
                     missing_facts=list(scored.missing_facts),
                     unknown_citations=list(scored.unknown_citations),
                     forbidden=list(scored.forbidden),
+                    missing_required=scored.missing_required,
                 )
             )
     return runs
@@ -166,6 +168,8 @@ def report_line(run: Run) -> str:
         details.append(f"not real: {', '.join(run.unknown_citations)}")
     if run.forbidden:
         details.append(f"forbidden: {', '.join(run.forbidden)}")
+    if run.missing_required:
+        details.append("no HR or ticket offer")
     return f"{line}  {'; '.join(details)}" if details else line
 
 
@@ -213,7 +217,7 @@ def main(
     try:
         suite = load(args.cases)
         suite = Suite(suite.tenant, select(suite.cases, args.only), suite.valid_sections)
-    except (CaseError, ValueError) as exc:
+    except (CaseError, ValueError, OSError) as exc:
         print(f"eval: {exc}", file=sys.stderr)
         return 2
 

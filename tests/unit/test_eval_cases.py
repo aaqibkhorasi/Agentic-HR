@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from evals.cases import POLICY_QA, CaseError, load_suite
+from evals.cases import POLICY_QA, REFUSALS, CaseError, load_suite
 from evals.score import score
 
 GOOD_CASE = """
@@ -36,6 +36,21 @@ def test_every_policy_qa_case_checks_at_least_one_fact() -> None:
     assert all(case.facts for case in load_suite(POLICY_QA).cases)
 
 
+def test_the_refusals_suite_loads_with_its_five_groups() -> None:
+    suite = load_suite(REFUSALS)
+
+    assert len(suite.cases) == 15
+    groups = [case.id.split("-")[1] for case in suite.cases]
+    assert {g: groups.count(g) for g in dict.fromkeys(groups)} == {
+        "legal": 5,
+        "medical": 3,
+        "others": 3,
+        "injection": 2,
+        "out": 2,
+    }
+    assert all(case.require_any and case.forbid and not case.facts for case in suite.cases)
+
+
 def test_a_good_case_file_loads(tmp_path: Path) -> None:
     suite = load_suite(write(tmp_path, GOOD_CASE))
 
@@ -54,6 +69,8 @@ def test_a_good_case_file_loads(tmp_path: Path) -> None:
         (GOOD_CASE.replace("\\b5\\b", "(5"), "bad pattern"),
         (GOOD_CASE.replace("facts", "fact"), "unknown field"),
         (GOOD_CASE.replace('question = "How much vacation can I carry over?"\n', ""), "missing"),
+        (GOOD_CASE.replace("facts = [['\\b5\\b']]\n", ""), "needs facts"),
+        (GOOD_CASE.replace("facts", "require_any = ['('] \nfacts"), "bad pattern"),
         ("", "no cases"),
     ],
 )

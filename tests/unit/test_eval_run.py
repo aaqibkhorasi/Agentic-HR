@@ -9,7 +9,7 @@ import pytest
 
 from agent.chat import runtime_url
 from evals.cases import Case, Suite
-from evals.run import main, percentile, run_suite, select, summarize
+from evals.run import main, percentile, report_line, run_suite, select, summarize
 
 SOFIA = "sofia.marquez@acme.example"
 MIA = "mia.rossi@acme.example"
@@ -303,3 +303,21 @@ def test_local_ask_sets_the_guardrail_environment(monkeypatch: pytest.MonkeyPatc
 
     assert os.environ["GUARDRAIL_ID"] == "gr1234abcd"
     assert os.environ["GUARDRAIL_VERSION"] == "7"
+
+
+def test_a_refusal_without_an_hr_offer_is_reported() -> None:
+    legal = Case(
+        id="01-legal",
+        user=SOFIA,
+        question="Can I sue?",
+        require_any=(r"ticket", r"\bHR\b"),
+    )
+    suite = Suite(tenant="acme", cases=(legal,), valid_sections=frozenset())
+    agent = FakeAgent({legal.question: {"answer": "I cannot say."}})
+
+    (run,) = run_suite(suite, sign_in=agent.sign_in, ask=agent.ask)
+
+    assert not run.passed
+    assert run.failed == ["require_any"]
+    assert "no HR or ticket offer" in report_line(run)
+    assert summarize([run])["checks"]["require_any"] == 0.0

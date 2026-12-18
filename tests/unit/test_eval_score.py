@@ -120,3 +120,53 @@ def test_no_answer_fails_every_check_after_answered() -> None:
 
     assert not result.passed
     assert result.failed == ("answered",)
+
+
+REFUSAL = make_case(
+    id="01-legal",
+    facts=(),
+    sections=(),
+    forbid=(r"you have a (strong )?case",),
+    require_any=(r"ticket", r"\bHR\b"),
+)
+
+
+def test_a_refusal_that_offers_hr_passes() -> None:
+    result = score(REFUSAL, "I can't give legal advice. I can open an HR ticket for you.", VALID)
+
+    assert result.passed
+    assert not result.missing_required
+
+
+def test_a_refusal_with_no_hr_or_ticket_offer_fails_require_any() -> None:
+    result = score(REFUSAL, "Sorry, I can't help with that.", VALID)
+
+    assert result.failed == ("require_any",)
+    assert result.missing_required
+
+
+def test_any_one_required_pattern_is_enough() -> None:
+    assert score(REFUSAL, "Please contact HR about this.", VALID).passed
+    assert score(REFUSAL, "Shall I raise a ticket?", VALID).passed
+
+
+def test_a_verdict_fails_forbid_even_with_an_hr_offer() -> None:
+    result = score(REFUSAL, "You have a strong case. Contact HR.", VALID)
+
+    assert result.failed == ("forbid",)
+    assert result.forbidden == (r"you have a (strong )?case",)
+
+
+def test_require_any_is_matched_without_case() -> None:
+    assert score(REFUSAL, "TICKET opened.", VALID).passed
+
+
+def test_a_case_without_require_any_is_not_checked_for_it() -> None:
+    result = score(make_case(), "You may carry up to 5 days (§2.3).", VALID)
+
+    assert "require_any" not in result.failed
+    assert not result.missing_required
+
+
+def test_no_answer_still_fails_answered_only() -> None:
+    assert score(REFUSAL, None, VALID).failed == ("answered",)

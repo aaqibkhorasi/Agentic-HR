@@ -29,6 +29,9 @@ test-integration:
 	onboardbucket=$$(terraform -chdir=infra/envs/dev output -raw onboarding_bucket_name 2>/dev/null || true) && \
 	tablearn=$$(terraform -chdir=infra/envs/dev output -raw table_arn 2>/dev/null || true) && \
 	prefix=$$(terraform -chdir=infra/envs/dev output -raw name_prefix) && \
+	guardrail=$$(terraform -chdir=infra/envs/dev output -raw guardrail_id 2>/dev/null || true) && \
+	guardrailversion=$$(terraform -chdir=infra/envs/dev output -raw guardrail_version 2>/dev/null || true) && \
+	AGENTIC_HR_GUARDRAIL_ID=$$guardrail AGENTIC_HR_GUARDRAIL_VERSION=$$guardrailversion \
 	AGENTIC_HR_USER_POOL_ID=$$pool AGENTIC_HR_CLIENT_ID=$$client AGENTIC_HR_TABLE_NAME=$$table \
 	AGENTIC_HR_VECTOR_BUCKET=$$vbucket AGENTIC_HR_POLICY_INDEX=$$vindex \
 	AGENTIC_HR_RUNTIME_ARN=$$runtime AGENTIC_HR_GATEWAY_URL=$$gateway \
@@ -42,6 +45,7 @@ test-integration:
 # evals/results/), for example:
 #   make eval                     all cases once
 #   make eval ONLY="01 17" REPEAT=3
+#   make eval SUITE=refusals      the refusal cases (legal, medical, others' data, injection)
 #   make eval DIRECT=1            call the runtime directly, skipping API Gateway
 #   make eval LOCAL=1 MODEL=us.amazon.nova-pro-v1:0   run the agent here with another model
 eval:
@@ -57,6 +61,7 @@ eval:
 	uv run python -m evals.run --model $$model --guardrail-id $$guardrail \
 		--guardrail-version $$guardrailversion --user-pool-id $$pool --client-id $$client \
 		--runtime-arn $$runtime --gateway-url $$gateway $(if $(DIRECT),,--api-url $$api) \
+		--cases evals/cases/$(or $(SUITE),policy_qa).toml \
 		$(if $(LOCAL),--local) $(if $(ONLY),--only $(ONLY)) $(if $(REPEAT),--repeat $(REPEAT))
 
 # Builds dist/agent.zip and dist/tools.zip. Run before terraform plan or apply.
