@@ -34,12 +34,14 @@ AGENT_SOURCES: Final = (
     "agent/app.py",
     "agent/prompt.py",
     "agent/tools_by_role.py",
+    "agent/usage.py",
     "auth/__init__.py",
     "auth/pre_token.py",
     "tools/__init__.py",
     "tools/shared/__init__.py",
     "tools/shared/identity.py",
     "tools/shared/logs.py",
+    "tools/shared/tenant_data.py",
 )
 TOOLS_SOURCES: Final = (
     "auth/__init__.py",

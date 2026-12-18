@@ -75,6 +75,21 @@ def _fresh_history() -> None:
     module.history.clear()
 
 
+class QuietTable:
+    """Stands in for the usage table: no budget item, nothing used, writes are dropped."""
+
+    def get_item(self, **_: Any) -> dict[str, Any]:
+        return {}
+
+    def update_item(self, **_: Any) -> None:
+        return None
+
+
+@pytest.fixture(autouse=True)
+def _no_usage_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agent.usage.usage_table", lambda identity: QuietTable())
+
+
 def ask(rec: Recorder, prompt: str, token: str = TOKEN, session: str = "s" * 40) -> dict[str, Any]:
     return answer(prompt, token, session, mcp_factory=rec.mcp, agent_factory=rec.agent)
 

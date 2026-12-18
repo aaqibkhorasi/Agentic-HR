@@ -36,6 +36,7 @@ from strands.types.content import Messages
 
 from agent.prompt import system_prompt
 from agent.tools_by_role import is_allowed
+from agent.usage import BUDGET_MESSAGE, over_budget, record_usage, tokens_from
 from auth.pre_token import InvalidIdentityError
 from tools.shared.identity import SESSION_HEADER, bearer_claims, header, identity_from_claims
 from tools.shared.logs import elapsed_ms, log_event, logger
@@ -261,6 +262,10 @@ def answer(
     assert authorization is not None  # bearer_claims rejects a missing token
     key = f"{identity.tenant_id}:{identity.employee_id}:{session_id}"
 
+    # Once per turn, before the first model call, so a direct call to the runtime cannot skip it.
+    if over_budget(identity):
+        return {"answer": BUDGET_MESSAGE}
+
     with (mcp_factory or make_mcp)(authorization, identity.role, session_id or None) as mcp:
         tools = mcp.list_tools_sync()
         agent = (agent_factory or make_agent)(tools, list(history.get(key, [])))
@@ -296,11 +301,17 @@ def answer(
             sections=missing,
         )
 
+    tokens_in, tokens_out = tokens_from(result)
+    record_usage(identity, tokens_in, tokens_out)
+
     log_event(
         "agent_turn",
         tenant_id=identity.tenant_id,
         role=identity.role,
+        session_id=session_id,
         tools=len(tools),
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
         latency_ms=elapsed_ms(started),
     )
     return {"answer": text}

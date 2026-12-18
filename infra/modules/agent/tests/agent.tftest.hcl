@@ -745,3 +745,53 @@ run "runtime_uses_the_numbered_guardrail_version" {
     error_message = "ApplyGuardrail is allowed on this guardrail only."
   }
 }
+
+run "agent_meters_usage_through_its_own_data_role" {
+  assert {
+    condition = alltrue([
+      for k in ["TABLE_NAME", "TABLE_ARN", "DATA_ROLE_ARN"] : contains(keys(aws_bedrockagentcore_agent_runtime.agent.environment_variables), k)
+    ])
+    error_message = "The agent needs the table, its ARN and its data role to meter usage."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.environment_variables["PRICE_IN_MICRO_USD_PER_1K"] == "800" && aws_bedrockagentcore_agent_runtime.agent.environment_variables["PRICE_OUT_MICRO_USD_PER_1K"] == "3200"
+    error_message = "Prices default to the Nova Pro on-demand rates in micro-dollars per 1,000 tokens."
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role.data_agent.assume_role_policy).Statement[0].Principal.AWS == aws_iam_role.runtime.arn && jsondecode(aws_iam_role.data_agent.assume_role_policy).Statement[0].Condition.StringLike["aws:RequestTag/tenant_id"] == "?*"
+    error_message = "Only the runtime role may assume the agent data role, and only with a tenant_id tag."
+  }
+
+  assert {
+    condition = join(",", sort(flatten([
+      for s in jsondecode(aws_iam_role_policy.data_agent.policy).Statement : s.Action if s.Sid == "ReadBudgetAndUsage"
+    ]))) == "dynamodb:GetItem"
+    error_message = "The agent reads the budget and usage items with GetItem only."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.data_agent.policy).Statement : s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] if s.Sid == "MeterUsage"
+    ] == [["TENANT#$${aws:PrincipalTag/tenant_id}#USAGE#*"]]
+    error_message = "UpdateItem is limited to the tagged tenant's Usage partitions."
+  }
+
+  assert {
+    condition = join(",", sort(flatten([
+      for s in jsondecode(aws_iam_role_policy.data_agent.policy).Statement : s.Action if s.Sid == "MeterUsage"
+    ]))) == "dynamodb:UpdateItem"
+    error_message = "Metering needs UpdateItem and nothing else."
+  }
+
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.runtime.policy, "dynamodb:")
+    error_message = "The runtime role has no table access of its own."
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.runtime_assume_data.policy).Statement[0].Resource == aws_iam_role.data_agent.arn && join(",", sort(jsondecode(aws_iam_role_policy.runtime_assume_data.policy).Statement[0].Action)) == "sts:AssumeRole,sts:TagSession"
+    error_message = "The runtime role may only assume and tag the agent data role."
+  }
+}

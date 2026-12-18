@@ -96,7 +96,9 @@ def tenant_table(
         return cached[1]
 
     policy = session_policy(tenant, os.environ["TABLE_ARN"])
-    client = sts if sts is not None else boto3.client("sts")
+    # The table's region comes from its ARN, so a caller with no default region still works.
+    region = os.environ["TABLE_ARN"].split(":")[3] or None
+    client = sts if sts is not None else boto3.client("sts", region_name=region)
     response = client.assume_role(
         RoleArn=os.environ["DATA_ROLE_ARN"],
         RoleSessionName=f"{tool}-{tenant}"[:64],
@@ -109,6 +111,7 @@ def tenant_table(
         aws_access_key_id=creds["AccessKeyId"],
         aws_secret_access_key=creds["SecretAccessKey"],
         aws_session_token=creds["SessionToken"],
+        region_name=region,
     )
     table = session.resource("dynamodb").Table(table_name)
     _CACHE[(tenant, table_name)] = (creds["Expiration"], table)

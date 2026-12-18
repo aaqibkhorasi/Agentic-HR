@@ -69,6 +69,9 @@ module "agent" {
   policy_index_arn   = module.data.policy_index_arn
   state_machine_arn  = module.workflows.state_machine_arn
 
+  price_in_micro_usd_per_1k  = var.price_in_micro_usd_per_1k
+  price_out_micro_usd_per_1k = var.price_out_micro_usd_per_1k
+
   # Built by make build.
   agent_zip_path          = "${path.root}/../../../dist/agent.zip"
   tools_zip_path          = "${path.root}/../../../dist/tools.zip"

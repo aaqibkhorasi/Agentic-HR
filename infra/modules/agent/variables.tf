@@ -81,3 +81,15 @@ variable "state_machine_arn" {
   type        = string
   default     = ""
 }
+
+variable "price_in_micro_usd_per_1k" {
+  description = "Price of 1,000 input tokens of the agent model, in micro-dollars (1 USD = 1,000,000). Used for the per-tenant cost estimate."
+  type        = number
+  default     = 800
+}
+
+variable "price_out_micro_usd_per_1k" {
+  description = "Price of 1,000 output tokens of the agent model, in micro-dollars."
+  type        = number
+  default     = 3200
+}

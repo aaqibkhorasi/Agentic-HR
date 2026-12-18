@@ -147,7 +147,14 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
 
     GUARDRAIL_ID      = aws_bedrock_guardrail.agent.guardrail_id
     GUARDRAIL_VERSION = aws_bedrock_guardrail_version.agent.version
+
+    # Token metering and the budget check (agent/usage.py).
+    TABLE_NAME                 = var.table_name
+    TABLE_ARN                  = var.table_arn
+    DATA_ROLE_ARN              = aws_iam_role.data_agent.arn
+    PRICE_IN_MICRO_USD_PER_1K  = tostring(var.price_in_micro_usd_per_1k)
+    PRICE_OUT_MICRO_USD_PER_1K = tostring(var.price_out_micro_usd_per_1k)
   }
 
-  depends_on = [aws_iam_role_policy.runtime]
+  depends_on = [aws_iam_role_policy.runtime, aws_iam_role_policy.runtime_assume_data]
 }
