@@ -27,6 +27,8 @@ from tools.shared.tenant_data import tenant_table
 
 TOOL: Final = "list_pending_approvals"
 MAX_PENDING: Final = 50
+MAX_LINES: Final = 12
+MAX_LINE_CHARS: Final = 300
 
 
 def _employee_name(table: Any, identity: Identity, employee_id: str, cache: dict[str, str]) -> str:
@@ -49,8 +51,9 @@ def _briefing_view(item: dict[str, Any]) -> dict[str, Any]:
     protected = isinstance(stored, dict) and stored.get("summary_status") == "protected"
     try:
         lines = stored_lines(stored) if stored is not None else []
-    except (KeyError, TypeError, ValueError):
+    except Exception:
         lines = []
+    lines = [line[:MAX_LINE_CHARS] for line in lines if isinstance(line, str)][:MAX_LINES]
     return {"briefing_lines": lines, "briefing_protected": protected}
 
 

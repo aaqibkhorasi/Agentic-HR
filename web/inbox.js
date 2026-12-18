@@ -18,7 +18,7 @@ function say(text) {
 
 function briefing(req) {
   const lines = Array.isArray(req.briefing_lines) ? req.briefing_lines.filter((l) => typeof l === "string") : [];
-  if (!lines.length) return null;
+  if (!lines.length && !req.briefing_protected) return null;
   const box = document.createElement("div");
   box.className = "briefing";
   const heading = document.createElement("h3");

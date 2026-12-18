@@ -184,3 +184,28 @@ def test_malformed_briefing_omits_lines_and_the_call_succeeds(table: Any, bad: A
     [req] = list_pending(SOFIA, table)["requests"]
     assert req["briefing_lines"] == []
     assert req["briefing_protected"] is False
+
+
+def test_protected_wins_over_facts(table: Any) -> None:
+    mixed = {**FACTS, "label": "approve per policy", "summary_status": "protected"}
+    store_briefing(table, book(LIAM, "2027-04-05", "2027-04-09", table), mixed)
+    [req] = list_pending(SOFIA, table)["requests"]
+    assert req["briefing_lines"] == ["approve per policy"]
+
+
+def test_notice_string_and_flags_int_do_not_fail_the_call(table: Any) -> None:
+    bad_notice = {**FACTS, "facts": {**FACTS["facts"], "notice": "soon"}}
+    bad_flags = {**FACTS, "flags": 5}
+    first = book(LIAM, "2027-04-05", "2027-04-09", table)
+    store_briefing(table, first, bad_notice)
+    assert list_pending(SOFIA, table)["requests"][0]["briefing_lines"] == []
+    store_briefing(table, first, bad_flags)
+    assert list_pending(SOFIA, table)["requests"][0]["briefing_lines"] == []
+
+
+def test_lines_are_capped(table: Any) -> None:
+    flags = [{"code": "X", "text": "y" * 500} for _ in range(20)]
+    store_briefing(table, book(LIAM, "2027-04-05", "2027-04-09", table), {**FACTS, "flags": flags})
+    [req] = list_pending(SOFIA, table)["requests"]
+    assert len(req["briefing_lines"]) == 12
+    assert all(len(line) <= 300 for line in req["briefing_lines"])

@@ -184,10 +184,12 @@ def stored_lines(stored: Any) -> list[str]:
     """
     if not isinstance(stored, dict):
         raise TypeError("a stored briefing is a mapping")
+    label = stored.get("label")
+    if stored.get("summary_status") == "protected" or isinstance(label, str) and label:
+        return [label] if isinstance(label, str) and label else []
     facts = stored.get("facts")
     if not isinstance(facts, dict):
-        label = stored.get("label")
-        return [label] if isinstance(label, str) and label else []
+        return []
     team = facts["team_overlap"]
     out = [
         f"Team: at most {team['peers_off_max']} of {team['team_size']} teammates off on one day; "

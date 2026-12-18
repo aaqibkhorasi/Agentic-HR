@@ -18,7 +18,7 @@ a:focus-visible, button:focus-visible, input:focus-visible { outline: 3px solid 
 .confirm { margin: 0.5rem 0; padding: 0.5rem; border: 1px solid #888; border-radius: 4px; }
 .confirm-summary { margin: 0 0 0.5rem; white-space: pre-wrap; }
 .confirm-note { margin: 0.5rem 0 0; }
-#requests .briefing { margin: 0.5rem 0; }
+#requests .briefing { display: block; margin: 0.5rem 0; }
 #requests .briefing h3 { font-size: 0.95rem; margin: 0 0 0.25rem; }
 #requests .briefing ul { margin: 0; padding-left: 1.25rem; }
 #requests .briefing li { border: 0; padding: 0; margin: 0.15rem 0; }
