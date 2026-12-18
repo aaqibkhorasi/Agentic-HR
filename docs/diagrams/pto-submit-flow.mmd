@@ -4,17 +4,16 @@ sequenceDiagram
     participant A as Agent (runtime)
     participant T as submit_pto_request (Lambda)
     participant R as Rules engine (Python)
+    participant C as Confirm route (Lambda)
     participant D as DynamoDB (one table)
 
     U->>A: "Book April 5 to 9 off"
-    A-->>U: Restates dates, type and asks to confirm
-    U->>A: "Yes"
-    A->>T: start, end, leave_type (identity from headers, not arguments)
+    A->>T: start, end, leave_type, note (identity from headers, not arguments)
     T->>D: Idempotency record for hash(tenant, employee, type, dates)?
     alt Already booked (a retry)
         D-->>T: Stored reply
         T-->>A: Same request id, nothing written
-    else New request
+    else Not booked yet
         T->>D: Read policy facts, employee, balance, own requests
         T->>R: check_request(policy, employee, request, available hours, today, own requests)
         alt Any rule fails
@@ -23,17 +22,29 @@ sequenceDiagram
             T-->>A: REFUSED with every reason
         else Allowed
             R-->>T: Hours (business days x hours per day)
-            T->>D: One transaction: request (PENDING, in manager's queue), balance hold if enough remains, idempotency record, audit record
-            alt Same call won a moment ago
-                D-->>T: Idempotency condition failed
-                T-->>A: Stored reply of the first call
-            else Another request took the hours
-                D-->>T: Balance condition failed, nothing written
-                T-->>A: REFUSED, not enough balance
-            else Written
-                T-->>A: PENDING, request id, hours
+            Note over T,D: Is there a CONFIRMED token for hash(tool, dates, type, note, hours)?
+            alt No token yet
+                T->>D: PROPOSED token (15 min) and audit record, nothing else
+                T-->>A: NEEDS_CONFIRMATION, action id, exact action
+                A-->>U: Shows the action with a Confirm button (pending_action)
+                U->>C: Clicks Confirm (POST /actions/id/confirm, own token)
+                C->>D: PROPOSED to CONFIRMED and audit record, one transaction
+                U->>A: "Confirmed."
+                A->>T: Same tool, same values
+                Note over T,D: Back at step 2: the token is now CONFIRMED
+            else Token CONFIRMED and not expired
+                T->>D: One transaction: delete the token, request (PENDING, in manager's queue), balance hold if enough remains, idempotency record, audit record
+                alt Same call won a moment ago or the token is gone
+                    D-->>T: Condition failed, nothing written
+                    T-->>A: Stored reply or NEEDS_CONFIRMATION again
+                else Another request took the hours
+                    D-->>T: Balance condition failed, nothing written
+                    T-->>A: REFUSED, not enough balance
+                else Written
+                    T-->>A: PENDING, request id, hours
+                end
             end
         end
     end
-    A-->>U: Answer from the tool's reply
+    A-->>U: Answer from the tool's reply (never "done" before the tool says so)
     Note over T,D: Cancel: one transaction sets CANCELLED if still PENDING, returns the hours,<br/>deletes the submit's idempotency record (dates can be rebooked) and writes an audit record

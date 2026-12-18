@@ -70,6 +70,7 @@ Each tool takes `tenant_id`, `employee_id` and `role` from the verified token co
 
 - Uses an idempotency key derived from the request (tenant, employee, leave type and dates; for a cancel, the employee and request id), never one the model invents, so a retried call never creates a second request.
 - Checks ownership in code (for example, a manager can only decide requests from their direct reports, never their own).
+- Acts only on a second, identical call after the user pressed Confirm (P1, see Production readiness). `submit_pto_request`, `cancel_pto_request`, `decide_request` and `escalate_to_hr` first validate and return `NEEDS_CONFIRMATION` with an `action_id`, the sha256 (first 32 hex characters) of the tool and every value it would write or show (dates, leave type, note, hours, request id, decision, reason, topic). The call that acts consumes the one-time token in the same transaction as its writes.
 
 ## PTO request flow
 
@@ -170,6 +171,7 @@ The app uses the pool model (shared tables, every row tagged by tenant) with two
 6. **Least data to the model.** Tools return only the fields the answer needs. Guardrails mask emails and phone numbers in model output.
 7. **Prompt injection.** Policy documents are treated as data. The system prompt says so, Guardrails filters prompt attacks, and since permissions live in code, a successful injection still cannot call a tool the user is not allowed to use.
 8. **Noisy neighbor.** Stage-wide throttling on the API, and a per-tenant daily token budget, enforced in the agent (see Cost below), so a direct call to the runtime cannot skip it. HTTP APIs have no usage plans, and usage plans limit API keys, not tenants, so they would not help a browser app.
+9. **Confirm before acting.** Write tools act only after the user's Confirm click through a one-time token (see P1 under Production readiness, including its residual risks).
 
 **Tenant onboarding** is one Step Functions workflow (`<prefix>-onboarding`, input `{"tenant_id": "globex"}`). The operator uploads the tenant bundle (`tenant.json`, `employees.json`, `handbook.md`) to a private, KMS-encrypted bucket, and one Lambda runs six steps in order: `validate` (bundle parses, tenant id matches, no listed email belongs to another tenant), `write_records` (tenant and employee records, balances, status `ONBOARDING`), `create_users` (Cognito group `tenant-<id>` and users), `index_handbook` (embed into S3 Vectors), `set_budget` (daily token budget record) and `activate` (status `ACTIVE`, `onboarded_at`). Every step is idempotent, so a rerun with an unchanged bundle succeeds and changes nothing. A rerun updates tenant and employee records from the bundle, but balances are created once and never overwritten (a conditional put), so it cannot undo hours that requests have held or used; it never touches requests, idempotency or audit items, and it adds and updates but does not remove employees. The bundle bucket is named by the environment prefix, versioned, and expires noncurrent versions after 30 days. Tenant `status` is informational for now: no tool or authorizer checks it (a later item). Executions are named per tenant and the operator script refuses to start a second one while one runs. Users are created without passwords (no message is sent); dev passwords are set locally from `.env.demo` and are never stored by Terraform. The Cognito group is for operations only: authorization uses the verified `custom:tenant_id` claim. The budget record (`daily_tokens`) is enforced by the agent; see the [usage and budget diagram](diagrams/usage-and-budget.drawio.png). Retries cover Lambda service errors and throttles; any other failure ends in a `Failed` state. See the [tenant onboarding diagram](diagrams/tenant-onboarding.drawio.png).
 
@@ -218,6 +220,21 @@ These six items cover what breaks agents in production: unwanted actions, risky 
 | P4. Events for other systems | Other systems react to PTO changes | `PTORequested`, `PTOApproved`, `PTOCancelled` events on an EventBridge bus; consumers add calendar entries and out-of-office; tenants can subscribe a webhook |
 | P5. HR admin console | HR can fix things and see why the agent acted | Balance adjustments with a required reason (audited); policy upload with indexing status; per-conversation trace of tools called, results and cited sections |
 | P6. Data privacy lifecycle | Data is kept only as long as needed | DynamoDB TTL on conversations; employee deletion removes rows, vector chunks and log references; tenant offboarding with a verification report |
+
+**How P1 works**
+
+- **Propose.** A write tool validates as before (input, ownership, rules engine, approver checks). If the action would be accepted, it stores a `CONFIRM#<employee_id>#<action_id>` item (status `PROPOSED`, 15 minute expiry, also the table's TTL attribute) and returns `NEEDS_CONFIRMATION` with the action to show. It writes nothing else and one audit record. A refused action is refused as before and stores no proposal.
+- **Confirm.** The user clicks Confirm. The client calls `POST /actions/{action_id}/confirm` (same HTTP API and JWT authorizer). A separate Lambda with its own data role (Get and Update on `TENANT#<t>`, Put only on `TENANT#<t>#AUDIT#*`) reads tenant and employee from the verified claims, flips its own live `PROPOSED` item to `CONFIRMED` and writes the audit record in one transaction. Unknown, expired, already confirmed or another employee's action is a `404` with no detail. The model has no tool that reaches this route.
+- **Act.** The same tool called again with the same values finds the `CONFIRMED` item and deletes it (condition: confirmed, not expired) in the same transaction as its writes; if the condition fails nothing is written. A retry after success hits the idempotency record first and returns the stored reply without a new token. Any changed value (including the computed hours) gives a new `action_id`, so a changed action needs a new Confirm.
+- **Agent and clients.** The agent returns `pending_action` only from a write tool's `NEEDS_CONFIRMATION` result, never from model text. Prompt v8 tells the model to call the tool before asking the user to press Confirm; if an answer says "press Confirm" but no tool proposed anything, the agent logs `confirm_without_action` (metric filter, alarm input) and appends a fixed note. The web chat shows a Confirm button, the CLI asks `Confirm? [y/N]` (`--yes` for scripts), and the eval runner confirms cases marked `confirm = true`.
+- **Exempt.** Decisions from the manager inbox page (`POST /inbox/{id}/decision`) are already a direct human click and need no token.
+- **Flow:** [diagrams/pto-submit-flow.drawio.png](diagrams/pto-submit-flow.drawio.png).
+
+**Known residual risks of P1**
+
+- One Cognito access token serves `/chat`, the runtime, the gateway and `/actions`, so compromised runtime code (not the model) could confirm an action with the user's token. A separate app client or audience for `/actions` would narrow this.
+- The write tools' data roles can `DeleteItem` within their own tenant partition, because IAM cannot narrow by sort key; the code deletes only the confirmation item.
+- The `confirm_without_action` guard sentence is best-effort (it misses some phrasings); the safety is in the tools, which write nothing without a confirmed token.
 
 Measured ceiling today: about 0.2 turns/s, set by the account's Bedrock quota for Nova Pro (50 model requests a minute, 3 to 4 per turn); above it turns hit the 30 s API Gateway limit and still run and cost money. P3 and a quota increase would address it (see the README load test).
 
@@ -342,7 +359,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 
 **Week 5: Agentic features**
 
-- [ ] P1 confirm-before-acting tokens on all write tools
+- [x] P1 confirm-before-acting tokens on all write tools
 - [ ] A1 goal-based requests and `find_candidate_dates`
 - [ ] A3 manager briefing step in the approval workflow
 - [ ] A2 nightly scheduled agent with `send_nudge`
