@@ -4,13 +4,16 @@
 # - the gateway accepts only access tokens from our Cognito app client,
 # - a REQUEST interceptor reads the token and sets x-tenant-id, x-employee-id
 #   and x-role on every call; its headers override any the caller sent,
-# - each target allowlists exactly those three headers, which reach the tool
-#   Lambda in its client context.
+# - each target allowlists those three headers plus x-session-id (kept by the
+#   interceptor only if well formed), which reach the tool Lambda in its
+#   client context.
 
 locals {
   gateway_name     = "${var.name_prefix}-tools"
   discovery_url    = "${var.issuer_url}/.well-known/openid-configuration"
   identity_headers = ["x-tenant-id", "x-employee-id", "x-role"]
+  # x-session-id is a correlation id for audit records, never identity.
+  target_headers = concat(local.identity_headers, ["x-session-id"])
 }
 
 resource "aws_iam_role" "gateway" {
@@ -93,7 +96,7 @@ resource "aws_bedrockagentcore_gateway_target" "search_policy" {
   }
 
   metadata_configuration {
-    allowed_request_headers = local.identity_headers
+    allowed_request_headers = local.target_headers
   }
 
   target_configuration {
@@ -133,7 +136,7 @@ resource "aws_bedrockagentcore_gateway_target" "get_pto_balance" {
   }
 
   metadata_configuration {
-    allowed_request_headers = local.identity_headers
+    allowed_request_headers = local.target_headers
   }
 
   target_configuration {
@@ -168,7 +171,7 @@ resource "aws_bedrockagentcore_gateway_target" "submit_pto_request" {
   }
 
   metadata_configuration {
-    allowed_request_headers = local.identity_headers
+    allowed_request_headers = local.target_headers
   }
 
   target_configuration {
@@ -228,7 +231,7 @@ resource "aws_bedrockagentcore_gateway_target" "cancel_pto_request" {
   }
 
   metadata_configuration {
-    allowed_request_headers = local.identity_headers
+    allowed_request_headers = local.target_headers
   }
 
   target_configuration {
@@ -268,7 +271,7 @@ resource "aws_bedrockagentcore_gateway_target" "get_my_requests" {
   }
 
   metadata_configuration {
-    allowed_request_headers = local.identity_headers
+    allowed_request_headers = local.target_headers
   }
 
   target_configuration {
@@ -305,7 +308,7 @@ resource "aws_bedrockagentcore_gateway_target" "list_pending_approvals" {
   }
 
   metadata_configuration {
-    allowed_request_headers = local.identity_headers
+    allowed_request_headers = local.target_headers
   }
 
   target_configuration {
@@ -338,7 +341,7 @@ resource "aws_bedrockagentcore_gateway_target" "decide_request" {
   }
 
   metadata_configuration {
-    allowed_request_headers = local.identity_headers
+    allowed_request_headers = local.target_headers
   }
 
   target_configuration {
@@ -391,7 +394,7 @@ resource "aws_bedrockagentcore_gateway_target" "get_team_calendar" {
   }
 
   metadata_configuration {
-    allowed_request_headers = local.identity_headers
+    allowed_request_headers = local.target_headers
   }
 
   target_configuration {

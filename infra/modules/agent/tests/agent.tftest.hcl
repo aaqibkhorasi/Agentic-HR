@@ -147,7 +147,7 @@ run "gateway_sets_identity_with_the_interceptor" {
   }
 }
 
-run "targets_receive_exactly_the_identity_headers" {
+run "targets_receive_exactly_the_identity_and_session_headers" {
   assert {
     condition = alltrue([
       for t in [
@@ -160,9 +160,9 @@ run "targets_receive_exactly_the_identity_headers" {
         aws_bedrockagentcore_gateway_target.decide_request,
         aws_bedrockagentcore_gateway_target.get_team_calendar,
       ] :
-      t.metadata_configuration[0].allowed_request_headers == toset(["x-tenant-id", "x-employee-id", "x-role"])
+      join(",", sort(t.metadata_configuration[0].allowed_request_headers)) == "x-employee-id,x-role,x-session-id,x-tenant-id"
     ])
-    error_message = "Each tool target must allowlist exactly x-tenant-id, x-employee-id and x-role."
+    error_message = "Each tool target must allowlist exactly x-tenant-id, x-employee-id, x-role and x-session-id."
   }
 
   assert {
@@ -275,10 +275,10 @@ run "request_tools_take_no_ids" {
 
 run "request_tools_have_only_their_table_actions" {
   assert {
-    condition = flatten([
+    condition = join(",", sort(flatten([
       for s in jsondecode(aws_iam_role_policy.function["get_my_requests"].policy).Statement : s.Action if s.Sid == "UseTable"
-    ]) == ["dynamodb:Query"]
-    error_message = "get_my_requests may only query."
+    ]))) == "dynamodb:PutItem,dynamodb:Query"
+    error_message = "get_my_requests may only query and put its audit item."
   }
 
   assert {
@@ -344,15 +344,15 @@ run "manager_tools_have_only_their_table_actions" {
   assert {
     condition = join(",", sort(flatten([
       for s in jsondecode(aws_iam_role_policy.function["list_pending_approvals"].policy).Statement : s.Action if s.Sid == "UseTable"
-    ]))) == "dynamodb:GetItem,dynamodb:Query"
-    error_message = "list_pending_approvals only reads."
+    ]))) == "dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query"
+    error_message = "list_pending_approvals only reads and puts its audit item."
   }
 
   assert {
-    condition = flatten([
+    condition = join(",", sort(flatten([
       for s in jsondecode(aws_iam_role_policy.function["get_team_calendar"].policy).Statement : s.Action if s.Sid == "UseTable"
-    ]) == ["dynamodb:Query"]
-    error_message = "get_team_calendar may only query."
+    ]))) == "dynamodb:PutItem,dynamodb:Query"
+    error_message = "get_team_calendar may only query and put its audit item."
   }
 
   assert {
@@ -381,6 +381,40 @@ run "manager_tools_have_only_their_table_actions" {
       aws_lambda_function.function[f].environment[0].variables["TABLE_NAME"] == var.table_name
     ])
     error_message = "Manager tools need the table name."
+  }
+}
+
+run "read_tools_write_audit_records" {
+  assert {
+    condition = join(",", sort(flatten([
+      for s in jsondecode(aws_iam_role_policy.function["get_pto_balance"].policy).Statement : s.Action if s.Sid == "ReadBalances"
+    ]))) == "dynamodb:PutItem,dynamodb:Query"
+    error_message = "get_pto_balance may only query and put its audit item."
+  }
+
+  assert {
+    condition = flatten([
+      for s in jsondecode(aws_iam_role_policy.function["search_policy"].policy).Statement : s.Action if s.Sid == "WriteAudit"
+    ]) == ["dynamodb:PutItem"]
+    error_message = "search_policy may only put its audit item in the table."
+  }
+
+  assert {
+    condition = alltrue([
+      for f in ["search_policy", "get_pto_balance", "get_my_requests", "list_pending_approvals", "get_team_calendar"] :
+      join(",", sort(flatten([
+        for s in jsondecode(aws_iam_role_policy.function[f].policy).Statement : s.Action if s.Sid == "DecryptData" || s.Sid == "UseDataKey"
+      ]))) == "kms:Decrypt,kms:GenerateDataKey"
+    ])
+    error_message = "Read tools need Decrypt and GenerateDataKey on the table key to put audit items."
+  }
+
+  assert {
+    condition = alltrue([
+      for f in ["search_policy", "get_pto_balance"] :
+      aws_lambda_function.function[f].environment[0].variables["TABLE_NAME"] == var.table_name
+    ])
+    error_message = "search_policy and get_pto_balance need the table name."
   }
 }
 

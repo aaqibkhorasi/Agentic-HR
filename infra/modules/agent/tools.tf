@@ -17,6 +17,7 @@ locals {
       env = {
         VECTOR_BUCKET = var.vector_bucket_name
         POLICY_INDEX  = var.policy_index_name
+        TABLE_NAME    = var.table_name
       }
     }
     get_pto_balance = {
@@ -75,10 +76,11 @@ locals {
       "dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem",
       "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem",
     ]
-    get_my_requests = ["dynamodb:Query"]
+    # Read tools also put one audit item per call.
+    get_my_requests = ["dynamodb:Query", "dynamodb:PutItem"]
     # Manager tools. The queue is read through GSI1; names come from GetItem.
-    list_pending_approvals = ["dynamodb:GetItem", "dynamodb:Query"]
-    get_team_calendar      = ["dynamodb:Query"]
+    list_pending_approvals = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem"]
+    get_team_calendar      = ["dynamodb:Query", "dynamodb:PutItem"]
     decide_request = [
       "dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem",
       "dynamodb:DeleteItem", "dynamodb:ConditionCheckItem",
@@ -97,7 +99,7 @@ locals {
       {
         Sid      = "UseDataKey"
         Effect   = "Allow"
-        Action   = contains(["get_my_requests", "list_pending_approvals", "get_team_calendar"], name) ? ["kms:Decrypt"] : ["kms:Decrypt", "kms:GenerateDataKey"]
+        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
         Resource = var.kms_key_arn
       },
       ],
@@ -132,9 +134,15 @@ locals {
         Resource = "arn:${local.partition}:bedrock:${local.region}::foundation-model/${var.embedding_model_id}"
       },
       {
+        Sid      = "WriteAudit"
+        Effect   = "Allow"
+        Action   = "dynamodb:PutItem"
+        Resource = var.table_arn
+      },
+      {
         Sid      = "DecryptData"
         Effect   = "Allow"
-        Action   = "kms:Decrypt"
+        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
         Resource = var.kms_key_arn
       },
     ]
@@ -142,13 +150,13 @@ locals {
       {
         Sid      = "ReadBalances"
         Effect   = "Allow"
-        Action   = "dynamodb:Query"
+        Action   = ["dynamodb:Query", "dynamodb:PutItem"]
         Resource = var.table_arn
       },
       {
         Sid      = "DecryptData"
         Effect   = "Allow"
-        Action   = "kms:Decrypt"
+        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
         Resource = var.kms_key_arn
       },
     ]
