@@ -94,8 +94,11 @@ def hold(table: Any, sns: Any, sfn: Any, event: dict[str, Any], now: datetime) -
     }
     # The briefing step may have failed or not run: then the message has no lines.
     briefing = item.get("briefing")
-    if isinstance(briefing, dict):
-        message["briefing_lines"] = stored_lines(briefing)
+    if briefing is not None:
+        try:
+            message["briefing_lines"] = stored_lines(briefing)
+        except Exception:  # noqa: BLE001 - a bad briefing must never stop the notice
+            log_event("briefing_lines_failed", tenant_id=tenant_id, request_id=item["request_id"])
     sns.publish(
         TopicArn=os.environ["TOPIC_ARN"],
         Message=json.dumps(message),

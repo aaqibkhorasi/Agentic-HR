@@ -20,9 +20,18 @@ locals {
       LeadKeys = ["TENANT#$${aws:PrincipalTag/tenant_id}", "TENANT#$${aws:PrincipalTag/tenant_id}#*"]
     },
     {
-      Sid      = "UpdateRequestAndUsageItems"
+      # SET briefing, conditional on status (the condition reads status).
+      Sid      = "UpdateRequestItems"
       Action   = ["dynamodb:UpdateItem"]
-      LeadKeys = ["TENANT#$${aws:PrincipalTag/tenant_id}#EMP#*", "TENANT#$${aws:PrincipalTag/tenant_id}#USAGE#*"]
+      LeadKeys = ["TENANT#$${aws:PrincipalTag/tenant_id}#EMP#*"]
+      Attrs    = ["PK", "SK", "briefing", "status"]
+    },
+    {
+      # record_usage: ADD input_tokens, output_tokens, requests, est_cost_micro_usd.
+      Sid      = "UpdateUsageItems"
+      Action   = ["dynamodb:UpdateItem"]
+      LeadKeys = ["TENANT#$${aws:PrincipalTag/tenant_id}#USAGE#*"]
+      Attrs    = ["PK", "SK", "input_tokens", "output_tokens", "requests", "est_cost_micro_usd"]
     },
     {
       Sid      = "PutAuditItems"
@@ -75,12 +84,20 @@ resource "aws_iam_role_policy" "brief_data" {
         Effect   = "Allow"
         Action   = s.Action
         Resource = var.table_arn
-        Condition = {
-          Null = { "dynamodb:LeadingKeys" = "false" }
-          "ForAllValues:StringLike" = {
-            "dynamodb:LeadingKeys" = s.LeadKeys
-          }
-        }
+        Condition = merge(
+          {
+            Null = merge(
+              { "dynamodb:LeadingKeys" = "false" },
+              try(s.Attrs, null) == null ? {} : { "dynamodb:Attributes" = "false" },
+            )
+            "ForAllValues:StringLike" = {
+              "dynamodb:LeadingKeys" = s.LeadKeys
+            }
+          },
+          try(s.Attrs, null) == null ? {} : {
+            "ForAllValues:StringEquals" = { "dynamodb:Attributes" = s.Attrs }
+          },
+        )
       }],
       [
         {

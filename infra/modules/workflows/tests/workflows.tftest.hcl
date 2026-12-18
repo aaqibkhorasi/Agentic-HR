@@ -348,7 +348,7 @@ run "brief_data_role_is_tenant_scoped_and_narrow" {
   assert {
     condition = alltrue([
       for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement :
-      s.Condition.Null == { "dynamodb:LeadingKeys" = "false" } if s.Sid != "UseDataKey"
+      s.Condition.Null["dynamodb:LeadingKeys"] == "false" if s.Sid != "UseDataKey"
     ])
     error_message = "Every table statement requires a leading key."
   }
@@ -363,10 +363,22 @@ run "brief_data_role_is_tenant_scoped_and_narrow" {
 
   assert {
     condition = (
-      [for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement : s if s.Sid == "UpdateRequestAndUsageItems"][0].Action == ["dynamodb:UpdateItem"] &&
-      [for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement : s if s.Sid == "UpdateRequestAndUsageItems"][0].Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["TENANT#$${aws:PrincipalTag/tenant_id}#EMP#*", "TENANT#$${aws:PrincipalTag/tenant_id}#USAGE#*"]
+      [for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement : s if s.Sid == "UpdateRequestItems"][0].Action == ["dynamodb:UpdateItem"] &&
+      [for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement : s if s.Sid == "UpdateRequestItems"][0].Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["TENANT#$${aws:PrincipalTag/tenant_id}#EMP#*"] &&
+      [for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement : s if s.Sid == "UpdateRequestItems"][0].Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"] == ["PK", "SK", "briefing", "status"] &&
+      [for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement : s if s.Sid == "UpdateRequestItems"][0].Condition.Null == { "dynamodb:LeadingKeys" = "false", "dynamodb:Attributes" = "false" }
     )
-    error_message = "UpdateItem only on request and usage items of the tagged tenant."
+    error_message = "UpdateItem on request items may touch only the briefing (and read status)."
+  }
+
+  assert {
+    condition = (
+      [for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement : s if s.Sid == "UpdateUsageItems"][0].Action == ["dynamodb:UpdateItem"] &&
+      [for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement : s if s.Sid == "UpdateUsageItems"][0].Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["TENANT#$${aws:PrincipalTag/tenant_id}#USAGE#*"] &&
+      [for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement : s if s.Sid == "UpdateUsageItems"][0].Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"] == ["PK", "SK", "input_tokens", "output_tokens", "requests", "est_cost_micro_usd"] &&
+      [for s in jsondecode(aws_iam_role_policy.brief_data.policy).Statement : s if s.Sid == "UpdateUsageItems"][0].Condition.Null == { "dynamodb:LeadingKeys" = "false", "dynamodb:Attributes" = "false" }
+    )
+    error_message = "UpdateItem on usage items may touch only the token counters."
   }
 
   assert {

@@ -379,3 +379,15 @@ def test_event_names_never_reach_the_prompt(table: Any) -> None:
     assert "Zebra" in json.dumps(b["facts"]["team_events"])
     assert "TEAM_EVENT" in [f["code"] for f in b["flags"]]
     assert "Zebra" not in json.dumps(model.calls[0], default=str)
+
+
+def test_whitespace_and_newlines_in_the_summary_become_single_spaces(table: Any) -> None:
+    item = pending(table)
+    messy = "  " + GOOD.replace(" ", " \n\t ", 1) + "\n"
+
+    brief(table, FakeBedrock(text=messy), event(item), NOW, MODEL)
+
+    b = stored(table, item)["briefing"]
+    assert b["summary_status"] == "ok"
+    assert b["summary"] == " ".join(GOOD.split())
+    assert "\n" not in b["summary"] and "  " not in b["summary"]

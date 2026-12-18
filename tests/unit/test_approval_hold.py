@@ -498,3 +498,30 @@ def test_the_owning_run_is_notified_when_its_later_hold_finds_a_decision(
     hold.hold(table, sns, sfn, event(item, stage="ESCALATED", eid="exec-A"), NOW)
 
     assert sfn.calls == [{"token": "tok-1", "output": {"outcome": decided, "status": decided}}]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"facts": {"request": {"business_days": 5}}, "flags": []},
+        {**BRIEFING, "facts": {**BRIEFING["facts"], "team_events": [1]}},
+        "not a briefing",
+    ],
+    ids=["missing-team-overlap", "non-string-event", "string"],
+)
+def test_a_malformed_briefing_never_stops_the_notice(table: Any, sns_topic: Any, bad: Any) -> None:
+    sns, sqs, _, url = sns_topic
+    item = pending(table)
+    _store_briefing(table, item, bad)
+
+    result = hold.hold(table, sns, FakeSfn(), event(item), NOW)
+
+    assert result["held"] is True
+    sent = messages(sqs, url)
+    assert len(sent) == 1
+    lines = sent[0]["body"].get("briefing_lines")
+    if "team_events" in str(bad):
+        # stored_lines skips a non-string event instead of failing.
+        assert lines is not None and not any("Team events" in line for line in lines)
+    else:
+        assert lines is None

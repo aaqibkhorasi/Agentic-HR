@@ -175,16 +175,19 @@ class Briefing:
         return stored_lines(self.to_dict())
 
 
-def stored_lines(stored: dict[str, Any]) -> list[str]:
+def stored_lines(stored: Any) -> list[str]:
     """Plain text lines for a briefing as stored on a request (Briefing.to_dict plus summary).
 
     Only what is stored is shown: the label for protected leave, otherwise the facts,
-    the flags and the summary when there is one. Nothing is added.
+    the flags and the summary when there is one. Nothing is added. A stored value of an
+    unexpected shape raises (KeyError, TypeError); callers that must not fail catch it.
     """
+    if not isinstance(stored, dict):
+        raise TypeError("a stored briefing is a mapping")
     facts = stored.get("facts")
     if not isinstance(facts, dict):
         label = stored.get("label")
-        return [str(label)] if label else []
+        return [label] if isinstance(label, str) and label else []
     team = facts["team_overlap"]
     out = [
         f"Team: at most {team['peers_off_max']} of {team['team_size']} teammates off on one day; "
@@ -198,9 +201,14 @@ def stored_lines(stored: dict[str, Any]) -> list[str]:
             f"Notice: {notice['given']} {notice['unit']} given; "
             f"policy minimum is {notice['minimum']} {notice['unit']}."
         )
-    if facts.get("team_events"):
-        out.append(f"Team events: {', '.join(facts['team_events'])}.")
-    out.extend(str(flag["text"]) for flag in stored.get("flags", []))
+    events = [e for e in facts.get("team_events") or [] if isinstance(e, str)]
+    if events:
+        out.append(f"Team events: {', '.join(events)}.")
+    out.extend(
+        flag["text"]
+        for flag in stored.get("flags") or []
+        if isinstance(flag, dict) and isinstance(flag.get("text"), str)
+    )
     summary = stored.get("summary")
     if isinstance(summary, str) and summary:
         out.append(summary)

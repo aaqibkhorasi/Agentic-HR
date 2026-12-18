@@ -230,7 +230,8 @@ def _summary(
         )
         text = "".join(
             str(part.get("text", "")) for part in response["output"]["message"]["content"]
-        ).strip()
+        )
+        text = " ".join(text.split())
     except Exception as exc:  # noqa: BLE001 - a failed summary must never block the briefing
         log_event("brief_summary_failed", tenant_id=identity.tenant_id, error=type(exc).__name__)
         return None, "error"
