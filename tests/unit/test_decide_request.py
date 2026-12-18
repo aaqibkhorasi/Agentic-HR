@@ -391,24 +391,39 @@ def test_an_approved_request_keeps_its_submit_record(table: Any) -> None:
 def test_a_lost_idempotency_race_on_reject_returns_the_stored_result(
     table: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Propose and confirm first; only the final call misses the stored reply that another
+    # copy of the call commits before this one's transaction.
     request_id = book(table)
-    real = module.pending_for_approver
+    confirm_ready(table, request_id, decision="REJECT")
+    stored = {"status": "REJECTED", "request_id": request_id}
+    table.put_item(
+        Item={
+            "PK": f"TENANT#acme#IDEM#decide-e004-{request_id}",
+            "SK": "IDEM",
+            "result": stored,
+        }
+    )
+    real = module.stored_result
+    misses = {"left": 1}
 
-    def read_then_decide(*a: Any) -> Any:
-        items = real(*a)
-        table.put_item(
-            Item={
-                "PK": f"TENANT#acme#IDEM#decide-e004-{request_id}",
-                "SK": "IDEM",
-                "result": {"status": "REJECTED", "request_id": request_id},
-            }
-        )
-        return items
+    def missed_once(*a: Any) -> Any:
+        if misses["left"]:
+            misses["left"] -= 1
+            return None
+        return real(*a)
 
-    monkeypatch.setattr(module, "pending_for_approver", read_then_decide)
-    result = decide(SOFIA, args(request_id, "REJECT"), table, NOW)
-    assert result == {"status": "REJECTED", "request_id": request_id}
+    monkeypatch.setattr(module, "stored_result", missed_once)
+    before = len(audit_items(table))
+    result = decide_once(SOFIA, args(request_id, "REJECT"), table, NOW)
+
+    assert result == stored
+    assert misses["left"] == 0
     assert balance(table, LIAM) == (20000, 4000)
+    assert requests_of(table, LIAM)[0]["status"] == "PENDING"
+    assert len(audit_items(table)) == before + 1
+    assert sum(1 for r in audit_items(table) if r["result"].get("replay")) == 1
+    [item] = confirmation_items(table)  # the transaction rolled back: the token is not spent
+    assert item["status"] == "CONFIRMED"
 
 
 @pytest.mark.parametrize("value", [None, ""])

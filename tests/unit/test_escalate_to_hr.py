@@ -301,3 +301,72 @@ def test_every_confirmation_key_starts_with_the_tenant(table: Any) -> None:
     items = confirmation_items(table)
     assert len(items) == 2
     assert all(str(i["PK"]).startswith("TENANT#acme") for i in items)
+
+
+def _stored_ticket_reply(table: Any, now: Any = NOW) -> dict[str, Any]:
+    from tools.escalate_to_hr.handler import escalation_key
+    from tools.shared.requests import idempotency_key_item
+
+    stored = {"status": "OPENED", "ticket_id": "t_aaaaaaaaaaaa", "message": "HR will contact you."}
+    table.put_item(
+        Item={
+            **idempotency_key_item(LIAM, escalation_key(LIAM, "Leave of absence", now)),
+            "result": stored,
+        }
+    )
+    return stored
+
+
+def _miss_stored_once(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    import tools.escalate_to_hr.handler as module
+
+    real = module.stored_result
+    misses = {"left": 1}
+
+    def missed_once(*a: Any) -> Any:
+        if misses["left"]:
+            misses["left"] -= 1
+            return None
+        return real(*a)
+
+    monkeypatch.setattr(module, "stored_result", missed_once)
+    return misses
+
+
+def test_a_lost_idempotency_race_returns_the_stored_reply(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proposed = escalate_once(LIAM, TICKET, table, NOW)
+    confirm_action(table, LIAM, proposed["action_id"])
+    stored = _stored_ticket_reply(table)
+    misses = _miss_stored_once(monkeypatch)
+    before = len(audit_items(table))
+    result = escalate_once(LIAM, TICKET, table, NOW)
+
+    assert result == stored
+    assert misses["left"] == 0
+    assert only_tickets(table) == []  # the transaction rolled back
+    assert len(audit_items(table)) == before + 1
+    assert sum(1 for r in audit_items(table) if r["result"].get("replay")) == 1
+    [item] = confirmation_items(table)
+    assert item["status"] == "CONFIRMED"  # not spent
+
+
+def test_the_idempotency_race_wins_over_a_lost_confirmation(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Both the idempotency record (item 1) and the confirmation (item 3) fail: the stored
+    # reply is returned, not a new proposal.
+    import tools.escalate_to_hr.handler as module
+
+    proposed = escalate_once(LIAM, TICKET, table, NOW)
+    confirm_action(table, LIAM, proposed["action_id"])
+    late = NOW + timedelta(minutes=16)
+    stored = _stored_ticket_reply(table, late)
+    misses = _miss_stored_once(monkeypatch)
+    monkeypatch.setattr(module, "is_confirmed", lambda *a: True)
+    result = escalate_once(LIAM, TICKET, table, late)
+
+    assert result == stored
+    assert misses["left"] == 0
+    assert only_tickets(table) == []

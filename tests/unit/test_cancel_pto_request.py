@@ -532,3 +532,36 @@ def test_every_confirmation_key_starts_with_the_tenant(table: Any) -> None:
     items = confirmation_items(table)
     assert items
     assert all(str(i["PK"]).startswith("TENANT#acme") for i in items)
+
+
+def test_a_lost_idempotency_race_returns_the_stored_reply(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Confirmed first; only the final call misses the reply another copy committed.
+    request_id = book(table)
+    confirm_ready(table, request_id)
+    stored = {"status": "CANCELLED", "request_id": request_id, "hours_returned": "40.00"}
+    table.put_item(
+        Item={"PK": f"TENANT#acme#IDEM#cancel-e005-{request_id}", "SK": "IDEM", "result": stored}
+    )
+    real = module.stored_result
+    misses = {"left": 1}
+
+    def missed_once(*a: Any) -> Any:
+        if misses["left"]:
+            misses["left"] -= 1
+            return None
+        return real(*a)
+
+    monkeypatch.setattr(module, "stored_result", missed_once)
+    before = len(audit_items(table))
+    result = cancel_once(LIAM, {"request_id": request_id}, table, NOW)
+
+    assert result == stored
+    assert misses["left"] == 0
+    assert requests_of(table, LIAM)[0]["status"] == "PENDING"  # the transaction rolled back
+    assert balance(table, LIAM) == (20000, 4000)
+    assert len(audit_items(table)) == before + 1
+    assert sum(1 for r in audit_items(table) if r["result"].get("replay")) == 1
+    [item] = confirmation_items(table)
+    assert item["status"] == "CONFIRMED"  # not spent

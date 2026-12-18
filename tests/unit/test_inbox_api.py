@@ -280,3 +280,11 @@ def test_dynamodb_access_denied_is_a_generic_500_with_an_error_audit(
     assert '"tool_error"' in caplog.text and "AccessDeniedException" in caplog.text
     [record] = [r for r in audit_items(table) if r["tool"] == "inbox_api"]
     assert record["result"]["outcome"] == "ERROR"
+
+
+def test_the_reason_is_stored_stripped(table: Any, sfn: FakeSfn) -> None:
+    request_id = book(table)
+    response = decision(request_id, body={"decision": "REJECT", "reason": "  busy week \n"})
+
+    assert response["statusCode"] == 200
+    assert requests_of(table, LIAM)[0]["decision_reason"] == "busy week"
