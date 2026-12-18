@@ -1,0 +1,41 @@
+flowchart TB
+    user["1. User turn<br/>(chat API, verified identity)"]
+    runtime["2. Runtime agent<br/>builds the model call with the guardrail"]
+
+    subgraph input["3. Guardrail input check: the newest user message only"]
+        direction LR
+        topics["Denied topics<br/>legal advice, medical advice,<br/>others' personal data"]
+        attack["Prompt attack filter<br/>and other content filters"]
+    end
+
+    blockedin["Blocked message returned,<br/>the model is not called<br/>log: guardrail_intervened<br/>(policy names only)"]
+    model["4. Model call"]
+    tools["5. Tool calls through the gateway<br/>(results are not re-checked)"]
+
+    subgraph output["6. Guardrail output check: every model reply"]
+        direction LR
+        mask["EMAIL and PHONE<br/>anonymized"]
+        topicsout["Denied topic or<br/>content filter hit"]
+    end
+
+    blockedout["Blocked message returned<br/>log: guardrail_intervened"]
+    answer["7. Answer to the user"]
+
+    subgraph escalate["Refusal path: the reply offers to open an HR ticket"]
+        direction LR
+        offer["User accepts"]
+        ticket["escalate_to_hr<br/>one transaction: ticket item, idempotency record, audit record<br/>PK TENANT#t#EMP#e, SK TICKET#created_at#ticket_id"]
+        queue["GSI1PK TENANT#t#HRQUEUE<br/>read by a later HR console"]
+        offer --> ticket --> queue
+    end
+
+    user --> runtime --> input
+    input -- "blocked" --> blockedin
+    input -- "passed" --> model
+    model <--> tools
+    model --> output
+    output -- "blocked" --> blockedout
+    output -- "passed or masked" --> answer
+    blockedin -.-> escalate
+    blockedout -.-> escalate
+    answer -.-> escalate

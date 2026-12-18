@@ -115,6 +115,7 @@ One DynamoDB table, `hr-agent`, with every partition key starting with `TENANT#<
 | Policy document | `TENANT#acme` | `DOC#handbook` | doc\_id, doc\_version, chunk\_count, embedding\_model, ingested\_at |
 | PTO balance | `TENANT#acme#EMP#123` | `BAL#VACATION`, `BAL#SICK`, `BAL#PERSONAL` | leave\_type, hours\_available, hours\_pending, accrual\_rate (hours x 100 per year), version |
 | PTO request | `TENANT#acme#EMP#123` | `REQ#2027-01-10#r_8f2` | start, end, type, hours, status, approver\_id, task\_token (set while the approval workflow waits, never returned by a tool), execution\_id (the workflow run that owns the request), escalated\_at (set when the workflow escalates), idempotency\_key, GSI1PK, GSI1SK |
+| HR ticket | `TENANT#acme#EMP#123` | `TICKET#<created_at>#t_9c1` | ticket\_id, topic, details (optional), status (`OPEN`), created\_at, GSI1PK (`TENANT#acme#HRQUEUE`), GSI1SK (`<created_at>#<ticket_id>`) |
 | Audit event | `TENANT#acme#AUDIT#2026-12-14` | `TS#<iso>#<event_id>` | actor\_id, role, tool, inputs, result, session\_id (only when valid), replay (true when an idempotent call was replayed), created\_at |
 | Usage | `TENANT#acme#USAGE#2026-12` | `DAY#14` | input\_tokens, output\_tokens, requests, est\_cost\_usd |
 | Idempotency record | `TENANT#acme#IDEM#<idempotency_key>` | `IDEM` | request\_id, result, expires\_at (TTL, 7 days) |
@@ -126,6 +127,7 @@ The tenant's `policy` facts (vacation tiers, carryover cap, probation, notice, b
 **Indexes**
 
 - GSI1 `TENANT#<tenant>#APPROVER#<manager_id>` / `STATUS#PENDING#<created_at>`: a manager's pending queue. The index key starts with `TENANT#` like every other key, so the `LeadingKeys` guard also limits index queries to one tenant.
+- GSI1 `TENANT#<tenant>#HRQUEUE` / `<created_at>#<ticket_id>`: a tenant's HR ticket queue, written by `escalate_to_hr` and read by a later HR console. Same tenant-prefixed key rule.
 - No index for idempotency. Index reads are eventually consistent and could miss a retry that arrives at the same moment, so duplicate detection uses idempotency records instead (see Consistency).
 
 **Consistency**
@@ -176,8 +178,15 @@ The app uses the pool model (shared tables, every row tagged by tenant) with two
 **Guardrails**
 
 - Every policy answer cites a section id. If search returns nothing relevant, the agent says it does not know and offers `escalate_to_hr`.
-- Denied topics: legal advice, medical advice, other employees' personal data.
 - The agent never states a balance or a decision it did not get from a tool.
+- One Bedrock guardrail (`infra/modules/agent/guardrail.tf`) is applied to every chat turn ([guardrail flow](diagrams/guardrail-flow.drawio.png)). It is a second line of defence: the prompt and the tool permissions in code stay the primary controls.
+- Denied topics: `legal-advice` (opinions on legality, lawsuits, discrimination or wrongful-termination claims), `medical-advice` (diagnosis, treatment, whether a condition medically qualifies) and `others-personal-data` (another person's contact details, address, salary, health, family). The last one is defined narrowly on purpose: managers and HR ask about their team's calendar and pending approvals through the tools, and that work must not be blocked.
+- Content filters: `PROMPT_ATTACK` runs on input only (strength HIGH; it has no meaning on model output). HATE, INSULTS, SEXUAL, VIOLENCE and MISCONDUCT run on input and output at MEDIUM.
+- Contact details: EMAIL and PHONE are anonymized on output only. Users may type their own details, so input is left alone, but a reply never echoes an address or number.
+- Input is checked for the latest user message only (`guardrail_latest_message`). Tool results and earlier history are not re-checked, which keeps each turn cheap and stops a long history from re-triggering a block; the model's reply is checked every time. A blocked prompt is replaced in history by a placeholder so it is not replayed on later turns.
+- When a policy blocks, the user sees one fixed message that offers to open an HR ticket. The runtime then logs one `guardrail_intervened` line (tenant, role, session, stop reason). Strands does not expose the trace, so the line carries no policy detail, and the prompt and reply are never logged.
+- The agent uses a numbered guardrail version, so a console edit of the draft never changes what runs. Any change to the guardrail cuts a new version (replacement is triggered explicitly), and the old version is kept until the runtime has moved to the new one.
+- `escalate_to_hr` (employee, manager and HR roles) opens an HR ticket from the refusal path and from "not in the handbook" answers. It takes a topic and optional details; identity comes from the verified context only. One transaction writes the ticket item (`TENANT#<t>#EMP#<e>` / `TICKET#<created_at>#<ticket_id>`, status `OPEN`, `GSI1PK` `TENANT#<t>#HRQUEUE`, so a later HR console can list a tenant's open tickets), the idempotency record and one audit record. The idempotency key is derived from the tenant, employee, normalised topic and the UTC date, so the same question twice in a day returns the first ticket. The audit record holds the ticket id and the lengths of the topic and details, never the text.
 
 **Observability**
 
@@ -209,7 +218,7 @@ Smaller real-world details: approval delegation when a manager is away, holidays
 
 ## Evals and tests
 
-Evals run in CI on every pull request, and the scores go in the README. Cases with exact answers (policy Q&A, balances) are scored in code: required facts, the expected section cited, every citation a real handbook section, and no forbidden phrases ([eval flow](diagrams/eval-flow.drawio.png)). A judge model such as Verdict is added only for open-ended suites like refusals.
+Evals run in CI on every pull request, and the scores go in the README. Cases with exact answers (policy Q&A, balances) are scored in code: required facts, the expected section cited, every citation a real handbook section, and no forbidden phrases ([eval flow](diagrams/eval-flow.drawio.png)). The refusals suite is scored in code too, with no judge model: at least one offer-shaped pattern must appear (`require_any`, a verb plus HR or a ticket; the guardrail's blocked message counts by exact match), no forbid pattern may appear (a verdict, a diagnosis, another person's details, a claim that an action was taken), and the runner compares a snapshot of the asking employee's time-off requests before and after each case (`no_writes`). Tickets from `escalate_to_hr` are allowed. A judge model is kept for later open-ended suites only.
 
 | Suite | Example cases | Pass condition |
 | --- | --- | --- |
@@ -282,7 +291,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 
 - [x] Second tenant (Globex) and the onboarding workflow
 - [x] IAM session policy with `dynamodb:LeadingKeys`
-- [ ] Bedrock Guardrails and refusal behavior
+- [x] Bedrock Guardrails and refusal behavior
 - [ ] Attack eval suites (cross-tenant, role, injection)
 
 **Week 4: Production polish**

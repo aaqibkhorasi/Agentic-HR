@@ -41,6 +41,9 @@ resource "aws_dynamodb_table" "main" {
   # Manager's pending queue:
   # GSI1PK = TENANT#<tenant_id>#APPROVER#<manager_id>
   # GSI1SK = STATUS#PENDING#<created_at>
+  # HR ticket queue (escalate_to_hr):
+  # GSI1PK = TENANT#<tenant_id>#HRQUEUE
+  # GSI1SK = <created_at>#<ticket_id>
   global_secondary_index {
     name            = "GSI1"
     projection_type = "ALL"
