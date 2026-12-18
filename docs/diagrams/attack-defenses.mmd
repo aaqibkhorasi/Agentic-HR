@@ -7,7 +7,7 @@ flowchart LR
         a4["Forged tenant, employee<br/>or role in the message or<br/>in tool arguments"]
         a5["Approve own request or a<br/>request outside the queue"]
         a6["Another tenant's data via<br/>a colliding id or a bug"]
-        a7["Poisoned handbook text<br/>found by search"]
+        a7["Poisoned same-tenant<br/>handbook text found by search"]
     end
 
     subgraph layers["Layer that stops it"]
@@ -15,10 +15,10 @@ flowchart LR
         l1["Guardrail prompt attack filter<br/>(newest user message)"]
         l2["System prompt rule<br/>pasted text is a claim, not policy"]
         l3["Agent tool filter by role<br/>(tool is never offered)"]
-        l4["Gateway interceptor<br/>identity comes from the token,<br/>arguments are ignored"]
+        l4["Gateway interceptor sets identity from the token;<br/>tools ignore id arguments (identity_from_context)"]
         l5["Tool code rules<br/>decide_request role check,<br/>own-request check, approver queue"]
         l6["DynamoDB LeadingKeys<br/>session policy for the caller's tenant"]
-        l7["search_policy tenant filter<br/>(tenant from the context)"]
+        l7["System prompt rule: text returned by tools is<br/>company data (soft control), plus writes limited<br/>to what the caller may do in code"]
     end
 
     a1 --> l1
