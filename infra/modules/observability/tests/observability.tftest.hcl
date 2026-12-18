@@ -31,6 +31,10 @@ variables {
     get_pto_balance = "/aws/lambda/agentic-hr-test-get-pto-balance"
     escalate_to_hr  = "/aws/lambda/agentic-hr-test-escalate-to-hr"
   }
+  api_log_groups = {
+    inbox   = "/aws/lambda/agentic-hr-test-inbox-api"
+    confirm = "/aws/lambda/agentic-hr-test-confirm-action"
+  }
   lambda_function_names = ["agentic-hr-test-get-pto-balance", "agentic-hr-test-inbox-api", "agentic-hr-test-confirm-action"]
 }
 
@@ -181,5 +185,27 @@ run "dashboard_names_its_widgets" {
       strcontains(aws_cloudwatch_dashboard.hr_agent.dashboard_body, t)
     ])
     error_message = "dashboard must have the latency, error rate, approvals, escalations and cost widgets"
+  }
+}
+
+run "api_lambdas_that_catch_their_errors_get_a_log_filter_and_alarm" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for k in ["inbox", "confirm"] :
+      strcontains(aws_cloudwatch_log_metric_filter.api_errors[k].pattern, "tool_error") && strcontains(aws_cloudwatch_log_metric_filter.api_errors[k].pattern, "${k}_error")
+    ])
+    error_message = "each API log group needs a filter on its error lines"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.api_errors["confirm"].log_group_name == "/aws/lambda/agentic-hr-test-confirm-action"
+    error_message = "the confirm filter must watch the confirm log group"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.api_errors[0].metric_name == "ApiErrors" && aws_cloudwatch_metric_alarm.api_errors[0].threshold == 0 && length(aws_cloudwatch_metric_alarm.api_errors[0].alarm_actions) == 1
+    error_message = "one ApiErrors alarm to the topic"
   }
 }

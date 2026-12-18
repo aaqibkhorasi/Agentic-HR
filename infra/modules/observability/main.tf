@@ -162,6 +162,42 @@ resource "aws_cloudwatch_log_metric_filter" "tool_errors" {
   }
 }
 
+# The inbox and confirm handlers answer 500 instead of raising, so the Lambda Errors alarm
+# below never sees their failures. They log tool_error (an AWS failure inside the guard) or
+# inbox_error / confirm_error (anything else); any of the three counts as one API error.
+resource "aws_cloudwatch_log_metric_filter" "api_errors" {
+  for_each       = var.api_log_groups
+  name           = "${var.name_prefix}-${each.key}-api-errors"
+  log_group_name = each.value
+  pattern        = "?\"tool_error\" ?\"inbox_error\" ?\"confirm_error\""
+
+  metric_transformation {
+    name          = "ApiErrors"
+    namespace     = local.namespace
+    value         = "1"
+    default_value = "0"
+    unit          = "Count"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "api_errors" {
+  count               = length(var.api_log_groups) > 0 ? 1 : 0
+  alarm_name          = "${var.name_prefix}-api-errors"
+  alarm_description   = "The inbox or confirm API logged an error and answered 500."
+  namespace           = local.namespace
+  metric_name         = "ApiErrors"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  ok_actions          = [aws_sns_topic.alarms.arn]
+
+  depends_on = [aws_cloudwatch_log_metric_filter.api_errors]
+}
+
 # Every call of escalate_to_hr logs one tool_call line, so this counts escalations.
 resource "aws_cloudwatch_log_metric_filter" "escalations" {
   name           = "${var.name_prefix}-escalations"

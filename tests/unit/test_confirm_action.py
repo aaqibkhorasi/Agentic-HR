@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+import tools.confirm_action.handler as confirm_module
 from auth.pre_token import Identity
 from tests.unit.request_helpers import LIAM, NOW, audit_items, confirmation_items, table
 from tools.confirm_action.handler import handler
@@ -77,7 +78,7 @@ def test_own_proposed_action_is_confirmed_and_audited_once(table: Any) -> None:
     [record] = audits(table)
     assert record["actor_id"] == "e005"
     assert record["result"]["status"] == "CONFIRMED"
-    assert record["inputs"] == {"action_id": action, "tool": "submit_pto_request"}
+    assert record["inputs"] == {"action_id": action}
 
 
 def test_expired_action_is_404_and_unchanged(table: Any) -> None:
@@ -123,6 +124,7 @@ def test_another_employees_action_is_404_and_unchanged(table: Any) -> None:
     assert response["statusCode"] == 404
     assert stored(table, LIAM, action) == before
     assert len(confirmation_items(table)) == 1
+    assert len(audits(table)) == 1
 
 
 def test_another_tenants_action_is_404_and_unchanged(table: Any) -> None:
@@ -134,6 +136,9 @@ def test_another_tenants_action_is_404_and_unchanged(table: Any) -> None:
     assert response["statusCode"] == 404
     assert stored(table, LIAM, action) == before
     assert len(confirmation_items(table)) == 1
+    assert [r for r in table.scan()["Items"] if r.get("tool") == "confirm_action"][0][
+        "PK"
+    ].startswith("TENANT#globex#AUDIT#")
 
 
 @pytest.mark.parametrize("bad", ["abc", "X" * 32, "g" * 32, "a" * 31, "a" * 33, "A" * 32])
@@ -147,11 +152,63 @@ def test_malformed_action_id_is_400_and_audited_once(table: Any, bad: str) -> No
 
 def test_body_cannot_change_identity(table: Any) -> None:
     action = propose_for(table)
+    ev = event(action, claims_of(Identity("acme", "e006", "employee")))
+    ev["body"] = json.dumps({"employee_id": "e005", "tenant_id": "acme", "role": "manager"})
 
-    response = call(action, Identity("acme", "e006", "employee"))
+    response = handler(ev, None, lambda: NOW)
 
-    assert response["statusCode"] == 404  # the body named e001 and globex; claims decide
+    assert response["statusCode"] == 404  # the claims name e006; the body cannot name the owner
     assert stored(table, LIAM, action)["status"] == PROPOSED
+    assert len(audits(table)) == 1
+
+
+def test_expiry_boundary_is_not_confirmable(table: Any) -> None:
+    action = propose_for(table)
+    expires = timedelta(
+        seconds=int(stored(table, LIAM, action)["expires_at"]) - int(NOW.timestamp())
+    )
+
+    assert call(action, later=expires - timedelta(seconds=1))["statusCode"] == 200
+    other = propose_for(table, Identity("acme", "e006", "employee"))
+    assert call(other, Identity("acme", "e006", "employee"), later=expires)["statusCode"] == 404
+
+
+def test_audit_failure_leaves_the_item_proposed_and_returns_500(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    action = propose_for(table)
+    real = confirm_module.audit_item
+
+    def broken(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        item = real(*args, **kwargs)
+        del item["SK"]  # the table refuses it, so the whole transaction fails
+        return item
+
+    monkeypatch.setattr(confirm_module, "audit_item", broken)
+    response = call(action)
+
+    assert response["statusCode"] == 500
+    assert stored(table, LIAM, action)["status"] == PROPOSED
+    [record] = audits(table)
+    assert record["result"]["outcome"] == "ERROR"
+
+
+def test_success_writes_the_confirmation_and_exactly_one_audit(table: Any) -> None:
+    action = propose_for(table)
+    call(action)
+
+    assert stored(table, LIAM, action)["status"] == CONFIRMED
+    assert len(audits(table)) == 1
+
+
+def test_get_is_404_and_changes_nothing(table: Any) -> None:
+    action = propose_for(table)
+    ev = event(action, claims_of(LIAM))
+    ev["requestContext"]["http"]["method"] = "GET"
+
+    assert handler(ev, None, lambda: NOW)["statusCode"] == 404
+    assert stored(table, LIAM, action)["status"] == PROPOSED
+    assert audits(table) == []
 
 
 @pytest.mark.parametrize("token_use", ["id", ""])

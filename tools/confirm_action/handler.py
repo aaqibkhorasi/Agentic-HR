@@ -12,7 +12,9 @@ item must exist, be PROPOSED and not be expired.
 Status codes: 200 with {action_id, tool, action}, 400 for a malformed action id, 403 for
 an invalid sign-in, 404 with a generic body for anything that cannot be confirmed (unknown,
 expired, already confirmed, someone else's), 500 for an AWS failure.
-One audit record per call, with summaries only.
+One audit record per call, with summaries only. The confirmation and its audit record are
+written in one transaction, so a confirmation is never left without its audit. An unknown
+route (the API only forwards the confirm route) is not audited, like the inbox.
 """
 
 from __future__ import annotations
@@ -28,14 +30,17 @@ from typing import Any, Final
 from botocore.exceptions import ClientError
 
 from auth.pre_token import Identity, InvalidIdentityError
-from tools.shared.audit import put_audit
+from tools.shared.audit import audit_item, put_audit
 from tools.shared.confirm import CONFIRMED, PROPOSED, confirmation_key
 from tools.shared.errors import ERROR_REPLY, guarded
 from tools.shared.identity import identity_from_claims
 from tools.shared.logs import elapsed_ms, log_event
+from tools.shared.requests import new_event_id
 from tools.shared.tenant_data import tenant_table
 
 TOOL: Final = "confirm_action"
+# The conditional update is the first transaction item; keep it first if items are reordered.
+_UPDATE_INDEX: Final = 0
 _ACTION_PATH: Final = re.compile(r"/actions/([^/]+)/confirm")
 _ACTION_ID: Final = re.compile(r"[0-9a-f]{32}")
 
@@ -63,33 +68,62 @@ def _audit(
     put_audit(table, identity, TOOL, inputs, {"status": status, "outcome": status}, now)
 
 
+def _cancelled_by_condition(exc: ClientError) -> bool:
+    """True if the transaction was cancelled because the confirmation condition failed."""
+    if exc.response.get("Error", {}).get("Code") != "TransactionCanceledException":
+        return False
+    reasons = exc.response.get("CancellationReasons") or []
+    return len(reasons) > _UPDATE_INDEX and reasons[_UPDATE_INDEX].get("Code") == (
+        "ConditionalCheckFailed"
+    )
+
+
 def confirm(identity: Identity, action: str, table: Any, now: datetime) -> dict[str, Any]:
-    """Flip the caller's own live PROPOSED item to CONFIRMED; audit once."""
+    """Flip the caller's own live PROPOSED item to CONFIRMED and audit it, in one transaction."""
+    key = confirmation_key(identity, action)
+    record = audit_item(
+        identity,
+        TOOL,
+        {"action_id": action},
+        {"status": "CONFIRMED", "outcome": "CONFIRMED"},
+        now,
+        new_event_id(),
+    )
+    name = table.name
     try:
-        updated = table.update_item(
-            Key=confirmation_key(identity, action),
-            UpdateExpression="SET #status = :confirmed, confirmed_at = :at",
-            ConditionExpression=(
-                "attribute_exists(PK) AND #status = :proposed AND expires_at > :now"
-            ),
-            ExpressionAttributeNames={"#status": "status"},
-            ExpressionAttributeValues={
-                ":confirmed": CONFIRMED,
-                ":proposed": PROPOSED,
-                ":at": now.isoformat(timespec="milliseconds"),
-                ":now": int(now.timestamp()),
-            },
-            ReturnValues="ALL_NEW",
+        table.meta.client.transact_write_items(
+            TransactItems=[
+                {
+                    "Update": {
+                        "TableName": name,
+                        "Key": key,
+                        "UpdateExpression": "SET #status = :confirmed, confirmed_at = :at",
+                        "ConditionExpression": (
+                            "attribute_exists(PK) AND #status = :proposed AND expires_at > :now"
+                        ),
+                        "ExpressionAttributeNames": {"#status": "status"},
+                        "ExpressionAttributeValues": {
+                            ":confirmed": CONFIRMED,
+                            ":proposed": PROPOSED,
+                            ":at": now.isoformat(timespec="milliseconds"),
+                            ":now": int(now.timestamp()),
+                        },
+                    }
+                },
+                {"Put": {"TableName": name, "Item": record}},
+            ]
         )
     except ClientError as exc:
-        if exc.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+        if not _cancelled_by_condition(exc):
             raise
         _audit(table, identity, {"action_id": action}, "NOT_FOUND", now)
         return _response(404, _NOT_FOUND)
-    item = updated["Attributes"]
-    _audit(table, identity, {"action_id": action, "tool": item["tool"]}, "CONFIRMED", now)
-    # DynamoDB numbers come back as Decimal.
-    return _response(200, {"action_id": action, "tool": item["tool"], "action": item["action"]})
+    # A transaction cannot return the item. The read only fills the reply; the confirmation
+    # is already committed, so if the tool consumed it meanwhile the reply is just the id.
+    item = table.get_item(Key=key, ConsistentRead=True).get("Item") or {}
+    return _response(
+        200, {"action_id": action, "tool": item.get("tool"), "action": item.get("action")}
+    )
 
 
 def _route(

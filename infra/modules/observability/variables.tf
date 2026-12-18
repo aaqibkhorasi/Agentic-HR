@@ -13,6 +13,12 @@ variable "tool_log_groups" {
   type        = map(string)
 }
 
+variable "api_log_groups" {
+  description = "Log group of each API Lambda that catches its own errors (inbox, confirm), keyed by function. These handlers return 500 instead of failing, so the Lambda Errors metric never moves; a filter counts their error lines."
+  type        = map(string)
+  default     = {}
+}
+
 variable "approval_state_machine_arn" {
   description = "ARN of the approval state machine."
   type        = string

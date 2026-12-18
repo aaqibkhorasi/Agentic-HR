@@ -27,3 +27,11 @@ output "confirm_function_name" {
   description = "Name of the confirm-action function."
   value       = aws_lambda_function.confirm.function_name
 }
+
+output "api_log_groups" {
+  description = "Log groups of the API Lambdas that catch their own errors, keyed by function."
+  value = {
+    inbox   = aws_cloudwatch_log_group.inbox.name
+    confirm = aws_cloudwatch_log_group.confirm.name
+  }
+}

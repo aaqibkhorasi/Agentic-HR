@@ -324,27 +324,38 @@ run "confirm_data_role_is_narrow_and_tenant_scoped" {
   }
 
   assert {
-    condition = join(",", sort(flatten([
-      for s in jsondecode(aws_iam_role_policy.confirm_data.policy).Statement : s.Action if s.Sid == "UseTable"
-    ]))) == "dynamodb:GetItem,dynamodb:PutItem,dynamodb:UpdateItem"
-    error_message = "The confirm data role may only get, update and put (audit) items."
+    condition = {
+      for s in jsondecode(aws_iam_role_policy.confirm_data.policy).Statement : s.Sid => join(",", sort(s.Action)) if s.Sid != "UseDataKey"
+    } == { ConfirmItem = "dynamodb:GetItem,dynamodb:UpdateItem", PutAudit = "dynamodb:PutItem" }
+    error_message = "Confirm may get and update its item; only PutAudit may put."
   }
 
   assert {
     condition = flatten([
-      for s in jsondecode(aws_iam_role_policy.confirm_data.policy).Statement : s.Resource if s.Sid == "UseTable"
-    ]) == [var.table_arn]
+      for s in jsondecode(aws_iam_role_policy.confirm_data.policy).Statement : s.Resource if s.Sid != "UseDataKey"
+    ]) == [var.table_arn, var.table_arn]
     error_message = "The confirm data role covers the table only, not its indexes."
   }
 
   assert {
-    condition = [for s in jsondecode(aws_iam_role_policy.confirm_data.policy).Statement : s.Condition if s.Sid == "UseTable"] == [{
-      Null = { "dynamodb:LeadingKeys" = "false" }
-      "ForAllValues:StringLike" = {
-        "dynamodb:LeadingKeys" = ["TENANT#$${aws:PrincipalTag/tenant_id}", "TENANT#$${aws:PrincipalTag/tenant_id}#*"]
+    condition = {
+      for s in jsondecode(aws_iam_role_policy.confirm_data.policy).Statement : s.Sid => s.Condition if s.Sid != "UseDataKey"
+      } == {
+      ConfirmItem = {
+        Null                      = { "dynamodb:LeadingKeys" = "false" }
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["TENANT#$${aws:PrincipalTag/tenant_id}"] }
       }
-    }]
-    error_message = "The confirm data role's table statement must be limited to the session tag's tenant keys."
+      PutAudit = {
+        Null                      = { "dynamodb:LeadingKeys" = "false" }
+        "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["TENANT#$${aws:PrincipalTag/tenant_id}#AUDIT#*"] }
+      }
+    }
+    error_message = "Update is limited to the tenant's own TENANT# key and put to its AUDIT# keys."
+  }
+
+  assert {
+    condition     = aws_lambda_permission.confirm.source_arn == "${aws_apigatewayv2_api.this.execution_arn}/*/POST/actions/*/confirm"
+    error_message = "Only the confirm route may invoke the confirm function."
   }
 
   assert {

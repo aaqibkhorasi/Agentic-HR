@@ -2,7 +2,7 @@
 # After the employee clicks Confirm, the client calls it to flip a PROPOSED action to
 # CONFIRMED; the agent's write tool then consumes it. The model has no tool that reaches
 # this route. Table access is in the data role below, not in the execution role, and the
-# data role can only read and update items (plus put the audit record), never delete or query.
+# data role can only update and read its confirmation item and put audit records.
 
 locals {
   confirm_name = "${var.name_prefix}-confirm-action"
@@ -56,19 +56,30 @@ resource "aws_iam_role_policy" "confirm_data" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
+      # Confirm flips the caller's own confirmation item (key TENANT#<t>) and reads it back
+      # for the reply. The transaction checks UpdateItem and PutItem per item.
       {
-        Sid    = "UseTable"
-        Effect = "Allow"
-        # UpdateItem flips the confirmation; PutItem writes the audit record.
-        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:PutItem"]
+        Sid      = "ConfirmItem"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
         Resource = [var.table_arn]
         Condition = {
           Null = { "dynamodb:LeadingKeys" = "false" }
           "ForAllValues:StringLike" = {
-            "dynamodb:LeadingKeys" = [
-              "TENANT#$${aws:PrincipalTag/tenant_id}",
-              "TENANT#$${aws:PrincipalTag/tenant_id}#*",
-            ]
+            "dynamodb:LeadingKeys" = ["TENANT#$${aws:PrincipalTag/tenant_id}"]
+          }
+        }
+      },
+      # The audit record (key TENANT#<t>#AUDIT#<date>) is the only thing it may put.
+      {
+        Sid      = "PutAudit"
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem"]
+        Resource = [var.table_arn]
+        Condition = {
+          Null = { "dynamodb:LeadingKeys" = "false" }
+          "ForAllValues:StringLike" = {
+            "dynamodb:LeadingKeys" = ["TENANT#$${aws:PrincipalTag/tenant_id}#AUDIT#*"]
           }
         }
       },
@@ -146,7 +157,7 @@ resource "aws_lambda_permission" "confirm" {
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.confirm.function_name
   principal     = "apigateway.amazonaws.com"
-  source_arn    = "${aws_apigatewayv2_api.this.execution_arn}/*/*"
+  source_arn    = "${aws_apigatewayv2_api.this.execution_arn}/*/POST/actions/*/confirm"
 }
 
 resource "aws_apigatewayv2_route" "confirm" {
