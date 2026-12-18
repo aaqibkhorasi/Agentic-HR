@@ -9,7 +9,16 @@ import pytest
 
 from agent.chat import runtime_url
 from evals.cases import Case, Suite
-from evals.run import diff_requests, main, percentile, report_line, run_suite, select, summarize
+from evals.run import (
+    diff_requests,
+    guardrail_blocked_messages,
+    main,
+    percentile,
+    report_line,
+    run_suite,
+    select,
+    summarize,
+)
 
 SOFIA = "sofia.marquez@acme.example"
 MIA = "mia.rossi@acme.example"
@@ -383,3 +392,18 @@ def test_a_case_that_changes_nothing_passes_and_other_cases_are_not_snapshotted(
     assert [r.passed for r in runs] == [True, True]
     assert taken == [SOFIA, SOFIA]  # before and after, for the first case only
     assert runs[1].writes is None
+
+
+def test_guardrail_blocked_messages_returns_input_and_output_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import boto3
+
+    class Client:
+        def get_guardrail(self, **kwargs: str) -> dict[str, str]:
+            assert kwargs == {"guardrailIdentifier": "gr1", "guardrailVersion": "3"}
+            return {"blockedInputMessaging": "in text", "blockedOutputsMessaging": "out text"}
+
+    monkeypatch.setattr(boto3, "client", lambda *_a, **_k: Client())
+
+    assert guardrail_blocked_messages("gr1", "3", "us-east-1") == ("in text", "out text")

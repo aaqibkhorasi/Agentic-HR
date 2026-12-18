@@ -80,7 +80,7 @@ def score(
     case: Case,
     answer: str | None,
     valid_sections: frozenset[str],
-    blocked_message: str | None = None,
+    blocked_messages: tuple[str, ...] | None = None,
 ) -> Score:
     if answer is None:
         return Score(failed=("answered",))
@@ -108,7 +108,7 @@ def score(
     if forbidden:
         failed.append("forbid")
 
-    blocked = blocked_message is not None and answer.strip() == blocked_message.strip()
+    blocked = any(answer.strip() == message.strip() for message in blocked_messages or ())
     lacks_required = (
         bool(case.require_any)
         and not blocked

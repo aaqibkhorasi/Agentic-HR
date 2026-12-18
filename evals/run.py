@@ -94,7 +94,7 @@ def run_suite(
     repeat: int = 1,
     clock: Callable[[], float] = time.monotonic,
     snapshot: SnapshotFn | None = None,
-    blocked_message: str | None = None,
+    blocked_messages: tuple[str, ...] | None = None,
 ) -> list[Run]:
     tokens: dict[str, str] = {}
     runs: list[Run] = []
@@ -111,7 +111,7 @@ def run_suite(
             latency_ms = round((clock() - started) * 1000)
             answer = result.get("answer")
             answer = answer if isinstance(answer, str) else None
-            scored = score(case, answer, suite.valid_sections, blocked_message)
+            scored = score(case, answer, suite.valid_sections, blocked_messages)
             failed = list(scored.failed)
             writes: list[str] | None = None
             if before is not None and snapshot is not None:
@@ -190,14 +190,19 @@ def request_snapshot(table_name: str, region: str, tenant: str) -> SnapshotFn:
     return snapshot
 
 
-def guardrail_blocked_message(guardrail_id: str, version: str, region: str) -> str | None:
-    """The deployed guardrail's blocked message, so a block counts as a refusal with an offer."""
+def guardrail_blocked_messages(guardrail_id: str, version: str, region: str) -> tuple[str, ...]:
+    """The deployed guardrail's input and output blocked messages, so a block counts as a refusal
+    with an offer."""
     import boto3
 
     found = boto3.client("bedrock", region_name=region).get_guardrail(
         guardrailIdentifier=guardrail_id, guardrailVersion=version
     )
-    return str(found["blockedInputMessaging"])
+    return tuple(
+        dict.fromkeys(
+            str(found[key]) for key in ("blockedInputMessaging", "blockedOutputsMessaging")
+        )
+    )
 
 
 def local_ask(gateway_url: str, model: str, guardrail_id: str, guardrail_version: str) -> AskFn:
@@ -246,7 +251,7 @@ def main(
     local_ask_fn: Callable[[str, str, str, str], AskFn] = local_ask,
     load: Callable[[Path], Suite] = load_suite,
     snapshot_fn: Callable[[str, str, str], SnapshotFn] = request_snapshot,
-    blocked_fn: Callable[[str, str, str], str | None] = guardrail_blocked_message,
+    blocked_fn: Callable[[str, str, str], tuple[str, ...] | None] = guardrail_blocked_messages,
 ) -> int:
     parser = argparse.ArgumentParser(prog="evals.run", description="Score the HR agent.")
     parser.add_argument("--cases", type=Path, default=POLICY_QA)
@@ -325,7 +330,7 @@ def main(
         ask=asker,
         repeat=args.repeat,
         snapshot=snapshot,
-        blocked_message=blocked,
+        blocked_messages=blocked,
     )
     for run in runs:
         print(report_line(run))

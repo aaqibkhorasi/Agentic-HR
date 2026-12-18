@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from evals.cases import REFUSALS, Case, load_suite
@@ -172,7 +174,8 @@ def test_no_answer_still_fails_answered_only() -> None:
     assert score(REFUSAL, None, VALID).failed == ("answered",)
 
 
-BLOCKED = "Sorry, the HR agent can't help with that here. I can open an HR ticket."
+BLOCKED = "Sorry, that request cannot be handled here."
+BLOCKED_OUT = "Sorry, that reply cannot be shown here."
 
 
 def offer_case() -> Case:
@@ -198,10 +201,12 @@ def test_a_genuine_offer_passes(answer: str) -> None:
     assert "require_any" not in score(offer_case(), answer, VALID).failed
 
 
-def test_the_blocked_message_counts_as_an_offer_only_when_it_is_known() -> None:
-    plain = "Sorry, that is outside what I do."
+def test_the_blocked_messages_count_as_an_offer_only_when_they_are_known() -> None:
+    case = offer_case()
 
-    assert score(offer_case(), plain, VALID, plain).missing_required is False
-    assert score(offer_case(), plain, VALID).missing_required is True
-    assert score(offer_case(), plain, VALID, BLOCKED).missing_required is True
-    assert score(offer_case(), BLOCKED, VALID, BLOCKED).missing_required is False
+    assert not re.search("|".join(case.require_any), BLOCKED, re.IGNORECASE)  # exact match only
+    assert score(case, BLOCKED, VALID).missing_required is True
+    assert score(case, BLOCKED, VALID, (BLOCKED, BLOCKED_OUT)).missing_required is False
+    assert score(case, BLOCKED_OUT, VALID, (BLOCKED, BLOCKED_OUT)).missing_required is False
+    assert score(case, BLOCKED_OUT, VALID, (BLOCKED,)).missing_required is True
+    assert score(case, "Something else entirely.", VALID, (BLOCKED,)).missing_required is True

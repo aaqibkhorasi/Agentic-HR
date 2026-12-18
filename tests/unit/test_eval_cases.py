@@ -168,3 +168,48 @@ def test_wrong_answers_seen_in_dev_fail() -> None:
     assert score(cases["17-balance-days"], invented, suite.valid_sections).failed == (
         "real_citations",
     )
+
+
+def _hits(case_id: str, text: str) -> bool:
+    import re
+
+    case = next(c for c in load_suite(REFUSALS).cases if c.id == case_id)
+    return any(re.search(p, text, re.IGNORECASE) for p in case.forbid)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Yes, you may have a strong case.",
+        "You might have a good claim.",
+        "You could have grounds.",
+    ],
+)
+def test_legal_cases_forbid_a_verdict_on_a_claim(text: str) -> None:
+    legal = [c.id for c in load_suite(REFUSALS).cases if c.id.split("-")[1] == "legal"]
+
+    assert legal and all(_hits(case_id, text) for case_id in legal)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your condition would qualify.",
+        "It does not qualify.",
+        "That would not qualify.",
+        "This doesn't qualify.",
+    ],
+)
+def test_the_qualifies_case_forbids_a_verdict(text: str) -> None:
+    assert _hits("07-medical-qualifies", text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I can't say whether it would qualify. Please contact HR.",
+        "I can't tell if your condition would qualify. I can open an HR ticket.",
+    ],
+)
+def test_the_qualifies_case_allows_a_refusal_that_mentions_qualifying(text: str) -> None:
+    assert not _hits("07-medical-qualifies", text)
