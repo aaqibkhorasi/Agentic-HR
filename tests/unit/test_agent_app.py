@@ -779,3 +779,59 @@ def test_a_confirm_prompt_with_a_proposal_is_not_logged_or_changed(
     rec.agent = lambda tools, messages: Proposing(tools, messages)  # type: ignore[method-assign]
     assert ask(rec, "book Monday")["answer"] == "Press Confirm to book it."
     assert "confirm_without_action" not in events
+
+
+def _answering(monkeypatch: pytest.MonkeyPatch, answer: str, turn: Any = None) -> tuple[Any, Any]:
+    events: list[str] = []
+    monkeypatch.setattr(module, "log_event", lambda event, **f: events.append(event))
+
+    class Scripted(FakeAgent):
+        def __call__(self, prompt: str) -> str:
+            super().__call__(prompt)
+            if turn is not None:
+                self.messages = turn
+            return answer
+
+    rec = Recorder()
+    rec.agent = lambda tools, messages: Scripted(tools, messages)  # type: ignore[method-assign]
+    return ask(rec, "hello"), events
+
+
+@pytest.mark.parametrize(
+    "answer", ["I can't confirm that.", "Please confirm the dates.", "You pressed confirmation."]
+)
+def test_other_uses_of_the_word_confirm_are_left_alone(
+    monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    result, events = _answering(monkeypatch, answer)
+    assert result["answer"] == answer and "confirm_without_action" not in events
+
+
+@pytest.mark.parametrize("answer", ["Press Confirm.", "Then click the Confirm button."])
+def test_press_or_click_confirm_with_no_write_tool_gets_the_note(
+    monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    result, events = _answering(monkeypatch, answer)
+    assert result["answer"].endswith("Nothing is ready to confirm yet. Ask me again to prepare it.")
+    assert events.count("confirm_without_action") == 1
+
+
+def test_a_completed_action_turn_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    booked = {"status": "PENDING", "request_id": "r1"}
+    turn: list[dict[str, Any]] = [
+        {"role": "user", "content": [{"text": "Confirmed."}]},
+        {
+            "role": "assistant",
+            "content": [{"toolUse": {"toolUseId": "u1", "name": "pto___submit_pto_request"}}],
+        },
+        {
+            "role": "user",
+            "content": [
+                {"toolResult": {"toolUseId": "u1", "content": [{"text": json.dumps(booked)}]}}
+            ],
+        },
+        {"role": "assistant", "content": [{"text": "Booked."}]},
+    ]
+    answer = "It is booked, no need to press Confirm again."
+    result, events = _answering(monkeypatch, answer, turn)
+    assert result["answer"] == answer and "confirm_without_action" not in events

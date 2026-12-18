@@ -59,7 +59,7 @@ THINKING_TAG: Final = re.compile(r"</?thinking\s*>", re.IGNORECASE)
 QUOTED_SECTION: Final = re.compile(r'\\?"section\\?"\s*:\s*\\?"(\d+\.\d+)\\?"')
 SEARCH_TOOL: Final = "search_policy"
 NEEDS_CONFIRMATION: Final = "NEEDS_CONFIRMATION"
-CONFIRM_MENTION: Final = re.compile(r"\b(press|click|tap)\w*\s+(the\s+)?confirm", re.IGNORECASE)
+CONFIRM_MENTION: Final = re.compile(r"\b(press|click|tap)\w*\s+(the\s+)?confirm\b", re.IGNORECASE)
 NO_ACTION_NOTE: Final = "Nothing is ready to confirm yet. Ask me again to prepare it."
 WRITE_TOOLS: Final = frozenset(
     {"submit_pto_request", "cancel_pto_request", "decide_request", "escalate_to_hr"}
@@ -297,6 +297,21 @@ def pending_action(messages: Messages) -> dict[str, Any] | None:
     return pending
 
 
+def write_tool_ran(messages: Messages) -> bool:
+    """True when the current turn called any write tool, whatever it returned."""
+    start = 0
+    for index, message in enumerate(messages):
+        content = message.get("content") or []
+        if message.get("role") == "user" and any("text" in part for part in content):
+            start = index
+    for message in messages[start:]:
+        for part in message.get("content") or []:
+            use = part.get("toolUse")
+            if isinstance(use, dict) and base_name(str(use.get("name"))) in WRITE_TOOLS:
+                return True
+    return False
+
+
 def trim_history(messages: Messages, limit: int = MAX_HISTORY_MESSAGES) -> Messages:
     """Keep the last messages, starting at a user's text so tool pairs stay whole."""
     recent = messages[-limit:]
@@ -382,7 +397,7 @@ def answer(
     pending = pending_action(list(agent.messages))
     if pending:
         response["pending_action"] = pending
-    elif CONFIRM_MENTION.search(text):
+    elif CONFIRM_MENTION.search(text) and not write_tool_ran(list(agent.messages)):
         # The answer tells the user to press Confirm but no write tool proposed anything, so
         # there is no button. Logged without any user or answer text.
         log_event(
