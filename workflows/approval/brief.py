@@ -1,0 +1,240 @@
+"""brief: the approval workflow's briefing step.
+
+Step Functions invokes this just before the manager is told about a request. The
+step builds the briefing (facts and flags, decided in code by rules/briefing.py),
+optionally asks the model for one short summary sentence, and stores the result
+on the request. It never recommends approve or reject.
+
+Leave types the tenant's policy protects get only a label and no model call.
+The summary is kept only when validate_summary accepts it; otherwise the facts
+and flags stand alone and summary_status says why (rejected, error, skipped).
+
+A request that is missing or no longer PENDING is not briefed: nothing is
+written and no audit record is made. Keys come only from the event's pk and sk.
+One audit record per briefing holds counts and codes only, never text or names.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import UTC, date, datetime
+from typing import Any, Final
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+from agent.usage import over_budget, record_usage
+from auth.pre_token import Identity
+from rules.briefing import Briefing, PeerLeave, build_briefing, validate_summary
+from rules.events import events_from_list
+from rules.policy import policy_from_dict
+from tools.find_candidate_dates.handler import peer_ids
+from tools.shared.audit import audit_item
+from tools.shared.logs import log_event
+from tools.shared.requests import PENDING, employee_requests, new_event_id
+from tools.shared.tenant_data import tenant_table
+
+MAX_TOKENS: Final = 200
+SYSTEM_PROMPT: Final = (
+    "You write a short note for a manager about a leave request. Write one or two plain "
+    "sentences that restate only the facts and flags you are given. Do not mention dates. "
+    "Do not give advice or an opinion about the request. Use the words 'booked leave' for "
+    "leave that is already booked. Use only numbers that appear in the facts."
+)
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def bedrock_client() -> Any:
+    return boto3.client(
+        "bedrock-runtime",
+        config=Config(read_timeout=10, connect_timeout=3, retries={"max_attempts": 2}),
+    )
+
+
+def brief(
+    table: Any, bedrock: Any, event: dict[str, Any], now: datetime, model_id: str
+) -> dict[str, Any]:
+    pk, sk = _parse(event)
+    tenant_id = pk.split("#")[1]
+    employee_id = pk.split("#EMP#", 1)[-1]
+    identity = Identity(tenant_id, "workflow", "system")
+
+    item = table.get_item(Key={"PK": pk, "SK": sk}, ConsistentRead=True).get("Item")
+    if item is None or item.get("status") != PENDING:
+        return _not_briefed(tenant_id)
+
+    tenant_key = f"TENANT#{tenant_id}"
+    meta = table.get_item(Key={"PK": tenant_key, "SK": "META"}, ConsistentRead=True)["Item"]
+    employee = table.get_item(
+        Key={"PK": tenant_key, "SK": f"EMP#{employee_id}"}, ConsistentRead=True
+    ).get("Item")
+    if employee is None:
+        raise RuntimeError("requester not found")
+    policy = policy_from_dict(meta["policy"])
+    leave_type = str(item["leave_type"])
+    start, end = date.fromisoformat(item["start"]), date.fromisoformat(item["end"])
+    request_hours = int(item["hours"])
+
+    balance = table.get_item(Key={"PK": pk, "SK": f"BAL#{leave_type}"}, ConsistentRead=True)["Item"]
+    # The balance's pending hours include this request; the briefing counts only the others.
+    other_pending = max(int(balance["hours_pending"]) - request_hours, 0)
+
+    manager_id = employee.get("manager_id")
+    peers = peer_ids(table, Identity(tenant_id, employee_id, "employee"), manager_id)
+    leaves = [
+        PeerLeave(
+            peer, date.fromisoformat(r["start"]), date.fromisoformat(r["end"]), str(r["status"])
+        )
+        for peer in peers
+        for r in employee_requests(table, Identity(tenant_id, peer, "employee"), peer, end)
+        if date.fromisoformat(r["end"]) >= start
+    ]
+    briefing = build_briefing(
+        policy,
+        leave_type=leave_type,
+        start=start,
+        end=end,
+        hours=request_hours,
+        department=str(employee["department"]),
+        available_hours=int(balance["hours_available"]),
+        pending_hours=other_pending,
+        peers=leaves,
+        team_size=len(peers),
+        events=events_from_list(meta.get("team_events")),
+        today=now.date(),
+    )
+
+    created = now.isoformat(timespec="milliseconds")
+    stored: dict[str, Any] = {**briefing.to_dict(), "created_at": created}
+    if briefing.facts is None:
+        stored["summary_status"] = "protected"
+    else:
+        summary, status = _summary(identity, table, bedrock, briefing, model_id, now)
+        stored["summary_status"] = status
+        stored["model_id"] = model_id
+        if summary is not None:
+            stored["summary"] = summary
+
+    try:
+        table.update_item(
+            Key={"PK": pk, "SK": sk},
+            UpdateExpression="SET briefing = :b",
+            ConditionExpression="#s = :pending",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={":b": stored, ":pending": PENDING},
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+            raise
+        return _not_briefed(tenant_id)
+
+    table.put_item(
+        Item=audit_item(
+            identity,
+            "brief",
+            {"request_id": item["request_id"]},
+            _audit_summary(leave_type, briefing, stored["summary_status"]),
+            now,
+            new_event_id(),
+        )
+    )
+    log_event(
+        "approval_brief", tenant_id=tenant_id, briefed=True, summary_status=stored["summary_status"]
+    )
+    return {
+        "briefed": True,
+        "request_id": item["request_id"],
+        "summary_status": stored["summary_status"],
+    }
+
+
+def _parse(event: dict[str, Any]) -> tuple[str, str]:
+    values = []
+    for key in ("pk", "sk"):
+        value = event.get(key)
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"{key} is required")
+        values.append(value)
+    pk, sk = values
+    parts = pk.split("#")
+    if len(parts) < 4 or parts[0] != "TENANT" or not parts[1] or parts[2] != "EMP" or not parts[3]:
+        raise ValueError("pk must be TENANT#<tenant_id>#EMP#<employee_id>")
+    return pk, sk
+
+
+def _not_briefed(tenant_id: str) -> dict[str, Any]:
+    log_event("approval_brief", tenant_id=tenant_id, briefed=False)
+    return {"briefed": False}
+
+
+def _summary(
+    identity: Identity,
+    table: Any,
+    bedrock: Any,
+    briefing: Briefing,
+    model_id: str,
+    now: datetime,
+) -> tuple[str | None, str]:
+    """(summary text or None, summary_status) for a briefing that has facts."""
+    facts = briefing.facts
+    if facts is None:
+        return None, "protected"
+    if over_budget(identity, table=table, now=now):
+        return None, "skipped"
+    prompt = json.dumps(
+        {
+            "facts": facts.display_values(),
+            "flags": [f.text for f in briefing.flags],
+        }
+    )
+    try:
+        response = bedrock.converse(
+            modelId=model_id,
+            system=[{"text": SYSTEM_PROMPT}],
+            messages=[{"role": "user", "content": [{"text": prompt}]}],
+            inferenceConfig={"maxTokens": MAX_TOKENS, "temperature": 0},
+        )
+        text = "".join(
+            str(part.get("text", "")) for part in response["output"]["message"]["content"]
+        ).strip()
+        usage = response.get("usage") or {}
+        record_usage(
+            identity,
+            int(usage.get("inputTokens", 0) or 0),
+            int(usage.get("outputTokens", 0) or 0),
+            table=table,
+            now=now,
+        )
+    except Exception as exc:  # noqa: BLE001 - a failed summary must never block the briefing
+        log_event("brief_summary_failed", tenant_id=identity.tenant_id, error=type(exc).__name__)
+        return None, "error"
+    if validate_summary(text, facts) is not None:
+        return None, "rejected"
+    return text, "ok"
+
+
+def _audit_summary(leave_type: str, briefing: Briefing, status: str) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "leave_type": leave_type,
+        "protected": briefing.facts is None,
+        "flags": [f.code for f in briefing.flags],
+        "summary_status": status,
+    }
+    if briefing.facts is not None:
+        out["peers_off_max"] = briefing.facts.peers_off_max
+        out["days_with_peers_off"] = briefing.facts.days_with_peers_off
+        out["team_size"] = briefing.facts.team_size
+        out["events"] = len(briefing.facts.events)
+    return out
+
+
+def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    pk, _ = _parse(event)
+    identity = Identity(pk.split("#")[1], "workflow", "system")
+    table = tenant_table(identity, os.environ["TABLE_NAME"], tool="brief")
+    return brief(table, bedrock_client(), event, utc_now(), os.environ["MODEL_ID"])
