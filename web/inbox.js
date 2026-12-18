@@ -1,4 +1,5 @@
 import { api, start } from "./app.js";
+import { hoursText } from "./format.js";
 
 const list = document.getElementById("requests");
 const status = document.getElementById("status");
@@ -10,10 +11,6 @@ const MESSAGES = {
   NOT_PENDING: "That request was already decided.",
   INVALID_INPUT: "That decision was not accepted.",
 };
-
-function hoursText(value) {
-  return `${value / 100} h`;
-}
 
 function say(text) {
   status.textContent = text;
@@ -48,6 +45,7 @@ function card(config, req) {
 async function decide(config, id, decision, reason, actions) {
   const buttons = actions.querySelectorAll("button");
   buttons.forEach((b) => (b.disabled = true));
+  let result;
   try {
     const body = { decision };
     if (reason.trim()) body.reason = reason.trim();
@@ -56,19 +54,26 @@ async function decide(config, id, decision, reason, actions) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    if (response.status === 403) return say("Only managers and HR can use the inbox.");
-    const result = await response.json().catch(() => ({}));
-    say(MESSAGES[result.status] ?? result.message ?? "That did not work.");
-    await load(config);
+    if (response.status === 403) {
+      list.replaceChildren();
+      return say("Only managers and HR can use the inbox.");
+    }
+    result = await response.json().catch(() => ({}));
   } catch {
     say("The request failed. Try again.");
     buttons.forEach((b) => (b.disabled = false));
+    return;
   }
+  say(MESSAGES[result.status] ?? result.message ?? "That did not work.");
+  await load(config).catch(() => say("Decision sent, but the list could not be reloaded."));
 }
 
 async function load(config) {
   const response = await api(config, "/inbox");
-  if (response.status === 403) return say("Only managers and HR can use the inbox.");
+  if (response.status === 403) {
+    list.replaceChildren();
+    return say("Only managers and HR can use the inbox.");
+  }
   if (!response.ok) return say("Could not load the inbox.");
   const body = await response.json();
   list.replaceChildren(...(body.requests ?? []).map((r) => card(config, r)));

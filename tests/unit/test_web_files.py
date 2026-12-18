@@ -44,7 +44,9 @@ def test_config_example_has_the_expected_keys() -> None:
 def test_scripts_hardcode_no_hosts_and_use_session_storage(script: Path) -> None:
     code = script.read_text()
     assert "localStorage" not in code
-    assert "innerHTML" not in code
+    for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
+        assert banned not in code, banned
+    assert "new Function" not in code
     for url in re.findall(r"https?://[^\s\"'`]+", code):
         assert url.startswith("https://${config.cognito_domain}"), url
     assert not re.search(r"amazonaws|cloudfront|amazoncognito", code)
@@ -59,3 +61,13 @@ def test_pkce_helpers_with_node() -> None:
         timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_inbox_renders_hours_without_dividing() -> None:
+    code = (WEB / "inbox.js").read_text() + (WEB / "format.js").read_text()
+    assert "/ 100" not in code and "/100" not in code
+    assert "req.hours" in code
+
+
+def test_tokens_use_session_storage() -> None:
+    assert "sessionStorage" in (WEB / "app.js").read_text()

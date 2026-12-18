@@ -17,8 +17,27 @@ export function loadConfig() {
   return configPromise;
 }
 
+const SESSION_KEYS = ["chat_session"]; // per-user state that must not outlive a sign-in
+
 function clearTokens() {
-  for (const key of Object.values(KEYS)) sessionStorage.removeItem(key);
+  for (const key of [...Object.values(KEYS), ...SESSION_KEYS]) sessionStorage.removeItem(key);
+}
+
+function stripQuery() {
+  window.history.replaceState({}, "", window.location.pathname);
+}
+
+function showProblem(config, message) {
+  const box = document.createElement("div");
+  box.setAttribute("role", "alert");
+  const text = document.createElement("p");
+  text.textContent = message;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "Sign in again";
+  button.addEventListener("click", () => signIn(config));
+  box.append(text, button);
+  (document.querySelector("main") ?? document.body).prepend(box);
 }
 
 export function decodePayload(token) {
@@ -67,6 +86,7 @@ async function exchangeCode(config, params) {
   });
   if (!response.ok) throw new Error("Sign-in failed.");
   const tokens = await response.json();
+  for (const key of SESSION_KEYS) sessionStorage.removeItem(key);
   sessionStorage.setItem(KEYS.access, tokens.access_token);
   sessionStorage.setItem(KEYS.expires, String(Date.now() + (tokens.expires_in ?? 3600) * 1000));
 }
@@ -75,9 +95,20 @@ async function exchangeCode(config, params) {
 export async function start() {
   const config = await loadConfig();
   const params = new URLSearchParams(window.location.search);
+  if (params.has("error")) {
+    stripQuery();
+    showProblem(config, params.get("error_description") || "Sign-in was not completed.");
+    return null;
+  }
   if (params.has("code")) {
-    await exchangeCode(config, params);
-    window.history.replaceState({}, "", window.location.pathname);
+    try {
+      await exchangeCode(config, params);
+    } catch {
+      stripQuery();
+      showProblem(config, "Sign-in failed. Please try again.");
+      return null;
+    }
+    stripQuery();
   }
   const expires = Number(sessionStorage.getItem(KEYS.expires) ?? 0);
   if (!sessionStorage.getItem(KEYS.access) || Date.now() >= expires - 30000) {
@@ -101,7 +132,7 @@ export async function start() {
 
 // fetch against the API with the access token. A 401 means the token expired: sign in again.
 export async function api(config, path, options = {}) {
-  const response = await fetch(`${config.api_url}${path}`, {
+  const response = await fetch(`${config.api_url.replace(/\/+$/, "")}${path}`, {
     ...options,
     headers: {
       ...options.headers,
@@ -111,6 +142,7 @@ export async function api(config, path, options = {}) {
   if (response.status === 401) {
     clearTokens();
     await signIn(config);
+    return new Promise(() => {}); // the page is navigating away; callers never see a response
   }
   return response;
 }
