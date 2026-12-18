@@ -1,0 +1,41 @@
+flowchart TB
+    ask["Employee: I want a week off in June"]
+    agent["Agent (runtime)<br/>prompt v9: call find_candidate_dates first"]
+    gw["Gateway target dates<br/>interceptor sets tenant, employee and role from the token"]
+
+    subgraph tool["find_candidate_dates (read only)"]
+        direction TB
+        read["Reads own balance, tenant policy,<br/>team events and the approver"]
+        peers["Peers: same manager, not the caller,<br/>not the manager. APPROVED leave only"]
+        gate{"3 or more peers?"}
+        load["Team load per day"]
+        noload["No load computed or shown"]
+        windows["Windows of N business days,<br/>one per business day of the month"]
+        check["check_request on every window<br/>(the real rules engine)"]
+        score["Score = team load x 10 + event days x 25<br/>ties go to the earlier start"]
+        top["Top 2 windows with reasons"]
+        read --> peers --> gate
+        gate -- yes --> load --> windows
+        gate -- no --> noload --> windows
+        windows --> check
+        check -- allowed --> score --> top
+    end
+
+    nofit{"Any window allowed?"}
+    refuse["No fit: refusal codes with counts<br/>(notice, blackout, overlap, balance)"]
+    short["Only balance refusals:<br/>available, needed and short by, as hours text"]
+    options["Agent shows the 2 options<br/>and explains the trade-offs"]
+    pick["Employee picks one"]
+    submit["submit_pto_request proposes<br/>(NEEDS_CONFIRMATION)"]
+    confirm["Employee presses Confirm"]
+    write[("Request, balance hold,<br/>idempotency and audit records<br/>written in one transaction")]
+    wf["Approval workflow starts"]
+
+    ask --> agent --> gw --> read
+    top --> nofit
+    check -- none allowed --> nofit
+    nofit -- yes --> options --> pick --> submit --> confirm --> write --> wf
+    nofit -- no --> refuse
+    refuse --> short
+    tell["Agent explains the refusals in plain words<br/>and offers another month or length"]
+    short --> tell

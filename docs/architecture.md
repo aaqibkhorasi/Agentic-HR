@@ -53,6 +53,7 @@ Each tool takes `tenant_id`, `employee_id` and `role` from the verified token co
 | Tool | Who can use it | What it does | Side effects |
 | --- | --- | --- | --- |
 | `search_policy(query)` | Everyone | Searches the tenant's policy chunks, returns text + section ids | None |
+| `find_candidate_dates(month, days, leave_type)` | Everyone (own balance, policy and approver; peers' approved leave only as a team load, with 3 or more peers) | Ranks windows of business days in a month and returns the top 2 | None |
 | `get_pto_balance()` | Everyone (own balance only) | Returns balance by leave type | None |
 | `submit_pto_request(start, end, type, note)` | Everyone (own requests) | Validates input, creates request, starts approval workflow | Writes request, starts Step Functions |
 | `get_my_requests()` | Everyone | Lists own requests and status | None |
@@ -86,10 +87,19 @@ Three features turn the app from a chat with tools into an agent that pursues go
 
 ### A1. Goal-based requests
 
-- Example ask: "I want a week off in March when my team is least busy."
-- Loop: read the team calendar, balance, blackout dates and team events; score candidate weeks; propose the top 2 with reasons; the user picks one; it goes through the normal confirm and approval flow.
-- New tool `find_candidate_dates(month, days)` does the scoring in Python. The agent explains and compares options; code does the math.
-- Evals: about 15 goal cases with a known best answer.
+- Example ask: "I want a week off in June when my team is least busy."
+- Loop: the agent calls `find_candidate_dates`, shows the top 2 windows with reasons, the user picks one, and `submit_pto_request` proposes it. The user presses Confirm (P1) and the normal approval flow runs. Prompt v9 adds this order as a rule.
+- The agent explains and compares options; code does the math. Flow: [diagrams/goal-requests.drawio.png](diagrams/goal-requests.drawio.png).
+
+**How A1 works**
+
+- **Tool.** `find_candidate_dates(month, days, leave_type)` is gateway target `dates`. `month` is `YYYY-MM` and `days` is an integer. It is read-only and writes one audit record. Years run from the current year minus 1 to plus 2. If the caller has no approver, it returns the same `NOT_FOUND` result as `submit_pto_request`.
+- **Windows.** `rules/candidates.py` builds a window of `days` consecutive business days that starts on each business day of the month. Every window goes through the real `check_request`, so a window is offered only when a request for it would be allowed. Refused windows are counted by violation code.
+- **Score.** `team_load_total * 10 + event_business_days * 25`. Lower is better. Ties go to the earlier start. All numbers are integers. The result has the top 2 windows, the `considered` and `allowed` counts, and the refusals as (code, count).
+- **Team load and privacy.** Team load counts peers only (same manager, excluding the caller and the manager) and only APPROVED leave. With fewer than 3 peers (`MIN_PEERS_FOR_LOAD`) no load is computed or shown, so a small team cannot be read day by day. No names appear in the result.
+- **Team events.** `rules/events.py` holds `TeamEvent` (name, dates, departments). Events are stored as `team_events` on the tenant META item and built by `seed/model.py`. A window that overlaps an event for the caller's department pays the event penalty. Acme has two events in 2027: a release freeze for Engineering in April and a quarter-end close for Sales and Operations in June.
+- **No fit.** When no window is allowed the tool returns the refusals. If some windows were refused only for `INSUFFICIENT_BALANCE`, it also returns `balance` with `available_hours_display`, `needed_hours_display` and `short_by_hours_display`. These are text only, for the caller's own balance, so the model never does hours math.
+- **Evals.** `evals/cases/goals.toml` has 15 cases with a known best answer, valid until 2027-04-12 (a unit test fails when the cases go stale). The runner supports `approved` fixtures (peers' leave), `followups` (the pick and the Confirm step), `expect_pending` and `require_tools`. `require_tools` is scored from audit records, so it needs `--table`.
 
 ### A2. Proactive scheduled agent
 
@@ -111,7 +121,7 @@ One DynamoDB table, `hr-agent`, with every partition key starting with `TENANT#<
 
 | Entity | PK | SK | Key attributes |
 | --- | --- | --- | --- |
-| Tenant | `TENANT#acme` | `META` | name, plan, created\_at, policy\_index, top\_approver\_id (approves requests from the person with no manager), policy (facts such as notice days and blackout dates) |
+| Tenant | `TENANT#acme` | `META` | name, plan, created\_at, policy\_index, top\_approver\_id (approves requests from the person with no manager), policy (facts such as notice days and blackout dates), team\_events (optional list of name, start, end and departments) |
 | Employee | `TENANT#acme` | `EMP#123` | name, email, role, manager\_id, start\_date, department, title |
 | Policy document | `TENANT#acme` | `DOC#handbook` | doc\_id, doc\_version, chunk\_count, embedding\_model, ingested\_at |
 | PTO balance | `TENANT#acme#EMP#123` | `BAL#VACATION`, `BAL#SICK`, `BAL#PERSONAL` | leave\_type, hours\_available, hours\_pending, accrual\_rate (hours x 100 per year), version |
@@ -362,7 +372,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 **Week 5: Agentic features**
 
 - [x] P1 confirm-before-acting tokens on all write tools
-- [ ] A1 goal-based requests and `find_candidate_dates`
+- [x] A1 goal-based requests and `find_candidate_dates`
 - [ ] A3 manager briefing step in the approval workflow
 - [ ] A2 nightly scheduled agent with `send_nudge`
 
