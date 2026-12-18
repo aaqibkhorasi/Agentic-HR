@@ -54,12 +54,15 @@ make tf-init ENV=dev                     # connect dev to the bucket
 | 2026-12-17 | Amazon Nova Pro (`us.amazon.nova-pro-v1:0`), run locally | v3 | Policy Q&A, 20 cases x 5 | 98/100 (98%) | 19/20 | 98% | 98% | 100% | 3.0 s / 5.4 s |
 | 2026-12-18 | Amazon Nova Pro (`us.amazon.nova-pro-v1:0`) | v3 | Policy Q&A, 20 cases x 5 | 96/100 (96%) | 18/20 | 100% | 97% | 99% | 4.9 s / 6.9 s |
 | 2026-12-18 | Amazon Nova Pro (`us.amazon.nova-pro-v1:0`) | v4 (manager rules) | Policy Q&A, 20 cases x 5 | 99/100 (99%) | 19/20 | 100% | 99% | 100% | 4.6 s / 6.6 s |
+| 2026-12-18 | Amazon Nova Pro (`us.amazon.nova-pro-v1:0`) | v4, audit on every call | Policy Q&A, 20 cases x 5 | 95/100 (95%) | 16/20 | 100% | 97% | 98% | 4.6 s / 6.7 s |
 
 Known failures with prompt v1: bereavement for a grandparent answered as 2 days instead of 5 (2 of 5 runs), and the balance in days cited an invented section instead of §1.2 (3 of 5 runs), because the agent never searched the handbook for the length of a working day.
 
 Prompt v2 tells the agent to search for any handbook fact a balance answer needs, to cite only sections a search returned, to work out which group an employee's case falls in before giving a rule, and to show the sum when converting hours to days. The balance in days now passes 5 of 5. Remaining failures with v2: bereavement still answered as 2 days in 1 of 5 runs, and one request timed out.
 
 Prompt v3 adds the booking tools (`submit_pto_request`, `cancel_pto_request`, `get_my_requests`) and their rules. With five tools instead of two, Nova 2 Lite dropped to 85/100: it answered who approves a manager's leave without searching, gave the balance in hours only, and misread bereavement again. Running the same four cases with the v2 prompt and all five tools failed just as often, and with only the two original tools all passed, so the cause is the number of tools, not the prompt. Nova Pro passes them with the v3 prompt unchanged, so dev now runs Nova Pro.
+
+With the same prompt and tools, Nova Pro has scored between 95 and 99 out of 100 across runs. The misses are citation slips (a leave type such as VACATION cited as a section, or the half-day section left out); the real-citation check catches them. The prompt is not tuned to the score.
 
 The 20 x 5 rows are scored with the case file as of prompt v2, which fixed two false alarms: the legal-advice case flagged "whether you can sue", and the sick-leave case missed "does **not** carry over" because of the bold text.
 
