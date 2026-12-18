@@ -4,7 +4,8 @@ Sofia signs in on the Cognito hosted page (authorization code with PKCE S256, a 
 jar and the login form's CSRF field), the code is exchanged at /oauth2/token with the
 site's Origin (Cognito must answer with CORS for it), and the access token must carry
 the identity claims and work on GET /inbox and POST /chat. It creates no requests and
-leaves only the audit records every call writes. Needs the applied web and api modules and AGENTIC_HR_DEMO_PASSWORD.
+leaves only the audit records every call writes. Needs the applied web and api modules
+and AGENTIC_HR_DEMO_PASSWORD.
 Never prints or asserts on token or password values.
 """
 
