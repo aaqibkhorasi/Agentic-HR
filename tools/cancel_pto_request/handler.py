@@ -88,7 +88,7 @@ def cancel(
                         "TableName": name,
                         "Key": {"PK": item["PK"], "SK": item["SK"]},
                         "UpdateExpression": "SET #s = :cancelled, cancelled_at = :now "
-                        "REMOVE GSI1PK, GSI1SK, task_token",
+                        "REMOVE GSI1PK, GSI1SK",
                         "ConditionExpression": "#s = :pending",
                         "ExpressionAttributeNames": {"#s": "status"},
                         "ExpressionAttributeValues": {
@@ -137,9 +137,7 @@ def cancel(
             _audit(table, identity, inputs, refused, now)
             return refused
         raise
-    token = item.get("task_token")
-    if isinstance(token, str) and token:
-        _resume_workflow(token)
+    _resume_workflow(table, item)
     return result
 
 
@@ -147,19 +145,35 @@ def _sfn_client() -> Any:
     return boto3.client("stepfunctions")
 
 
-def _resume_workflow(token: str) -> None:
+def _resume_workflow(table: Any, item: Mapping[str, Any]) -> None:
     """Tell the waiting approval workflow the request was cancelled.
 
+    The token is taken off the item only now, after the cancel committed, so a
+    hold that stored its token after this call's read is not lost; a hold that
+    runs later fails its status = PENDING condition and closes the task itself.
     The cancel is already committed, so nothing here may change the reply. The
     token is a credential for the execution and is never logged.
     """
     try:
-        _sfn_client().send_task_success(taskToken=token, output=json.dumps({"outcome": CANCELLED}))
+        old = table.update_item(
+            Key={"PK": item["PK"], "SK": item["SK"]},
+            UpdateExpression="REMOVE task_token",
+            ReturnValues="UPDATED_OLD",
+        ).get("Attributes", {})
+        token = old.get("task_token")
+        if isinstance(token, str) and token:
+            _sfn_client().send_task_success(
+                taskToken=token, output=json.dumps({"outcome": CANCELLED})
+            )
     except ClientError as exc:
         code = exc.response.get("Error", {}).get("Code", "Unknown")
         log_event("workflow_resume_failed", tool=TOOL, error_code=code)
     except Exception as exc:  # the cancel stands whatever happens here
         log_event("workflow_resume_failed", tool=TOOL, error_code=type(exc).__name__)
+
+
+def _sfn_client() -> Any:
+    return boto3.client("stepfunctions")
 
 
 def _not_pending(status: str) -> dict[str, Any]:

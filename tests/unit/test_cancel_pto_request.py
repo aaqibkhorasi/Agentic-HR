@@ -256,3 +256,26 @@ def test_replies_never_include_the_task_token(table: Any) -> None:
     listed = my_requests(LIAM, table)
     assert "tok-secret-123" not in json.dumps(listed)
     assert "tok-secret-123" not in json.dumps(cancel(LIAM, {"request_id": request_id}, table, NOW))
+
+
+def test_a_token_stored_after_the_read_is_still_sent(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = use_sfn(monkeypatch, FakeSfn())
+    request_id = book(table)
+    real = module.own_requests
+
+    def read_then_hold(*args: Any) -> Any:
+        items = real(*args)  # the token is not on what cancel read
+        hold_token(table, "late-token")
+        return items
+
+    monkeypatch.setattr(module, "own_requests", read_then_hold)
+    result = cancel(LIAM, {"request_id": request_id}, table, NOW)
+
+    assert result["status"] == "CANCELLED"
+    assert fake.calls == [
+        {"taskToken": "late-token", "output": json.dumps({"outcome": "CANCELLED"})}
+    ]
+    [item] = requests_of(table, LIAM)
+    assert "task_token" not in item
