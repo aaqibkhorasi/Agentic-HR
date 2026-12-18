@@ -28,6 +28,7 @@ from agent.chat import ask, new_session_id, runtime_url, sign_in
 from evals.run import request_snapshot
 from ingest.embed import TitanEmbedder
 from seed.model import load_seed
+from tests.integration.confirm import confirm_and_call
 from tests.integration.test_requests import (
     CLIENT_ID,
     GATEWAY_URL,
@@ -164,7 +165,7 @@ def pending_request(
     """Submit a request as the user; afterwards cancel it, delete its records, check the balance."""
     before = balance(tenant, employee_id)
     start, end = three_days_ahead(weeks)
-    result = call(
+    result = confirm_and_call(
         token, "submit_pto_request", {"start": start, "end": end, "leave_type": "VACATION"}
     )
     try:
@@ -174,7 +175,7 @@ def pending_request(
         try:
             rid = result.get("request_id")
             if rid and request_status(tenant, employee_id, start, rid) == "PENDING":
-                call(token, "cancel_pto_request", {"request_id": rid})
+                confirm_and_call(token, "cancel_pto_request", {"request_id": rid})
         finally:
             if result.get("request_id"):
                 delete_request_records(tenant, employee_id, start, result["request_id"])

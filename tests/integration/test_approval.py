@@ -14,6 +14,7 @@ from typing import Any
 import boto3
 import pytest
 
+from tests.integration.confirm import confirm_and_call
 from tests.integration.test_requests import (
     CLIENT_ID,
     GATEWAY_URL,
@@ -21,7 +22,6 @@ from tests.integration.test_requests import (
     PASSWORD,
     USER_POOL_ID,
     booked,
-    call,
     three_days_ahead,
     token,  # noqa: F401  (fixture)
 )
@@ -84,7 +84,9 @@ def test_cancel_resumes_the_waiting_workflow(token: Callable[[str], str]) -> Non
         execution = wait_for(execution_for_request, "the execution for the request")
         assert execution["status"] == "RUNNING", execution
 
-        cancelled = call(liam, "cancel_pto_request", {"request_id": result["request_id"]})
+        cancelled = confirm_and_call(
+            liam, "cancel_pto_request", {"request_id": result["request_id"]}
+        )
         assert cancelled["status"] == "CANCELLED"
 
         def finished() -> dict[str, Any] | None:

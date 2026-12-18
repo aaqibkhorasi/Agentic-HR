@@ -23,12 +23,12 @@ import pytest
 
 from agent.chat import ask, new_session_id, runtime_url
 from auth.pre_token import Identity
+from tests.integration.confirm import confirm_and_call
 from tests.integration.test_requests import (
     AVA,
     LIAM,
     TABLE,
     USER_POOL_ID,
-    call,
     three_days_ahead,
     token,  # noqa: F401  (fixture)
 )
@@ -212,11 +212,13 @@ def test_escalate_to_hr_opens_one_ticket_and_a_repeat_returns_it(
     topic = f"Guardrail integration test {uuid.uuid4().hex[:8]}"
 
     try:
-        first = call(liam, "escalate_to_hr", {"topic": topic, "details": "Synthetic test ticket."})
+        first = confirm_and_call(
+            liam, "escalate_to_hr", {"topic": topic, "details": "Synthetic test ticket."}
+        )
         assert first["status"] == "OPENED", first
         assert first["message"] == "HR will contact you."
 
-        again = call(liam, "escalate_to_hr", {"topic": f"  {topic.upper()} "})
+        again = confirm_and_call(liam, "escalate_to_hr", {"topic": f"  {topic.upper()} "})
         assert again == first
 
         (ticket,) = tickets_with_topic(LIAM_ID, topic)
@@ -234,8 +236,8 @@ def test_the_same_topic_from_another_employee_is_a_different_ticket(
 ) -> None:
     topic = f"Guardrail integration test {uuid.uuid4().hex[:8]}"
     try:
-        first = call(token(LIAM), "escalate_to_hr", {"topic": topic})
-        second = call(token(AVA), "escalate_to_hr", {"topic": topic})
+        first = confirm_and_call(token(LIAM), "escalate_to_hr", {"topic": topic})
+        second = confirm_and_call(token(AVA), "escalate_to_hr", {"topic": topic})
         assert first["ticket_id"] != second["ticket_id"]
     finally:
         delete_tickets(LIAM_ID, topic)

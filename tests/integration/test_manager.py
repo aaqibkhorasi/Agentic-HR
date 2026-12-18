@@ -16,6 +16,7 @@ from typing import Any
 import boto3
 import pytest
 
+from tests.integration.confirm import confirm_and_call
 from tests.integration.test_approval import (
     LIAM_ID,
     STATE_MACHINE_ARN,
@@ -130,10 +131,12 @@ def test_reject_frees_the_hours_and_only_the_approver_can_decide(
         theirs = call(grace, "list_pending_approvals", {})["requests"]
         assert request_id not in [r["request_id"] for r in theirs]
 
-        refused = call(grace, "decide_request", {"request_id": request_id, "decision": "APPROVE"})
+        refused = confirm_and_call(
+            grace, "decide_request", {"request_id": request_id, "decision": "APPROVE"}
+        )
         assert refused["status"] == "NOT_FOUND", refused
 
-        decided = call(
+        decided = confirm_and_call(
             sofia,
             "decide_request",
             {"request_id": request_id, "decision": "REJECT", "reason": "Release week"},
@@ -158,7 +161,7 @@ def test_approve_keeps_the_hours_and_shows_on_the_team_calendar(
             created.append(request_id)
             _wait_for_token(start, request_id)
 
-            decided = call(
+            decided = confirm_and_call(
                 sofia, "decide_request", {"request_id": request_id, "decision": "APPROVE"}
             )
             assert decided["status"] == "APPROVED", decided

@@ -70,6 +70,14 @@ def call(token: str, tool: str, args: dict[str, Any], **headers: str) -> dict[st
     return reply
 
 
+def confirm_and_call(token: str, tool: str, args: dict[str, Any], **headers: str) -> dict[str, Any]:
+    """Propose, confirm through the API, then act (see tests/integration/confirm.py)."""
+    __tracebackhide__ = True
+    from tests.integration.confirm import confirm_and_call as run
+
+    return run(token, tool, args, **headers)
+
+
 def vacation_pending(token: str) -> str:
     balances = call(token, "get_pto_balance", {})["balances"]
     return str(next(b for b in balances if b["leave_type"] == "VACATION")["pending_hours"])
@@ -97,7 +105,7 @@ def delete_request(request_id: str, start: str, employee_id: str = "e005") -> No
 
 @contextmanager
 def booked(token: str, start: str, end: str, **headers: str) -> Iterator[dict[str, Any]]:
-    result = call(
+    result = confirm_and_call(
         token,
         "submit_pto_request",
         {"start": start, "end": end, "leave_type": "VACATION"},
@@ -107,7 +115,7 @@ def booked(token: str, start: str, end: str, **headers: str) -> Iterator[dict[st
         yield result
     finally:
         if result.get("status") == "PENDING":
-            call(token, "cancel_pto_request", {"request_id": result["request_id"]})
+            confirm_and_call(token, "cancel_pto_request", {"request_id": result["request_id"]})
             delete_request(result["request_id"], result["start"])
 
 
@@ -119,7 +127,7 @@ def test_book_retry_list_cancel_and_rebook(token: Callable[[str], str]) -> None:
     with booked(liam, start, end) as first:
         assert first["status"] == "PENDING", first
         assert first["start"] == start and first["end"] == end
-        retry = call(
+        retry = confirm_and_call(
             liam, "submit_pto_request", {"start": start, "end": end, "leave_type": "VACATION"}
         )
         assert retry == first
@@ -130,10 +138,15 @@ def test_book_retry_list_cancel_and_rebook(token: Callable[[str], str]) -> None:
         ]
         assert vacation_pending(liam) != before
 
-        cancelled = call(liam, "cancel_pto_request", {"request_id": first["request_id"]})
+        cancelled = confirm_and_call(
+            liam, "cancel_pto_request", {"request_id": first["request_id"]}
+        )
         assert cancelled["status"] == "CANCELLED"
         assert cancelled["hours_returned"] == first["hours"]
-        assert call(liam, "cancel_pto_request", {"request_id": first["request_id"]}) == cancelled
+        assert (
+            confirm_and_call(liam, "cancel_pto_request", {"request_id": first["request_id"]})
+            == cancelled
+        )
         assert vacation_pending(liam) == before
 
     with booked(liam, start, end) as again:
@@ -146,7 +159,9 @@ def test_another_employee_cannot_cancel_it(token: Callable[[str], str]) -> None:
     start, end = three_days_ahead(8)
     with booked(token(LIAM), start, end) as mine:
         assert mine["status"] == "PENDING", mine
-        result = call(token(AVA), "cancel_pto_request", {"request_id": mine["request_id"]})
+        result = confirm_and_call(
+            token(AVA), "cancel_pto_request", {"request_id": mine["request_id"]}
+        )
         assert result["status"] == "NOT_FOUND"
         listed = call(token(LIAM), "get_my_requests", {})["requests"]
         assert [r["status"] for r in listed if r["request_id"] == mine["request_id"]] == ["PENDING"]
@@ -167,7 +182,7 @@ def test_short_notice_is_refused_and_books_nothing(token: Callable[[str], str]) 
     liam = token(LIAM)
     before = vacation_pending(liam)
     tomorrow = (datetime.now(UTC).date() + timedelta(days=1)).isoformat()
-    result = call(
+    result = confirm_and_call(
         liam, "submit_pto_request", {"start": tomorrow, "end": tomorrow, "leave_type": "VACATION"}
     )
     assert result["status"] == "REFUSED"
@@ -188,5 +203,7 @@ def test_tool_arguments_cannot_name_another_employee(token: Callable[[str], str]
             assert result["request_id"] not in {r["request_id"] for r in avas}
     finally:
         if result.get("status") == "PENDING":
-            call(token(LIAM), "cancel_pto_request", {"request_id": result["request_id"]})
+            confirm_and_call(
+                token(LIAM), "cancel_pto_request", {"request_id": result["request_id"]}
+            )
             delete_request(result["request_id"], result["start"])
