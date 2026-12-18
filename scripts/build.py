@@ -82,6 +82,7 @@ TOOLS_SOURCES: Final = (
     "tools/shared/hours.py",
     "tools/shared/requests.py",
     "tools/shared/roles.py",
+    "tools/shared/tenant_data.py",
     "tools/shared/workflow.py",
     "rules/__init__.py",
     "rules/calendar.py",

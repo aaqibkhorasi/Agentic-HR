@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import zipfile
 from pathlib import Path
 
@@ -55,8 +56,43 @@ def test_handlers_and_their_imports_are_packaged() -> None:
         "tools/shared/hours.py",
         "tools/shared/workflow.py",
         "tools/shared/roles.py",
+        "tools/shared/tenant_data.py",
     ):
         assert shared in TOOLS_SOURCES
+
+
+FIRST_PARTY = ("agent", "auth", "ingest", "rules", "seed", "tools", "workflows")
+
+
+def _first_party_imports(path: Path) -> set[str]:
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            names.add(node.module)
+            # "from tools.shared import tenant_data" imports a module, not a name.
+            names.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return {n for n in names if n.split(".")[0] in FIRST_PARTY}
+
+
+def _module_file(name: str) -> str | None:
+    base = name.replace(".", "/")
+    for candidate in (f"{base}.py", f"{base}/__init__.py"):
+        if (ROOT / candidate).is_file():
+            return candidate
+    return None  # a name imported from a module, not a module itself
+
+
+def test_every_first_party_import_of_a_packaged_file_is_packaged() -> None:
+    for sources in (AGENT_SOURCES, TOOLS_SOURCES):
+        packaged = set(sources)
+        for source in sources:
+            if not source.endswith(".py"):
+                continue
+            for name in _first_party_imports(ROOT / source):
+                module = _module_file(name)
+                assert module is None or module in packaged, f"{source} imports {module}"
 
 
 def test_zip_is_reproducible_with_fixed_modes(tmp_path: Path) -> None:
