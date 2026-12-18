@@ -240,6 +240,13 @@ run "hosted_sign_in_uses_the_code_flow" {
   }
 }
 
+run "hosted_oauth_is_off_without_callback_urls" {
+  assert {
+    condition     = !aws_cognito_user_pool_client.web.allowed_oauth_flows_user_pool_client && length(aws_cognito_user_pool_client.web.allowed_oauth_flows) == 0
+    error_message = "With no callback URLs the code flow must not be enabled."
+  }
+}
+
 run "hosted_domain_has_a_random_suffix" {
   assert {
     condition     = startswith(aws_cognito_user_pool_domain.this.domain, "agentic-hr-test-")

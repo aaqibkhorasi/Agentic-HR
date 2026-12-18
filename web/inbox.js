@@ -65,10 +65,11 @@ async function decide(config, id, decision, reason, actions) {
     return;
   }
   say(MESSAGES[result.status] ?? result.message ?? "That did not work.");
-  await load(config).catch(() => say("Decision sent, but the list could not be reloaded."));
+  await load(config, MESSAGES[result.status] ?? result.message).catch(() => say("Decision sent, but the list could not be reloaded."));
 }
 
-async function load(config) {
+// note: the decision text to keep on screen (the reload must not overwrite it).
+async function load(config, note) {
   const response = await api(config, "/inbox");
   if (response.status === 403) {
     list.replaceChildren();
@@ -77,7 +78,10 @@ async function load(config) {
   if (!response.ok) return say("Could not load the inbox.");
   const body = await response.json();
   list.replaceChildren(...(body.requests ?? []).map((r) => card(config, r)));
-  if (!(body.requests ?? []).length) say(body.message ?? "Nothing is waiting for your approval.");
+  const empty = !(body.requests ?? []).length;
+  const fallback = empty ? "Nothing is waiting for your approval." : "";
+  const parts = [note, body.message ?? (note ? "" : fallback)].filter(Boolean);
+  if (parts.length) say(parts.join(" "));
 }
 
 const config = await start();

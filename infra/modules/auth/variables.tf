@@ -48,7 +48,7 @@ variable "refresh_token_validity_days" {
 }
 
 variable "callback_urls" {
-  description = "OAuth callback URLs for the web client. The hosted sign-in page redirects here with the code."
+  description = "OAuth callback URLs for the web client. The hosted sign-in page redirects here with the code. Leave empty to keep hosted OAuth switched off."
   type        = list(string)
   default     = []
 }

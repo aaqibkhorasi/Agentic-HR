@@ -12,7 +12,11 @@ data "aws_region" "current" {}
 locals {
   # The root module writes config.json (it needs auth outputs), so never upload one from site_dir.
   excluded = ["config.example.json", "config.json"]
-  files    = toset([for f in fileset(var.site_dir, "**") : f if !contains(local.excluded, f)])
+  # Dotfiles (.gitkeep, .DS_Store, ...) are never published: skip any path with a segment starting ".".
+  files = toset([
+    for f in fileset(var.site_dir, "**") : f
+    if !contains(local.excluded, f) && !anytrue([for part in split("/", f) : startswith(part, ".")])
+  ])
   content_types = {
     html = "text/html; charset=utf-8"
     js   = "text/javascript; charset=utf-8"

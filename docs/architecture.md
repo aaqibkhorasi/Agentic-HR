@@ -30,7 +30,7 @@ Every component is serverless and defined in Terraform, so an idle demo costs cl
 
 | Layer | AWS service | Role |
 | --- | --- | --- |
-| Front end | S3 + CloudFront | Plain HTML and JS chat page and manager inbox. Private bucket behind CloudFront (origin access control), strict CSP. Signs in on the Cognito hosted page (authorization code with PKCE); tokens stay in `sessionStorage` |
+| Front end | S3 + CloudFront | Plain HTML and JS chat page and manager inbox. Private bucket behind CloudFront (origin access control), strict CSP (`connect-src` allows this region's execute-api and Cognito hosts by wildcard, because exact hosts would make a web, auth and api dependency cycle; tightening needs a second apply step). Signs in on the Cognito hosted page (authorization code with PKCE); tokens stay in `sessionStorage` |
 | Auth | Cognito user pools | Login; JWT carries `tenant_id`, `employee_id`, `role` |
 | API | API Gateway (HTTP API) + JWT authorizer | Checks the token, passes identity to the backend |
 | Agent | Bedrock AgentCore Runtime + Strands Agents | Runs the agent loop, picks tools, keeps session memory; deployed as a Python zip from S3 |

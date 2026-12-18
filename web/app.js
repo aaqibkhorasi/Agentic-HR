@@ -7,6 +7,11 @@ const KEYS = {
   expires: "token_expires_at",
 };
 
+export const SIGN_IN_ERRORS = {
+  access_denied: "Sign-in was cancelled or not allowed.",
+  default: "Sign-in was not completed.",
+};
+
 let configPromise;
 
 export function loadConfig() {
@@ -97,7 +102,8 @@ export async function start() {
   const params = new URLSearchParams(window.location.search);
   if (params.has("error")) {
     stripQuery();
-    showProblem(config, params.get("error_description") || "Sign-in was not completed.");
+    // Fixed text only: the query string is attacker-controlled, so never show its words.
+    showProblem(config, SIGN_IN_ERRORS[params.get("error")] ?? SIGN_IN_ERRORS.default);
     return null;
   }
   if (params.has("code")) {

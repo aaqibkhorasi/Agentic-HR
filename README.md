@@ -40,6 +40,8 @@ The chat page and the manager inbox are hosted on CloudFront. Open the site, the
 terraform -chdir=infra/envs/dev output -raw site_url
 ```
 
+To run the page locally, copy `web/config.example.json` to `web/config.json` and fill in the dev values (`terraform -chdir=infra/envs/dev output`, with `redirect_uri` and `logout_uri` set to `http://localhost:8000/index.html`), then serve it with `python3 -m http.server 8000 --directory web` and open `http://localhost:8000`. The dev stack allows that origin for sign-in and CORS. `web/config.json` is gitignored.
+
 How sign-in and the inbox work: [web sign-in and inbox flow](docs/diagrams/web-sign-in-and-inbox.drawio.png).
 
 Terraform state lives in S3. Set it up once per AWS account, then once per environment:

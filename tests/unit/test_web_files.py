@@ -71,3 +71,15 @@ def test_inbox_renders_hours_without_dividing() -> None:
 
 def test_tokens_use_session_storage() -> None:
     assert "sessionStorage" in (WEB / "app.js").read_text()
+
+
+def test_sign_in_error_text_comes_from_fixed_messages_only() -> None:
+    code = (WEB / "app.js").read_text()
+    assert "error_description" not in code
+    assert "SIGN_IN_ERRORS[params.get" in code
+
+
+def test_inbox_keeps_the_decision_text_and_shows_the_server_message() -> None:
+    code = (WEB / "inbox.js").read_text()
+    assert "load(config, MESSAGES[result.status] ?? result.message)" in code
+    assert "body.message" in code and "note" in code

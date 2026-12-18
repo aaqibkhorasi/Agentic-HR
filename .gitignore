@@ -41,3 +41,6 @@ infra/envs/*/backend.hcl
 
 # Eval run output (answers and scores); summaries go in the README
 evals/results/
+
+# Local web app config (environment data)
+web/config.json

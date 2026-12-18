@@ -34,7 +34,13 @@ def sfn(monkeypatch: pytest.MonkeyPatch) -> FakeSfn:
 
 
 def claims_of(tenant: str, employee: str, role: str) -> dict[str, str]:
-    return {"tenant_id": tenant, "employee_id": employee, "role": role, "sub": "x"}
+    return {
+        "tenant_id": tenant,
+        "employee_id": employee,
+        "role": role,
+        "sub": "x",
+        "token_use": "access",
+    }
 
 
 SOFIA = claims_of("acme", "e004", "manager")
@@ -165,6 +171,22 @@ def test_identity_ignores_body_path_and_query(table: Any, sfn: FakeSfn) -> None:
 
 def test_missing_or_invalid_claims_get_403_and_no_audit(table: Any) -> None:
     response = handler(event("GET", "/inbox", None), None)
+
+    assert response["statusCode"] == 403
+    assert audit_items(table) == []
+
+
+@pytest.mark.parametrize("token_use", ["id", "", None])
+def test_tokens_that_are_not_access_tokens_get_403_and_no_audit(
+    table: Any, token_use: str | None
+) -> None:
+    claims: dict[str, Any] = {**SOFIA}
+    if token_use is None:
+        del claims["token_use"]
+    else:
+        claims["token_use"] = token_use
+
+    response = handler(event("GET", "/inbox", claims), None)
 
     assert response["statusCode"] == 403
     assert audit_items(table) == []

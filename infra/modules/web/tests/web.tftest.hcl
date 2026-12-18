@@ -125,3 +125,21 @@ run "pages_and_scripts_revalidate" {
     error_message = "html must be served with Cache-Control no-cache."
   }
 }
+
+run "dotfiles_are_not_uploaded" {
+  command = apply
+
+  variables {
+    site_dir = "tests/site_with_dotfiles"
+  }
+
+  assert {
+    condition     = contains(keys(aws_s3_object.file), "index.html") && contains(keys(aws_s3_object.file), "docs/page.html")
+    error_message = "Normal files must still be uploaded."
+  }
+
+  assert {
+    condition     = !contains(keys(aws_s3_object.file), ".htaccess") && !contains(keys(aws_s3_object.file), ".hidden/secret.html")
+    error_message = "Dotfiles and files under dot directories must not be uploaded."
+  }
+}

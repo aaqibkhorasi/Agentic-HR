@@ -85,7 +85,11 @@ def _route(identity: Identity, event: Mapping[str, Any], table: Any) -> dict[str
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     try:
-        identity = identity_from_claims(_claims(event))
+        claims = _claims(event)
+        # The authorizer also accepts ID tokens; only access tokens are API credentials.
+        if claims.get("token_use") != "access":
+            raise InvalidIdentityError("token is not an access token")
+        identity = identity_from_claims(claims)
     except InvalidIdentityError:
         log_event("inbox_call", status=403, reason="identity")
         return _response(403, {"status": "NOT_ALLOWED", "message": "Your sign-in is not valid."})

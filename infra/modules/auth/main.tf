@@ -99,9 +99,11 @@ resource "aws_cognito_user_pool_client" "web" {
   write_attributes = ["name"]
 
   # Hosted sign-in: authorization code flow (with PKCE in the page), no implicit grant.
-  allowed_oauth_flows                  = ["code"]
-  allowed_oauth_flows_user_pool_client = true
-  allowed_oauth_scopes                 = ["openid", "email", "profile"]
+  # Hosted OAuth is switched on only when a callback URL is given: Cognito rejects the
+  # code flow without one, so a caller that does not use the hosted page still applies.
+  allowed_oauth_flows                  = length(var.callback_urls) > 0 ? ["code"] : []
+  allowed_oauth_flows_user_pool_client = length(var.callback_urls) > 0
+  allowed_oauth_scopes                 = length(var.callback_urls) > 0 ? ["openid", "email", "profile"] : []
   supported_identity_providers         = ["COGNITO"]
 
   callback_urls = var.callback_urls
