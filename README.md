@@ -19,6 +19,7 @@ uv sync            # create .venv and install dev dependencies
 make test          # run the unit tests
 make test-integration  # run against the deployed dev stack (creates and deletes test users)
 make seed TENANT=acme  # load synthetic Acme data into dev (needs AGENTIC_HR_DEMO_PASSWORD)
+make seed TENANT=acme RESET=1  # also reset balances and delete requests (a plain rerun keeps live balances)
 make ingest TENANT=acme  # embed the Acme handbook into the dev policy index
 make build         # build dist/agent.zip and dist/tools.zip (before terraform plan)
 make chat EMAIL=sofia.marquez@acme.example Q="How much vacation can I carry over?"  # through the chat API (DIRECT=1: runtime)
