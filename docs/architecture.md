@@ -169,7 +169,7 @@ The app uses the pool model (shared tables, every row tagged by tenant) with two
 7. **Prompt injection.** Policy documents are treated as data. The system prompt says so, Guardrails filters prompt attacks, and since permissions live in code, a successful injection still cannot call a tool the user is not allowed to use.
 8. **Noisy neighbor.** Stage-wide throttling on the API, and a per-tenant token budget checked in the agent before each model call, so a direct call to the runtime cannot skip it. HTTP APIs have no usage plans, and usage plans limit API keys, not tenants, so they would not help a browser app.
 
-**Tenant onboarding** is one Step Functions workflow: create the tenant record, the Cognito group and seed users, upload and index the policy handbook, set budgets.
+**Tenant onboarding** is one Step Functions workflow (`<prefix>-onboarding`, input `{"tenant_id": "globex"}`). The operator uploads the tenant bundle (`tenant.json`, `employees.json`, `handbook.md`) to a private, KMS-encrypted bucket, and one Lambda runs six steps in order: `validate` (bundle parses, tenant id matches, no listed email belongs to another tenant), `write_records` (tenant and employee records, status `ONBOARDING`), `create_users` (Cognito group `tenant-<id>` and users), `index_handbook` (embed into S3 Vectors), `set_budget` (daily token budget record) and `activate` (status `ACTIVE`, `onboarded_at`). Every step is idempotent, so a rerun succeeds and changes nothing. Executions are named per tenant and the operator script refuses to start a second one while one runs. Users are created without passwords (no message is sent); dev passwords are set locally from `.env.demo` and are never stored by Terraform. The Cognito group is for operations only: authorization uses the verified `custom:tenant_id` claim. The budget record is written now and enforced in week 4. Retries cover Lambda service errors and throttles; any other failure ends in a `Failed` state. See the [tenant onboarding diagram](diagrams/tenant-onboarding.drawio.png).
 
 ## Guardrails, observability and cost
 
@@ -280,7 +280,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 
 **Week 3: Multi-tenant and safety**
 
-- [ ] Second tenant (Globex) and the onboarding workflow
+- [x] Second tenant (Globex) and the onboarding workflow
 - [ ] IAM session policy with `dynamodb:LeadingKeys`
 - [ ] Bedrock Guardrails and refusal behavior
 - [ ] Attack eval suites (cross-tenant, role, injection)

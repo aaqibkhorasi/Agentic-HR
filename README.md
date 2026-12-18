@@ -53,6 +53,17 @@ make tf-backend ENV=dev                  # write infra/envs/dev/backend.hcl
 make tf-init ENV=dev                     # connect dev to the bucket
 ```
 
+## Onboard a tenant
+
+A tenant bundle lives in `seed/tenants/<tenant>/` (`tenant.json`, `employees.json`, `handbook.md`). The onboarding workflow validates it, writes the records, creates the Cognito users and group, indexes the handbook, sets the budget and activates the tenant. It is safe to run again.
+
+```sh
+make onboard TENANT=globex          # upload the bundle, run the workflow, print counts per step
+make demo-passwords TENANT=globex   # dev only: set the .env.demo password for the tenant's users
+```
+
+`make onboard` prints `status: SUCCEEDED` and one line of counts per step (for example `write_records: written=13, unchanged=0` and `create_users: created=12, existing=0`). A rerun shows `written=0`, `created=0`, the handbook `unchanged` and `status=ACTIVE`. It never prints names, emails or passwords. The exit code is 0 only on success. How it works: [tenant onboarding flow](docs/diagrams/tenant-onboarding.drawio.png).
+
 ## Eval results
 
 `make eval` asks the deployed agent, through the chat API, every question in [evals/cases/policy_qa.toml](evals/cases/policy_qa.toml) and scores each answer in code: the required facts, at least one expected handbook section cited, every citation a real section, and no forbidden phrases. See [how the evals work](docs/diagrams/eval-flow.drawio.png).

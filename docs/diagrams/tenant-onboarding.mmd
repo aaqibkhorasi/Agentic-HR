@@ -1,0 +1,27 @@
+flowchart TB
+    op["Operator: make onboard TENANT=globex<br/>uploads the bundle, starts the run"]
+    bundle[("S3 bundle bucket (KMS)<br/>tenants/globex/<br/>tenant.json, employees.json, handbook.md")]
+    start(["Step Functions: Standard state machine<br/>input: tenant_id, one run per tenant"])
+
+    op --> bundle
+    op --> start
+
+    subgraph steps["Six steps, one Lambda, each with Retry (3 attempts, backoff 2)"]
+        direction TB
+        s1["1. validate<br/>S3 read, Cognito lookup<br/>bundle parses, tenant id matches,<br/>no email owned by another tenant"]
+        s2["2. write_records<br/>DynamoDB<br/>tenant and employee records,<br/>status ONBOARDING"]
+        s3["3. create_users<br/>Cognito<br/>group tenant-id, users without passwords,<br/>refuses users of another tenant"]
+        s4["4. index_handbook<br/>Bedrock embeddings, S3 Vectors, DynamoDB<br/>skips when the handbook is unchanged"]
+        s5["5. set_budget<br/>DynamoDB<br/>BUDGET record daily_tokens<br/>(enforced in week 4)"]
+        s6["6. activate<br/>DynamoDB<br/>status ACTIVE, onboarded_at"]
+        s1 --> s2 --> s3 --> s4 --> s5 --> s6
+    end
+
+    start --> s1
+    bundle -. "read by every step" .-> steps
+    failed["Failed (Fail state)<br/>error name only, no stack trace"]
+    done(["Succeeded: rerun changes nothing"])
+    steps -- "Catch: any error" --> failed
+    s6 --> done
+    pw["make demo-passwords TENANT=globex<br/>dev only: password from .env.demo,<br/>set locally, never stored in Terraform"]
+    done -.-> pw
