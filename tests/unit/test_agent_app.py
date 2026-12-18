@@ -89,8 +89,37 @@ def test_token_goes_to_the_transport_and_the_prompt_is_untouched() -> None:
     assert rec.agents[0].prompts == ["What is my vacation balance?"]
     for text in ("acme", "e004", "manager", TOKEN):
         assert text not in rec.agents[0].prompts[0]
-        # The prompt names the manager role in its rules, but never the caller's own values.
-        assert text == "manager" or text not in SYSTEM_PROMPT
+    for text in ("acme", "e004", TOKEN):
+        assert text not in SYSTEM_PROMPT
+
+
+def test_system_prompt_given_to_the_agent_does_not_depend_on_the_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prompts: list[str] = []
+
+    class RecordingAgent(FakeAgent):
+        def __init__(self, *, system_prompt: str, tools: list[Any], messages: Any, **_: Any):
+            super().__init__(tools, messages)
+            prompts.append(system_prompt)
+
+    monkeypatch.setenv("MODEL_ID", "test-model")
+    monkeypatch.setattr(module, "BedrockModel", lambda **_: object())
+    monkeypatch.setattr(module, "Agent", RecordingAgent)
+    rec = Recorder()
+    callers = [
+        SOFIA_CLAIMS,
+        {**SOFIA_CLAIMS, "employee_id": "e005", "role": "employee"},
+        {**SOFIA_CLAIMS, "tenant_id": "globex", "employee_id": "e777", "role": "hr"},
+    ]
+    for claims in callers:
+        answer(
+            "hello", bearer(claims), "s" * 40, mcp_factory=rec.mcp, agent_factory=module.make_agent
+        )
+
+    assert len(prompts) == 3 and len(set(prompts)) == 1
+    for text in ("acme", "globex", "e004", "e005", "e777", TOKEN):
+        assert text not in prompts[0]
 
 
 def test_history_is_kept_per_user_and_session() -> None:

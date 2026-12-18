@@ -6,6 +6,7 @@ sequenceDiagram
     participant H as hold_for_decision (Lambda)
     participant N as SNS notices topic
     participant C as cancel_pto_request (Lambda)
+    participant M as decide_request (Lambda, manager)
 
     D->>P: New request item, status PENDING (stream INSERT)
     P->>S: Start execution (pk, sk, request id, approver id)
@@ -26,7 +27,10 @@ sequenceDiagram
         H->>D: Store task token and escalated_at
         H->>N: Notice ESCALATED for HR (request stays pending)
         Note over S,H: If the cancel could not resume the task, this step sees the request is not pending and closes it
-    else A decision resumes the task (manager tools, later task)
+    else Manager decides
+        M->>D: Transaction sets APPROVED or REJECTED and updates the balance
+        M->>D: Remove task token
+        M->>S: SendTaskSuccess, outcome APPROVED or REJECTED
         S->>N: Notice DECIDED for the employee
         S->>S: Done
     end

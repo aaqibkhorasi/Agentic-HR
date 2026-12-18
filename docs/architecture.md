@@ -57,9 +57,9 @@ Each tool takes `tenant_id`, `employee_id` and `role` from the verified token co
 | `submit_pto_request(start, end, type, note)` | Everyone (own requests) | Validates input, creates request, starts approval workflow | Writes request, starts Step Functions |
 | `get_my_requests()` | Everyone | Lists own requests and status | None |
 | `cancel_pto_request(request_id)` | Everyone (own, pending only) | Cancels request and stops workflow | Writes status |
-| `get_team_calendar(start, end)` | Manager | Shows direct reports' approved time off | None |
-| `list_pending_approvals()` | Manager | Lists requests waiting on this manager | None |
-| `decide_request(request_id, decision, reason)` | Manager (direct reports only) | Approves or rejects; resumes workflow | Writes status, sends task token |
+| `get_team_calendar(start, end)` | Manager or HR approver | Shows direct reports' approved time off | None |
+| `list_pending_approvals()` | Manager or HR approver | Lists requests waiting on this manager | None |
+| `decide_request(request_id, decision, reason)` | Manager or HR approver (only the named approver, never their own request) | Approves or rejects; a rejection frees the dates to book again; resumes workflow | Writes status and balance, sends task token |
 | `escalate_to_hr(topic)` | Everyone | Opens an HR ticket for things the agent should not answer | Writes ticket |
 
 **Rules every write tool follows**
@@ -129,11 +129,12 @@ The tenant's `policy` facts (vacation tiers, carryover cap, probation, notice, b
 
 - Submitting a request moves hours from `hours_available` to `hours_pending` in one `TransactWriteItems` call, with a condition that enough hours remain. Two requests at once cannot overdraw the balance.
 - The `version` attribute gives optimistic locking on balance updates.
-- Every write tool puts an idempotency record with `attribute_not_exists(PK)` in the same `TransactWriteItems` call as its write. A retry with the same key fails that condition and returns the stored result, so a request is never created twice. Records expire through DynamoDB TTL on `expires_at`. Cancelling a request deletes its submit record in the same transaction, so the same dates can be booked again.
+- Every write tool puts an idempotency record with `attribute_not_exists(PK)` in the same `TransactWriteItems` call as its write. A retry with the same key fails that condition and returns the stored result, so a request is never created twice. Records expire through DynamoDB TTL on `expires_at`. Cancelling a request deletes its submit record in the same transaction, so the same dates can be booked again. Rejecting a request does the same.
 - Tenant guard patterns allow `TENANT#<id>` exactly and `TENANT#<id>#*`, never `TENANT#<id>*`, which would also match another tenant whose id starts with the same letters. `tenant_id` can never contain `#`.
 - The approval workflow never writes balances or status. It only stores `task_token`, `execution_id` and `escalated_at` on the request and sends notices. The submit, cancel and (later) manager tools own every status change.
 - The workflow starts from the table stream: an EventBridge Pipe passes only INSERT events for new `REQ#` items with status `PENDING` to the state machine. Pipes hands the state machine a one-element array, which the first state unwraps. The hold step records the execution id on the request, so a repeated start finds another execution already holds it and closes itself. The submit tool does not start the workflow, so a request cannot be left without one.
 - Cancel resumes the workflow after its transaction commits: a separate update removes `task_token`, and if one was there it calls `SendTaskSuccess` once. If that call fails, the workflow keeps waiting until the 48 hour timeout. The escalated hold step then sees the request is no longer `PENDING` and closes the task, so no execution is left waiting forever.
+- A decision made before the workflow stores its task token still notifies the employee: the hold step sees the request is no longer `PENDING` and closes with the decision's outcome, but only from the run that owns the request.
 - Hours are stored as integers (hours x 100), never floats.
 - Audit items are written once and never updated. Point-in-time recovery is on, and the table is encrypted with a customer managed KMS key.
 
@@ -270,7 +271,8 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 - [x] Rules engine with unit tests
 - [x] `submit_pto_request`, `cancel_pto_request`, `get_my_requests` with idempotency
 - [x] Step Functions approval with task token, SNS or Slack notice, 48-hour escalation
-- [ ] Manager tools and inbox page
+- [x] Manager tools
+- [ ] Manager inbox page
 - [ ] Audit log on every tool call
 
 **Week 3: Multi-tenant and safety**
