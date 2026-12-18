@@ -21,7 +21,6 @@ from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from typing import Any, Final
 
-import boto3
 from botocore.exceptions import ClientError
 
 from auth.pre_token import Identity
@@ -45,6 +44,7 @@ from tools.shared.requests import (
     submit_key,
     tenant_pk,
 )
+from tools.shared.tenant_data import tenant_table
 
 TOOL: Final = "submit_pto_request"
 MAX_NOTE: Final = 500
@@ -273,7 +273,7 @@ def _audit(
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     identity = identity_from_context(context)
-    table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+    table = tenant_table(identity, os.environ["TABLE_NAME"], tool="submit_pto_request")
     result = submit(identity, event, table, utc_now(), session_id_from_context(context))
     log_event(
         "tool_call",

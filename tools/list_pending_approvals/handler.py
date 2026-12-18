@@ -13,8 +13,6 @@ import time
 from datetime import UTC, datetime
 from typing import Any, Final
 
-import boto3
-
 from auth.pre_token import Identity
 from tools.shared.audit import put_audit
 from tools.shared.hours import hours
@@ -22,6 +20,7 @@ from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
 from tools.shared.requests import pending_for_approver, tenant_pk
 from tools.shared.roles import APPROVER_ROLES, not_allowed
+from tools.shared.tenant_data import tenant_table
 
 TOOL: Final = "list_pending_approvals"
 MAX_PENDING: Final = 50
@@ -93,7 +92,7 @@ def list_and_audit(
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     identity = identity_from_context(context)
-    table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+    table = tenant_table(identity, os.environ["TABLE_NAME"], tool="list_pending_approvals")
     result = list_and_audit(identity, table, datetime.now(UTC), session_id_from_context(context))
     log_event(
         "tool_call",

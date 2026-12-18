@@ -39,6 +39,7 @@ from tools.shared.requests import (
     own_requests,
     stored_result,
 )
+from tools.shared.tenant_data import tenant_table
 from tools.shared.workflow import resume_workflow
 
 TOOL: Final = "cancel_pto_request"
@@ -205,7 +206,7 @@ def _audit(
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     identity = identity_from_context(context)
-    table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+    table = tenant_table(identity, os.environ["TABLE_NAME"], tool="cancel_pto_request")
     result = cancel(identity, event, table, utc_now(), session_id_from_context(context))
     log_event(
         "tool_call",

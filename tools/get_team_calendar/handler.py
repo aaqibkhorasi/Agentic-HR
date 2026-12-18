@@ -15,7 +15,6 @@ from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from typing import Any, Final
 
-import boto3
 from boto3.dynamodb.conditions import Key
 
 from auth.pre_token import Identity
@@ -25,6 +24,7 @@ from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
 from tools.shared.requests import APPROVED, tenant_pk
 from tools.shared.roles import APPROVER_ROLES, not_allowed
+from tools.shared.tenant_data import tenant_table
 
 TOOL: Final = "get_team_calendar"
 MAX_DAYS: Final = 92
@@ -119,7 +119,7 @@ def _audited_inputs(args: Mapping[str, Any]) -> dict[str, str]:
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     identity = identity_from_context(context)
-    table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+    table = tenant_table(identity, os.environ["TABLE_NAME"], tool="get_team_calendar")
     result = team_calendar(identity, event, table)
     put_audit(
         table,

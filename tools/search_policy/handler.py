@@ -20,6 +20,7 @@ from ingest.embed import Embedder, TitanEmbedder
 from tools.shared.audit import put_audit
 from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
+from tools.shared.tenant_data import tenant_table
 
 TOP_K: Final = 5
 MAX_DISTANCE: Final = 0.8  # cosine distance; weaker matches are not policy evidence
@@ -70,7 +71,7 @@ def make_clients() -> tuple[Embedder, Any]:
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     identity = identity_from_context(context)
-    table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+    table = tenant_table(identity, os.environ["TABLE_NAME"], tool="search_policy")
     embedder, vectors = make_clients()
     result = search(
         identity,

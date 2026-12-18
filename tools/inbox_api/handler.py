@@ -21,13 +21,12 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Final
 
-import boto3
-
 from auth.pre_token import Identity, InvalidIdentityError
 from tools.decide_request.handler import decide
 from tools.list_pending_approvals.handler import list_and_audit
 from tools.shared.identity import identity_from_claims
 from tools.shared.logs import elapsed_ms, log_event
+from tools.shared.tenant_data import tenant_table
 
 _DECISION_PATH: Final = re.compile(r"/inbox/([^/]+)/decision")
 
@@ -93,7 +92,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     except InvalidIdentityError:
         log_event("inbox_call", status=403, reason="identity")
         return _response(403, {"status": "NOT_ALLOWED", "message": "Your sign-in is not valid."})
-    table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+    table = tenant_table(identity, os.environ["TABLE_NAME"], tool="inbox_api")
     try:
         response = _route(identity, event, table)
     except Exception as exc:

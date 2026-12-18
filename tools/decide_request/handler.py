@@ -44,6 +44,7 @@ from tools.shared.requests import (
     tenant_pk,
 )
 from tools.shared.roles import APPROVER_ROLES, not_allowed
+from tools.shared.tenant_data import tenant_table
 from tools.shared.workflow import resume_workflow
 
 TOOL: Final = "decide_request"
@@ -281,7 +282,7 @@ def _audit_item(
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     identity = identity_from_context(context)
-    table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+    table = tenant_table(identity, os.environ["TABLE_NAME"], tool="decide_request")
     result = decide(identity, event, table, utc_now(), session_id_from_context(context))
     log_event(
         "tool_call",

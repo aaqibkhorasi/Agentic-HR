@@ -12,13 +12,12 @@ import time
 from datetime import UTC, datetime
 from typing import Any, Final
 
-import boto3
-
 from auth.pre_token import Identity
 from tools.shared.audit import put_audit
 from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
 from tools.shared.requests import ACTIVE_STATUSES, own_requests, request_view
+from tools.shared.tenant_data import tenant_table
 
 TOOL: Final = "get_my_requests"
 MAX_REQUESTS: Final = 50
@@ -63,7 +62,7 @@ def my_requests(identity: Identity, table: Any) -> dict[str, Any]:
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     started = time.monotonic()
     identity = identity_from_context(context)
-    table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+    table = tenant_table(identity, os.environ["TABLE_NAME"], tool="get_my_requests")
     result = my_requests(identity, table)
     put_audit(
         table,
