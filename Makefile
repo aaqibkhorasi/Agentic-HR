@@ -1,4 +1,4 @@
-.PHONY: test test-integration seed ingest onboard demo-passwords build chat eval diagrams lint format tf-fmt tf-validate tf-test tf-backend tf-init
+.PHONY: test test-integration seed ingest onboard demo-passwords load-setup load-clean build chat eval diagrams lint format tf-fmt tf-validate tf-test tf-backend tf-init
 
 TF_ENVS := infra/envs/dev infra/envs/prod
 TF_ROOTS := infra/bootstrap $(TF_ENVS)
@@ -120,6 +120,26 @@ demo-passwords:
 	@$(LOAD_DEMO_ENV); \
 	pool=$$(terraform -chdir=infra/envs/dev output -raw user_pool_id) && \
 	uv run python -m scripts.onboard demo-passwords $(TENANT) --user-pool-id $$pool
+
+# Creates the 50 synthetic load tenants (100 employees each, 2 sign-in users each) in dev and
+# indexes their handbook. Reruns write nothing new. Needs AGENTIC_HR_DEMO_PASSWORD.
+load-setup:
+	@$(LOAD_DEMO_ENV); \
+	table=$$(terraform -chdir=infra/envs/dev output -raw table_name) && \
+	pool=$$(terraform -chdir=infra/envs/dev output -raw user_pool_id) && \
+	vbucket=$$(terraform -chdir=infra/envs/dev output -raw vector_bucket_name) && \
+	vindex=$$(terraform -chdir=infra/envs/dev output -raw policy_index_name) && \
+	uv run python -m loadtest.setup --table $$table --user-pool-id $$pool \
+		--bucket $$vbucket --index $$vindex
+
+# Removes everything load-setup and the load test created: TENANT#load* items, vectors, users, groups.
+load-clean:
+	@table=$$(terraform -chdir=infra/envs/dev output -raw table_name) && \
+	pool=$$(terraform -chdir=infra/envs/dev output -raw user_pool_id) && \
+	vbucket=$$(terraform -chdir=infra/envs/dev output -raw vector_bucket_name) && \
+	vindex=$$(terraform -chdir=infra/envs/dev output -raw policy_index_name) && \
+	uv run python -m loadtest.clean --table $$table --user-pool-id $$pool \
+		--bucket $$vbucket --index $$vindex
 
 # Rebuilds docs/diagrams/*.drawio.png from their Mermaid sources with the
 # draw.io desktop app. Set DRAWIO if it is not installed in the default place.
