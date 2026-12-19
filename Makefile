@@ -25,6 +25,8 @@ test-integration:
 	apilogs=$$(terraform -chdir=infra/envs/dev output -raw api_access_log_group 2>/dev/null || true) && \
 	machine=$$(terraform -chdir=infra/envs/dev output -raw approval_state_machine_arn 2>/dev/null || true) && \
 	site=$$(terraform -chdir=infra/envs/dev output -raw site_url 2>/dev/null || true) && \
+	nudgefn=$$(terraform -chdir=infra/envs/dev output -raw nudge_function_name 2>/dev/null || true) && \
+	nudgemachine=$$(terraform -chdir=infra/envs/dev output -raw nudge_state_machine_arn 2>/dev/null || true) && \
 	onboardmachine=$$(terraform -chdir=infra/envs/dev output -raw onboarding_state_machine_arn 2>/dev/null || true) && \
 	onboardbucket=$$(terraform -chdir=infra/envs/dev output -raw onboarding_bucket_name 2>/dev/null || true) && \
 	tablearn=$$(terraform -chdir=infra/envs/dev output -raw table_arn 2>/dev/null || true) && \
@@ -42,6 +44,7 @@ test-integration:
 	AGENTIC_HR_STATE_MACHINE_ARN=$$machine AGENTIC_HR_SITE_URL=$$site \
 	AGENTIC_HR_ONBOARDING_MACHINE_ARN=$$onboardmachine AGENTIC_HR_ONBOARDING_BUCKET=$$onboardbucket \
 	AGENTIC_HR_TABLE_ARN=$$tablearn AGENTIC_HR_NAME_PREFIX=$$prefix \
+	AGENTIC_HR_NUDGE_FUNCTION=$$nudgefn AGENTIC_HR_NUDGE_MACHINE_ARN=$$nudgemachine \
 	AGENTIC_HR_DASHBOARD_NAME=$$dashboard AGENTIC_HR_ALARM_TOPIC_ARN=$$alarmtopic \
 	AGENTIC_HR_AGENT_LOG_GROUP=$$agentlogs \
 	uv run pytest -q -m integration

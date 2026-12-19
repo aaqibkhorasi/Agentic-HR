@@ -78,6 +78,16 @@ output "approval_state_machine_arn" {
   value       = module.workflows.state_machine_arn
 }
 
+output "nudge_function_name" {
+  description = "Nightly nudge function."
+  value       = module.workflows.nudge_function_name
+}
+
+output "nudge_state_machine_arn" {
+  description = "Nightly nudge state machine."
+  value       = module.workflows.nudge_state_machine_arn
+}
+
 output "notices_topic_arn" {
   description = "SNS topic for approval notices."
   value       = module.workflows.notices_topic_arn
