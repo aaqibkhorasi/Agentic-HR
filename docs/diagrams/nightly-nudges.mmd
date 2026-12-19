@@ -1,0 +1,28 @@
+flowchart TB
+    sched["EventBridge Scheduler<br/>daily 02:00 UTC<br/>input: tenants from nudge_tenants"]
+    subgraph sfn["Step Functions: nightly-nudges (Map over tenants, MaxConcurrency 1)"]
+        direction TB
+        item["One tenant at a time"]
+        catch["Catch: record the error<br/>and go on to the next tenant"]
+    end
+    subgraph fn["Nudge Lambda (no model call)"]
+        direction TB
+        assume["Assume the tenant data role<br/>(LeadingKeys: this tenant only)"]
+        read[("Read META, employees,<br/>requests and balances<br/>(Query, no Scan)")]
+        checks["rules/nudges.py, three checks:<br/>COVERAGE (next 14 days)<br/>PTO_EXPIRING (30 days to 31 Dec)<br/>APPROVAL_WAITING (over 24 hours)"]
+        claim{"Conditional claim<br/>one per person, topic and week<br/>already claimed?"}
+        skip["Skip: rate_limited"]
+        pub["SNS publish to the notices topic<br/>(counts and hours text only)"]
+        audit[("One audit record")]
+        undo["Delete the claim<br/>and raise, so a later night retries"]
+        assume --> read --> checks --> claim
+        claim -- yes --> skip
+        claim -- no --> pub
+        pub -- ok --> audit
+        pub -- fails --> undo
+    end
+    sched --> item --> assume
+    item -. tenant fails .-> catch
+    undo -.-> catch
+    audit --> done["Counts: sent, rate_limited, checked"]
+    skip --> done

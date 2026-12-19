@@ -72,6 +72,19 @@ make demo-passwords TENANT=globex   # dev only: set the .env.demo password for t
 
 `make onboard` prints `status: SUCCEEDED` and one line of counts per step (for example `write_records: written=49, unchanged=0` for Globex and `create_users: created=12, existing=0`). A rerun shows `written=0` (49 unchanged), `created=0`, the handbook `unchanged` and `status=ACTIVE`. It never prints names, emails or passwords. The exit code is 0 only on success. How it works: [tenant onboarding flow](docs/diagrams/tenant-onboarding.drawio.png).
 
+## Nightly nudges
+
+A scheduled job checks each listed tenant every night at 02:00 UTC and sends a short nudge for three things: a manager's team has too many people off on a day in the next 14 days, an employee will lose vacation hours at the end of the year (31 December), and an approver has requests waiting more than 24 hours. The checks and the wording are code, and the job makes no model calls. Nudges use counts only, never other people's names, and go to the notices SNS topic (no subscriptions yet). Each person gets at most one nudge per topic per week. Tenants come from the `nudge_tenants` Terraform variable. How it works: [nightly nudges flow](docs/diagrams/nightly-nudges.drawio.png) and the [architecture](docs/architecture.md#a2-nightly-nudges).
+
+```sh
+aws stepfunctions start-execution \
+  --state-machine-arn "$(terraform -chdir=infra/envs/dev output -raw nudge_state_machine_arn)" \
+  --input '{"tenants": ["acme"]}'          # run it now; the Makefile passes the ARN to the integration test as AGENTIC_HR_NUDGE_MACHINE_ARN
+make test-integration                      # includes tests/integration/test_nightly_nudges.py
+```
+
+A run on demand sends real nudges to the tenant's seeded people (the topic has no subscribers, so nobody receives them).
+
 ## Eval results
 
 `make eval` asks the deployed agent, through the chat API, every question in [evals/cases/policy_qa.toml](evals/cases/policy_qa.toml) and scores each answer in code: the required facts, at least one expected handbook section cited, every citation a real section, and no forbidden phrases. See [how the evals work](docs/diagrams/eval-flow.drawio.png).

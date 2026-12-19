@@ -102,12 +102,33 @@ Three features turn the app from a chat with tools into an agent that pursues go
 - **No fit.** When no window is allowed the tool returns the refusals. If some windows were refused only for `INSUFFICIENT_BALANCE`, it also returns `balance` with `available_hours_display`, `needed_hours_display` and `short_by_hours_display`. These are text only, for the caller's own balance, so the model never does hours math.
 - **Evals.** `evals/cases/goals.toml` has 15 cases with a known best answer, valid until 2027-04-12 (a unit test fails when the cases go stale). The runner supports `approved` fixtures (peers' leave), `followups` (the pick and the Confirm step), `expect_pending` and `require_tools`. `require_tools` is scored from audit records, so it needs `--table`.
 
-### A2. Proactive scheduled agent
+### A2. Nightly nudges
 
-- EventBridge Scheduler starts a nightly Step Functions job that loops over tenants and runs the agent in system mode, one tenant at a time.
-- Checks: team coverage conflicts (threshold set per tenant), PTO expiring within 30 days under the tenant's policy, requests waiting on a manager for more than 24 hours.
-- Its only write tool is `send_nudge`, rate limited to one nudge per person per topic per week. Everything else is read-only.
-- Runs under a service identity scoped to one tenant, with the same `LeadingKeys` guard as user calls.
+- A nightly job checks every listed tenant for team coverage conflicts, PTO that will be lost at year end, and requests waiting on an approver, and sends a short nudge for each finding.
+- The checks and the nudge text are code. The only write is `send_nudge`, rate limited to one nudge per person per topic per week.
+- Flow: [diagrams/nightly-nudges.drawio.png](diagrams/nightly-nudges.drawio.png).
+
+**How A2 works**
+
+- **Design change.** By the developer's decision on 2026-12-19, the job runs the checks and the fixed-wording nudges in code, with no agent run and no model call, to keep spending at zero. The earlier design had the agent run in system mode under a service identity; there is no such identity now.
+- **Checks.** `rules/nudges.py` is a pure function of today, the policy, the employees, the requests and the balances. Output is sorted by topic, then recipient.
+  - `COVERAGE`, to a manager: on any business day (tenant holidays skipped) from tomorrow through the next 14 calendar days, at least the threshold of the manager's direct reports have APPROVED or PENDING leave. The threshold is the policy field `coverage_conflict_peers` (integer, 1 or more), else max(2, half the reports rounded up), the same rule as `TEAM_OVERLAP` in the briefing. One nudge per manager lists up to 3 dates and how many are off on each.
+  - `PTO_EXPIRING`, to an employee: within 30 days of the end of the balance year, vacation hours that will not carry over = available - `carryover_cap_days` x hours per day, when positive. The balance year ends 31 December because the policy has no year-start field; a fiscal-year tenant would get the wrong window. Stored `available` is already net of pending, so pending is not subtracted again.
+  - `APPROVAL_WAITING`, to an approver: PENDING requests in their queue created more than 24 hours ago. One nudge per approver with the count and the oldest wait in whole days.
+- **Counts only.** Each nudge has a recipient, a topic, a fixed-template text and facts (counts, dates, hours text). It never names another person, because it travels over SNS.
+- **send_nudge.** `workflows/nudges/send.py` first claims `TENANT#<t>#NUDGE#<recipient>` / `TOPIC#<topic>#WEEK#<ISO year>-W<week>` with `attribute_not_exists(PK)`; the item has `expires_at` 21 days later (table TTL). A failed condition means the nudge was already sent this week and is counted as `rate_limited`. Then it publishes to the notices SNS topic (attributes `kind=NUDGE`, `tenant_id`, `recipient_id`, `topic`), then writes one audit record (action `nudge`, topic and recipient, no text; actor `workflow` / `system`).
+- **Failure behavior.** Order is claim, publish, audit. If the publish fails, the claim is deleted and the error is raised, so a later night can try again. If the audit write fails after a successful publish, the claim stays and the error is raised (log `nudge_audit_failed`): no duplicate nudge is preferred over a complete audit for a reminder.
+- **Data role.** The runner `workflows/nudges/run.py` takes `{"tenant_id": ...}` (checked against the safe tenant id pattern) and assumes the nudge data role for that tenant through `tools/shared/tenant_data.py`, with the same `LeadingKeys` session policy as user calls. The role has GetItem and Query on `TENANT#<t>` and `TENANT#<t>#*`, PutItem and DeleteItem only on `TENANT#<t>#NUDGE#*`, and PutItem on `TENANT#<t>#AUDIT#*`. No Bedrock permission. `sns:Publish` on the notices topic is on the Lambda's execution role, not the data role (SNS has no tenant keys), as in `hold.py`.
+- **Schedule and workflow.** EventBridge Scheduler runs the Standard state machine `nightly-nudges` daily at 02:00 UTC, with its own role that can only `states:StartExecution` on that machine. A Map over `$.tenants` has `MaxConcurrency` 1 and invokes the runner for each tenant. A per-item Catch records the error and moves on, so one tenant's failure does not stop the others. The runner returns `{sent, rate_limited, checked}`. Run it by hand by starting the machine with `{"tenants": ["acme"]}`.
+- **Tenant list.** The list is the Terraform variable `nudge_tenants` (dev: acme, globex), passed in the schedule input. There is no tenant registry and a Scan would cross tenants, so a new tenant needs a variable change. Load-test tenants are never listed.
+- **Alarms.** `<prefix>-nudge-executions-failed` (`ExecutionsFailed` on the machine) and the Lambda `Errors` alarm for the nudge function, both to the alarms topic. Because of the per-tenant Catch, a tenant failure shows on the Lambda alarm, and the machine alarm covers machine-level failure.
+- **Tests.** Unit tests cover the checks, `send_nudge` and the runner. `tests/integration/test_nightly_nudges.py` checks that nudges go out once per week and only for the tenant, and that the deployed machine runs both dev tenants without error.
+- **Known limits.**
+  - A night that never runs has no alarm.
+  - One publish failure stops that tenant's remaining nudges until the next night, because the error ends the runner. The deleted claim lets the failed nudge retry then.
+  - The runner is N+1: it queries each employee's requests and balances one by one.
+  - Nudges go to the notices SNS topic, which has no subscriptions yet, so nobody receives them. The audit records and `nudge_sent` logs show what would have been sent.
+  - The 14-day coverage window and the 31 December year end are fixed in code.
 
 ### A3. Manager briefing
 
@@ -134,7 +155,7 @@ One DynamoDB table, `hr-agent`, with every partition key starting with `TENANT#<
 
 | Entity | PK | SK | Key attributes |
 | --- | --- | --- | --- |
-| Tenant | `TENANT#acme` | `META` | name, plan, created\_at, policy\_index, top\_approver\_id (approves requests from the person with no manager), policy (facts such as notice days and blackout dates, and optional `protected_leave_types`, default `["SICK"]`), team\_events (optional list of name, start, end and departments) |
+| Tenant | `TENANT#acme` | `META` | name, plan, created\_at, policy\_index, top\_approver\_id (approves requests from the person with no manager), policy (facts such as notice days and blackout dates, optional `protected_leave_types`, default `["SICK"]`, and optional `coverage_conflict_peers`, the number of a manager's reports off on one day that triggers a coverage nudge, default max(2, half the reports rounded up)), team\_events (optional list of name, start, end and departments) |
 | Employee | `TENANT#acme` | `EMP#123` | name, email, role, manager\_id, start\_date, department, title |
 | Policy document | `TENANT#acme` | `DOC#handbook` | doc\_id, doc\_version, chunk\_count, embedding\_model, ingested\_at |
 | PTO balance | `TENANT#acme#EMP#123` | `BAL#VACATION`, `BAL#SICK`, `BAL#PERSONAL` | leave\_type, hours\_available, hours\_pending, accrual\_rate (hours x 100 per year), version |
@@ -142,6 +163,7 @@ One DynamoDB table, `hr-agent`, with every partition key starting with `TENANT#<
 | HR ticket | `TENANT#acme#EMP#123` | `TICKET#<created_at>#t_9c1` | ticket\_id, topic, details (optional), status (`OPEN`), created\_at, GSI1PK (`TENANT#acme#HRQUEUE`), GSI1SK (`<created_at>#<ticket_id>`) |
 | Audit event | `TENANT#acme#AUDIT#2026-12-14` | `TS#<iso>#<event_id>` | actor\_id, role, tool, inputs, result, session\_id (only when valid), replay (true when an idempotent call was replayed), created\_at |
 | Usage | `TENANT#acme#USAGE#2026-12` | `DAY#14` | input\_tokens, output\_tokens, requests, est\_cost\_micro\_usd (integer micro-dollars) |
+| Nudge claim | `TENANT#acme#NUDGE#<recipient_id>` | `TOPIC#<topic>#WEEK#<ISO year>-W<week>` | expires\_at (TTL, 21 days); written before the publish and deleted if the publish fails, so it limits each person to one nudge per topic per week |
 | Idempotency record | `TENANT#acme#IDEM#<idempotency_key>` | `IDEM` | request\_id, result, expires\_at (TTL, 7 days) |
 
 Parental, bereavement and jury duty leave are handled by HR and have no balance.
@@ -387,7 +409,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 - [x] P1 confirm-before-acting tokens on all write tools
 - [x] A1 goal-based requests and `find_candidate_dates`
 - [x] A3 manager briefing step in the approval workflow
-- [ ] A2 nightly scheduled agent with `send_nudge`
+- [x] A2 nightly nudges: checks and `send_nudge` in code, no model call
 
 **Week 6: Production readiness**
 
