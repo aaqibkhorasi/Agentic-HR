@@ -41,7 +41,10 @@ MAX_SUMMARY_CHARS: Final = 300
 # Stems match from a word start, so "approved", "grants" and "shouldn't" are caught too.
 _RECOMMENDATION: Final = re.compile(
     r"\b(?:approv\w*|reject\w*|deny\w*|deni\w*|declin\w*|recommend\w*|suggest\w*"
-    r"|should\w*|advis\w*|grant\w*|ought\w*|must\w*|best\s+to\b)",
+    r"|should\w*|advis\w*|grant\w*|ought\w*|must\w*|best\s+to\b"
+    # Plain paraphrases of approve or reject. "ok" only as a whole word ("booked" is fine).
+    r"|accept\w*|allow\w*|\bok(?:ay\w*)?\b|go\s+ahead|sign(?:ed)?\s+off|(?:fine|safe)\s+to\b"
+    r"|no\s+concerns?|reasonabl\w*|green[-\s]?light\w*|good\s+to\s+go|rubber[-\s]?stamp\w*)",
     re.I,
 )
 _SMALL_NUMBERS: Final = (

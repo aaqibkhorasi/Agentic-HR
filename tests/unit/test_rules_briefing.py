@@ -455,6 +455,55 @@ def test_rejects_recommendation_stems(facts: BriefingFacts, text: str) -> None:
     assert validate_summary(text, facts) == "RECOMMENDATION"
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Accepting this leaves 4 of 4 teammates off.",
+        "It is acceptable.",
+        "Leave is allowed here.",
+        "That would allow it.",
+        "This is ok.",
+        "OK to proceed.",
+        "The request can be okayed.",
+        "Okay.",
+        "Fine to go ahead.",
+        "You can go  ahead.",
+        "Safe to sign off on this.",
+        "It was signed off earlier.",
+        "It is fine to book.",
+        "It is safe to book.",
+        "No concerns here.",
+        "No concern at all.",
+        "The request is reasonable.",
+        "Green-light it.",
+        "A greenlight is possible.",
+        "Green light.",
+        "Good to go.",
+        "A rubber-stamp job.",
+        "Rubber stamp it.",
+    ],
+)
+def test_rejects_plain_paraphrases(facts: BriefingFacts, text: str) -> None:
+    assert validate_summary(text, facts) == "RECOMMENDATION"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Teammates have booked leave.",
+        "The team looks small.",
+        "4 peers are off.",
+        "A token is shown.",
+        "Notice is fine.",
+        "The cook is off.",
+        "Requested 5 business days with 4 of 5 peers off on the busiest day.",
+    ],
+)
+def test_safe_neighbors_are_accepted(text: str) -> None:
+    facts = facts_of(peers=_off(4))
+    assert validate_summary(text, facts) is None
+
+
 def test_stems_match_from_word_starts_only(facts: BriefingFacts) -> None:
     assert validate_summary("Teammates have booked leave.", facts) is None
     assert validate_summary("The unapproved list is empty.", facts) is None
