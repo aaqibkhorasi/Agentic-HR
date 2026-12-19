@@ -11,12 +11,13 @@ and flags stand alone and summary_status says why (rejected, error, skipped).
 
 Keys the step writes (the Lambda's data role needs UpdateItem on the first and third,
 PutItem on the second), see WRITTEN_KEYS:
-- the request item itself, TENANT#<t>#EMP#<e> / REQ#...  (SET briefing, if PENDING)
+- the request item itself, TENANT#<t>#EMP#<e> / REQ#...  (SET briefing, if PENDING, not yet briefed)
 - the audit record, TENANT#<t>#AUDIT#<yyyy-mm-dd> / TS#...
 - the usage item, TENANT#<t>#USAGE#<yyyy-mm> / DAY#<dd>  (token counts)
 
-A request that is missing or no longer PENDING is not briefed: nothing is
-written and no audit record is made. Keys come only from the event's pk and sk.
+A request that is missing, no longer PENDING or already briefed (a duplicate
+execution) is not briefed: nothing is written and no audit record is made.
+Keys come only from the event's pk and sk.
 One audit record per briefing holds counts and codes only, never text or names.
 """
 
@@ -93,7 +94,8 @@ def brief(
     identity = Identity(tenant_id, "workflow", "system")
 
     item = table.get_item(Key={"PK": pk, "SK": sk}, ConsistentRead=True).get("Item")
-    if item is None or item.get("status") != PENDING:
+    # A request that already has a briefing was briefed by another execution: no model call.
+    if item is None or item.get("status") != PENDING or item.get("briefing") is not None:
         return _not_briefed(tenant_id)
 
     tenant_key = f"TENANT#{tenant_id}"
@@ -155,7 +157,7 @@ def brief(
         table.update_item(
             Key={"PK": pk, "SK": sk},
             UpdateExpression="SET briefing = :b",
-            ConditionExpression="#s = :pending",
+            ConditionExpression="#s = :pending AND attribute_not_exists(briefing)",
             ExpressionAttributeNames={"#s": "status"},
             ExpressionAttributeValues={":b": stored, ":pending": PENDING},
         )

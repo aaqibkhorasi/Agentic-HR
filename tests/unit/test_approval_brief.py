@@ -187,6 +187,39 @@ def test_status_change_during_the_model_call_writes_nothing(table: Any) -> None:
     assert briefs(table) == []
 
 
+def test_already_briefed_request_makes_no_model_call_and_changes_nothing(table: Any) -> None:
+    item = pending(table)
+    assert brief(table, FakeBedrock(), event(item), NOW, MODEL)["briefed"] is True
+    first = stored(table, item)["briefing"]
+    audits, usage = len(briefs(table)), usage_items(table)
+    model = FakeBedrock("Different text.")
+
+    assert brief(table, model, event(item), NOW, MODEL) == {"briefed": False}
+
+    assert model.calls == []
+    assert stored(table, item)["briefing"] == first
+    assert len(briefs(table)) == audits
+    assert usage_items(table) == usage
+
+
+def test_briefing_written_during_the_model_call_is_not_overwritten_or_audited(table: Any) -> None:
+    item = pending(table)
+    other = {"label": None, "summary_status": "error"}
+
+    class Racing(FakeBedrock):
+        def converse(self, **kwargs: Any) -> dict[str, Any]:
+            table.update_item(
+                Key={"PK": item["PK"], "SK": item["SK"]},
+                UpdateExpression="SET briefing = :b",
+                ExpressionAttributeValues={":b": other},
+            )
+            return super().converse(**kwargs)
+
+    assert brief(table, Racing(), event(item), NOW, MODEL) == {"briefed": False}
+    assert stored(table, item)["briefing"] == other
+    assert briefs(table) == []
+
+
 def test_keys_come_only_from_pk_and_sk(table: Any) -> None:
     item = pending(table)
     forged = {**event(item), "tenant_id": "globex", "employee_id": "e999", "extra": "x"}
