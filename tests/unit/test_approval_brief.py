@@ -286,6 +286,27 @@ def test_balance_after_is_the_stored_available_hours(table: Any) -> None:
     assert after == f"{int(bal['hours_available']) / 100:.2f}"
 
 
+def test_another_pending_request_is_counted_once_in_the_balance_after(table: Any) -> None:
+    other = {"start": "2027-05-03", "end": "2027-05-07", "leave_type": "VACATION"}
+    first = submit(LIAM, other, table, NOW)
+    second = submit(LIAM, WEEK, table, NOW)
+    assert first["status"] == "PENDING" and second["status"] == "PENDING"
+    key = {"PK": f"TENANT#acme#EMP#{LIAM.employee_id}", "SK": "BAL#VACATION"}
+    bal = table.get_item(Key=key, ConsistentRead=True)["Item"]
+    assert int(bal["hours_pending"]) == 8000  # two requests of 40 hours
+    item = next(i for i in requests_of(table, LIAM) if i["request_id"] == second["request_id"])
+
+    brief(table, FakeBedrock(), event(item), NOW, MODEL)
+
+    # Both requests are already out of hours_available: nothing more to subtract.
+    after = stored(table, item)["briefing"]["facts"]["balance_after"]
+    assert after == f"{int(bal['hours_available']) / 100:.2f}"
+    # Written out: balance before either request (available + pending), less the other
+    # pending request, less this one.
+    gross = int(bal["hours_available"]) + int(bal["hours_pending"])
+    assert after == f"{(gross - 4000 - 4000) / 100:.2f}"
+
+
 def test_the_model_is_sent_labeled_facts_and_no_dates_or_names(table: Any) -> None:
     item = pending(table)
     model = FakeBedrock()
