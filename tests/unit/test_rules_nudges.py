@@ -133,17 +133,17 @@ def bal(available: int, pending: int = 0, leave_type: str = "VACATION") -> Balan
 
 def test_expiring_carryover_math_in_integers() -> None:
     now = datetime(2026, 12, 20, tzinfo=UTC)
-    # cap = 5 x 8 = 40.00 hours; 100.50 - 20.25 - 40.00 = 40.25
+    # cap = 5 x 8 = 40.00 hours; available is net of pending, so 100.50 - 40.00 = 60.50
     [n] = topics(run(balances=[bal(10050, 2025)], now=now), PTO_EXPIRING)
     assert n.recipient_id == "a"
-    assert n.facts == {"hours_lost": "40.25", "year_end": "2026-12-31", "days_left": 11}
-    assert "40.25 hours" in n.text
+    assert n.facts == {"hours_lost": "60.50", "year_end": "2026-12-31", "days_left": 11}
+    assert "60.50 hours" in n.text
 
 
 def test_expiring_at_and_below_cap_sends_nothing() -> None:
     now = datetime(2026, 12, 20, tzinfo=UTC)
     assert not run(balances=[bal(4000)], now=now)
-    assert not run(balances=[bal(5000, 1000)], now=now)
+    assert not run(balances=[bal(4000, 1000)], now=now)  # pending is not subtracted again
     assert topics(run(balances=[bal(4001)], now=now), PTO_EXPIRING)[0].facts["hours_lost"] == "0.01"
 
 

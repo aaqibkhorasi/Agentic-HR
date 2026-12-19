@@ -8,7 +8,9 @@ Inputs (plain dataclasses; the caller builds them from the table items):
 - Employee(employee_id, manager_id): manager_id is None for the top approver.
 - LeaveRequest(employee_id, approver_id, start, end, status, created_at, hours):
   created_at is the ISO UTC timestamp string as stored; hours is hours x 100.
-- Balance(employee_id, leave_type, available, pending): hours x 100.
+- Balance(employee_id, leave_type, available, pending): hours x 100. available is already
+  net of pending (submitting a request moves hours from available to pending), so pending
+  is never subtracted again.
 
 Checks (output sorted by topic, then recipient):
 - COVERAGE, to a manager: on any business day (tenant holidays skipped) from tomorrow
@@ -16,7 +18,7 @@ Checks (output sorted by topic, then recipient):
   reports have APPROVED or PENDING leave. The threshold is policy.coverage_conflict_peers,
   else max(2, half the reports rounded up) as in the briefing. One nudge lists up to 3 dates.
 - PTO_EXPIRING, to an employee: within 30 days of 31 December, vacation hours that will
-  not carry over = available - pending - carryover_cap_days x hours_per_day, when positive.
+  not carry over = available - carryover_cap_days x hours_per_day, when positive.
 - APPROVAL_WAITING, to an approver: PENDING requests created more than 24 hours before
   `now`; the nudge gives the count and the oldest wait in whole days.
 """
@@ -159,7 +161,7 @@ def _expiring(today: date, policy: Policy, balances: Iterable[Balance]) -> list[
     for b in balances:
         if b.leave_type != _VACATION:
             continue
-        lost = b.available - b.pending - cap
+        lost = b.available - cap
         if lost <= 0:
             continue
         shown = hours_text(lost)
