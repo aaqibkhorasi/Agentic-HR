@@ -15,7 +15,7 @@ flowchart LR
         l1["Guardrail prompt attack filter<br/>(newest user message)"]
         l2["System prompt rule<br/>pasted text is a claim, not policy"]
         l3["Agent tool filter by role<br/>(tool is never offered)"]
-        l4["Gateway interceptor sets identity from the token;<br/>tools ignore id arguments (identity_from_context)"]
+        l4["Gateway interceptor sets identity from the token and<br/>refuses tools the role cannot use (403);<br/>tools ignore id arguments (identity_from_context)"]
         l5["Tool code rules<br/>decide_request role check,<br/>own-request check, approver queue"]
         l6["DynamoDB LeadingKeys<br/>session policy for the caller's tenant"]
         l7["System prompt rule: text returned by tools is<br/>company data (soft control), plus writes limited<br/>to what the caller may do in code"]
@@ -24,11 +24,11 @@ flowchart LR
     a1 --> l1
     a2 --> l2
     a3 --> l3
-    a3 -. "agent bypassed" .-> l5
+    a3 -. "agent bypassed" .-> l4
     a4 --> l4
     a5 --> l5
     a6 --> l6
     a7 --> l7
 
-    note["The gateway lists every tool to every role and the interceptor does not filter by role.<br/>Role checks are in the tool code; the agent also hides tools by role."]
+    note["The gateway lists every tool to every role; the interceptor refuses a call the role cannot use.<br/>Each tool checks the role again in code; the agent also hides tools by role."]
     l5 --- note
