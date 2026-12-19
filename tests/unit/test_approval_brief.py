@@ -321,6 +321,21 @@ def test_the_model_is_sent_labeled_facts_and_no_dates_or_names(table: Any) -> No
     assert "2027" not in text and "Liam" not in text
 
 
+def test_the_system_prompt_states_the_length_limit_from_the_validator(table: Any) -> None:
+    from rules.briefing import MAX_SUMMARY_CHARS
+
+    item = pending(table)
+    model = FakeBedrock()
+
+    brief(table, model, event(item), NOW, MODEL)
+
+    system = model.calls[0]["system"][0]["text"]
+    assert f"under {MAX_SUMMARY_CHARS} characters" in system
+    assert "one or two sentences" in system
+    assert "no flags" in system
+    assert "booked leave" in system
+
+
 def test_no_floats_are_stored(table: Any) -> None:
     item = pending(table)
     brief(table, FakeBedrock(), event(item), NOW, MODEL)

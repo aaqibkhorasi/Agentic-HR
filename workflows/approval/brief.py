@@ -33,7 +33,13 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from auth.pre_token import Identity
-from rules.briefing import Briefing, PeerLeave, build_briefing, validate_summary
+from rules.briefing import (
+    MAX_SUMMARY_CHARS,
+    Briefing,
+    PeerLeave,
+    build_briefing,
+    validate_summary,
+)
 from rules.events import events_from_list
 from rules.policy import policy_from_dict
 from tools.shared.audit import audit_item
@@ -52,7 +58,9 @@ SYSTEM_PROMPT: Final = (
     "You write a short note for a manager about a leave request. Write one or two plain "
     "sentences that restate only the facts and flags you are given. Do not mention dates. "
     "Do not give advice or an opinion about the request. Use the words 'booked leave' for "
-    "leave that is already booked. Use only numbers that appear in the facts."
+    "leave that is already booked. Use only numbers that appear in the facts. "
+    f"The note must be under {MAX_SUMMARY_CHARS} characters, in one or two sentences. "
+    "Do not say that there are no flags. Do not restate facts that have nothing to report."
 )
 
 
