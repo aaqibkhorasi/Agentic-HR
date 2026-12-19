@@ -1,0 +1,32 @@
+flowchart TB
+    submit["Employee submits a request<br/>(table stream starts the workflow)"]
+    unwrap["Unwrap state"]
+    subgraph brief["Brief state: Lambda brief.py, timeout 25 s, one retry on service errors"]
+        direction TB
+        facts["Rules code builds facts and flags<br/>(team overlap, balance after, notice, events)"]
+        prot{"Protected leave type?"}
+        label["Label only: approve per policy<br/>no facts, no model call"]
+        budget{"Over the daily token budget?"}
+        model["Bedrock summary: one or two sentences<br/>from labeled facts and flags"]
+        valid{"validate_summary:<br/>no recommendation words,<br/>under 300 characters,<br/>numbers found in the facts?"}
+        keep["Keep the summary"]
+        drop["Facts and flags only<br/>summary_status rejected, error or skipped"]
+        store[("Store briefing on the request item<br/>(only if still PENDING) and one audit record")]
+        facts --> prot
+        prot -- yes --> label --> store
+        prot -- no --> budget
+        budget -- yes --> drop
+        budget -- no --> model --> valid
+        valid -- yes --> keep --> store
+        valid -- no --> drop --> store
+    end
+    wait["WaitForManager: hold step"]
+    notice["SNS notice with briefing_lines"]
+    inbox["Inbox and chat show briefing_lines<br/>(list_pending_approvals)"]
+    fail["Any failure or timeout<br/>(about 60 s at most): Catch"]
+
+    submit --> unwrap --> facts
+    store --> wait
+    brief -. error .-> fail --> wait
+    wait --> notice
+    wait --> inbox

@@ -114,7 +114,19 @@ Three features turn the app from a chat with tools into an agent that pursues go
 - Step Functions runs a briefing step just before notifying the manager.
 - It gathers team overlap, balance after the request, notice given versus policy, and team events, then writes a short list of facts and flags.
 - It never recommends approve or reject. Leave types the tenant's policy marks as protected (for example sick or family leave) get the label "approve per policy" and no commentary.
-- Evals: every fact matches source data, and no briefing contains a recommendation.
+- Evals: every fact matches source data, and no briefing contains a recommendation. Flow: [diagrams/manager-briefing.drawio.png](diagrams/manager-briefing.drawio.png).
+
+**How A3 works**
+
+- **Facts in code.** `rules/briefing.py` builds the briefing as a pure function from the request, the requester's balance, the policy, the peers' requests (same manager, excluding the requester) and the team events. Facts: team overlap as counts (most peers off on one day, business days with anyone off, team size), balance after the request (available minus other pending minus this request, as hours text), notice given versus the policy minimum, and team events for the requester's department. Counts only, never names or ids, because the briefing travels over SNS and the inbox. Only APPROVED and PENDING peer leave counts.
+- **Flags.** Four codes with a fixed text, all decided in code: `TEAM_OVERLAP` (peers off on the busiest day at least max(2, half the team rounded up)), `NOTICE_AT_MINIMUM` (notice within 2 days of the minimum), `TEAM_EVENT`, `LOW_BALANCE_AFTER` (under one day of hours left). No flag says approve or reject.
+- **Protected leave.** The policy field `protected_leave_types` lists them. When it is absent it defaults to `["SICK"]`, so a tenant is protected unless it says otherwise; Acme and Globex set it to `["SICK"]`. A protected request stores only `{"label": "approve per policy"}` with `summary_status: protected`: no facts, no flags, no summary, no model call.
+- **Summary sentence.** For other leave types the Lambda `workflows/approval/brief.py` asks the agent's model (Converse API) for one or two plain sentences. The prompt carries labeled fact lines ("Peers off on the busiest day: 1 of 6", "Balance after this request: ... hours") and the flag texts, and says the note must stay under 300 characters. It sends no dates, names or event names. The call is skipped (`summary_status: skipped`) when the tenant is over its daily token budget. Tokens count toward the tenant's usage like agent turns. If the Lambda is retried after the model call, the usage is counted twice.
+- **Validation, and its limits.** `validate_summary` checks three things: no recommendation words (approve, reject, deny, decline, recommend, suggest, should, advise, grant and a few more, matched as word stems), length under 300 characters, and that each number appears among the facts or the flag texts. It does not check that a number is attached to the right fact. Before the prompt carried labeled facts, 7 of 8 accepted summaries stated something false; after labels and the length rule, 9 of 9 were accepted and none was false, on one `REPEAT=1` run. Some summaries are loosely worded ("no booked leave" where no peers are off). A validator that ties each number to its label is a possible follow-up. A rejected, failed or skipped summary leaves the facts and flags standing alone, with `summary_status` set to `rejected`, `error` or `skipped`.
+- **Where it runs.** A `Brief` Task state sits between `Unwrap` and `WaitForManager`, with `ResultPath: null`. The state has a 30 second timeout and retries Lambda service errors once after 2 seconds; the Lambda times out at 25 seconds. So the step can take up to about 60 seconds when the service fails. A Catch on `States.ALL` goes to `WaitForManager`, so any failure still lets the approval go on and a briefing never blocks an approval.
+- **What it writes.** `briefing` on the request item, conditional on `status = PENDING` (a request that is gone or decided is not briefed), and one audit record (action `brief`: leave type, flag codes, counts and `summary_status`, no text). The Lambda assumes its own data role: read on the tenant's keys, update on request items (attributes `briefing` and `status` only) and usage items, put on audit items. `bedrock:InvokeModel` is limited to the configured inference profile and its models.
+- **Where managers see it.** `hold.py` adds `briefing_lines` to the APPROVAL_NEEDED notice and the escalation notice; if the briefing is missing or malformed the notice goes out without lines. `list_pending_approvals` returns `briefing_lines` and `briefing_protected` for each pending request, so the inbox API and a manager asking in chat see the same lines, and `web/inbox.js` renders them with `textContent`. The prompt is not changed.
+- **Evals.** `evals/cases/briefing.toml` has 11 cases (9 with facts, 2 protected). `make eval-briefing` runs the real model on fixture data and scores acceptance, recommendation words and, for protected runs, that the model was not called.
 
 ## Data model
 
@@ -122,11 +134,11 @@ One DynamoDB table, `hr-agent`, with every partition key starting with `TENANT#<
 
 | Entity | PK | SK | Key attributes |
 | --- | --- | --- | --- |
-| Tenant | `TENANT#acme` | `META` | name, plan, created\_at, policy\_index, top\_approver\_id (approves requests from the person with no manager), policy (facts such as notice days and blackout dates), team\_events (optional list of name, start, end and departments) |
+| Tenant | `TENANT#acme` | `META` | name, plan, created\_at, policy\_index, top\_approver\_id (approves requests from the person with no manager), policy (facts such as notice days and blackout dates, and optional `protected_leave_types`, default `["SICK"]`), team\_events (optional list of name, start, end and departments) |
 | Employee | `TENANT#acme` | `EMP#123` | name, email, role, manager\_id, start\_date, department, title |
 | Policy document | `TENANT#acme` | `DOC#handbook` | doc\_id, doc\_version, chunk\_count, embedding\_model, ingested\_at |
 | PTO balance | `TENANT#acme#EMP#123` | `BAL#VACATION`, `BAL#SICK`, `BAL#PERSONAL` | leave\_type, hours\_available, hours\_pending, accrual\_rate (hours x 100 per year), version |
-| PTO request | `TENANT#acme#EMP#123` | `REQ#2027-01-10#r_8f2` | start, end, type, hours, status, approver\_id, task\_token (set while the approval workflow waits, never returned by a tool), execution\_id (the workflow run that owns the request), escalated\_at (set when the workflow escalates), idempotency\_key, GSI1PK, GSI1SK |
+| PTO request | `TENANT#acme#EMP#123` | `REQ#2027-01-10#r_8f2` | start, end, type, hours, status, approver\_id, task\_token (set while the approval workflow waits, never returned by a tool), execution\_id (the workflow run that owns the request), escalated\_at (set when the workflow escalates), briefing (set by the briefing step: facts and flags, or only a label for protected leave, plus an optional summary and `summary_status`), idempotency\_key, GSI1PK, GSI1SK |
 | HR ticket | `TENANT#acme#EMP#123` | `TICKET#<created_at>#t_9c1` | ticket\_id, topic, details (optional), status (`OPEN`), created\_at, GSI1PK (`TENANT#acme#HRQUEUE`), GSI1SK (`<created_at>#<ticket_id>`) |
 | Audit event | `TENANT#acme#AUDIT#2026-12-14` | `TS#<iso>#<event_id>` | actor\_id, role, tool, inputs, result, session\_id (only when valid), replay (true when an idempotent call was replayed), created\_at |
 | Usage | `TENANT#acme#USAGE#2026-12` | `DAY#14` | input\_tokens, output\_tokens, requests, est\_cost\_micro\_usd (integer micro-dollars) |
@@ -374,7 +386,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 
 - [x] P1 confirm-before-acting tokens on all write tools
 - [x] A1 goal-based requests and `find_candidate_dates`
-- [ ] A3 manager briefing step in the approval workflow
+- [x] A3 manager briefing step in the approval workflow
 - [ ] A2 nightly scheduled agent with `send_nudge`
 
 **Week 6: Production readiness**
