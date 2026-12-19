@@ -83,7 +83,7 @@ The rules engine (balance, minimum notice, blackout dates) runs before any human
 
 ## Agentic features
 
-Three features turn the app from a chat with tools into an agent that pursues goals and acts on events. All three reuse the existing tools, permissions and audit log.
+Three features turn the app from a chat with tools into an agent that pursues goals and acts on events. A1 and A3 reuse the existing tools, permissions and audit log; A2 has its own runner and data role and writes to the same audit log.
 
 ### A1. Goal-based requests
 
@@ -121,11 +121,11 @@ Three features turn the app from a chat with tools into an agent that pursues go
 - **Data role.** The runner `workflows/nudges/run.py` takes `{"tenant_id": ...}` (checked against the safe tenant id pattern) and assumes the nudge data role for that tenant through `tools/shared/tenant_data.py`, with the same `LeadingKeys` session policy as user calls. The role has GetItem and Query on `TENANT#<t>` and `TENANT#<t>#*`, PutItem and DeleteItem only on `TENANT#<t>#NUDGE#*`, and PutItem on `TENANT#<t>#AUDIT#*`. No Bedrock permission. `sns:Publish` on the notices topic is on the Lambda's execution role, not the data role (SNS has no tenant keys), as in `hold.py`.
 - **Schedule and workflow.** EventBridge Scheduler runs the Standard state machine `nightly-nudges` daily at 02:00 UTC, with its own role that can only `states:StartExecution` on that machine. A Map over `$.tenants` has `MaxConcurrency` 1 and invokes the runner for each tenant. A per-item Catch records the error and moves on, so one tenant's failure does not stop the others. The runner returns `{sent, rate_limited, checked}`. Run it by hand by starting the machine with `{"tenants": ["acme"]}`.
 - **Tenant list.** The list is the Terraform variable `nudge_tenants` (dev: acme, globex), passed in the schedule input. There is no tenant registry and a Scan would cross tenants, so a new tenant needs a variable change. Load-test tenants are never listed.
-- **Alarms.** `<prefix>-nudge-executions-failed` (`ExecutionsFailed` on the machine) and the Lambda `Errors` alarm for the nudge function, both to the alarms topic. Because of the per-tenant Catch, a tenant failure shows on the Lambda alarm, and the machine alarm covers machine-level failure.
+- **Alarms.** `<prefix>-nudge-executions-failed` (`ExecutionsFailed` on the machine) and the Lambda `Errors` alarm for the nudge function, both to the alarms topic. Because of the per-tenant Catch, an error raised by the runner shows on the Lambda alarm, and the machine alarm covers machine-level failure. A Lambda throttle or service error that persists after the retries is caught by the Map and moves neither metric, so that tenant is skipped for the night without an alarm.
 - **Tests.** Unit tests cover the checks, `send_nudge` and the runner. `tests/integration/test_nightly_nudges.py` checks that nudges go out once per week and only for the tenant, and that the deployed machine runs both dev tenants without error.
 - **Known limits.**
-  - A night that never runs has no alarm.
-  - One publish failure stops that tenant's remaining nudges until the next night, because the error ends the runner. The deleted claim lets the failed nudge retry then.
+  - A night that never runs has no alarm, and neither does a tenant skipped after a persistent Lambda throttle or service error.
+  - One publish failure stops that tenant's remaining nudges until the next night, because the error ends the runner. The deleted claim lets the failed nudge retry then. If that delete also fails, the claim stays and the nudge waits until the next ISO week.
   - The runner is N+1: it queries each employee's requests and balances one by one.
   - Nudges go to the notices SNS topic, which has no subscriptions yet, so nobody receives them. The audit records and `nudge_sent` logs show what would have been sent.
   - The 14-day coverage window and the 31 December year end are fixed in code.
@@ -349,7 +349,7 @@ hr-agent/
   agent/              # Strands agent, system prompt, tool registry by role
   auth/               # Cognito triggers (pre token generation: identity claims)
   tools/              # one folder per tool Lambda + shared auth/audit helpers
-  workflows/          # Step Functions definitions (approval, onboarding)
+  workflows/          # Step Functions definitions (approval, onboarding, nightly nudges)
   rules/              # PTO rules engine (balance, notice, blackout dates)
   ingest/             # policy chunking + embedding into S3 Vectors
   web/                # chat UI and manager inbox
