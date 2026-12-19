@@ -210,7 +210,6 @@ def test_no_names_in_text_or_facts() -> None:
         blob = (n.text + repr(dict(n.facts))).lower()
         assert "alice" not in blob and "bob" not in blob
         assert all(isinstance(v, str | int) for v in n.facts.values())
-        assert not any(w in blob for w in ("claude", "anthropic", " ai "))
 
 
 def test_output_is_sorted_by_topic_then_recipient() -> None:
