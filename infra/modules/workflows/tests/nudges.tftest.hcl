@@ -126,6 +126,11 @@ run "function_publishes_to_the_notices_topic_and_assumes_the_data_role" {
   }
 
   assert {
+    condition     = jsondecode(aws_iam_role.nudges_data.assume_role_policy).Statement[0].Principal.AWS == aws_iam_role.nudges.arn && jsondecode(aws_iam_role.nudges_data.assume_role_policy).Statement[0].Condition["ForAllValues:StringEquals"]["aws:TagKeys"] == ["tenant_id"]
+    error_message = "Only the nudge function's role may assume it, tagging tenant_id only."
+  }
+
+  assert {
     condition     = aws_lambda_function.nudges.timeout == 120 && aws_lambda_function.nudges.handler == "workflows.nudges.run.handler" && aws_cloudwatch_log_group.nudges.retention_in_days == var.log_retention_days
     error_message = "Runner: 120 second timeout, run.handler, shared log retention."
   }
@@ -160,8 +165,23 @@ run "map_runs_one_tenant_at_a_time_and_catches_errors" {
   }
 
   assert {
-    condition     = jsondecode(aws_sfn_state_machine.nudges.definition).States.ForEachTenant.ItemProcessor.States.RunNudges.Parameters.Payload["tenant_id.$"] == "$"
+    condition     = jsondecode(aws_sfn_state_machine.nudges.definition).States.ForEachTenant.ItemProcessor.States.RunNudges.Parameters.Payload["tenant_id.$"] == "$.tenant_id"
     error_message = "Each item invokes the runner with its tenant id."
+  }
+
+  assert {
+    condition     = jsondecode(aws_sfn_state_machine.nudges.definition).States.ForEachTenant.ItemSelector["tenant_id.$"] == "$$.Map.Item.Value"
+    error_message = "The Map item context is read in the ItemSelector, the only place it resolves."
+  }
+
+  assert {
+    condition     = jsondecode(aws_sfn_state_machine.nudges.definition).States.ForEachTenant.ItemProcessor.States.RunNudges.Catch[0].ResultPath == "$.error"
+    error_message = "The Catch keeps the item (and its tenant id) and adds the error beside it."
+  }
+
+  assert {
+    condition     = !strcontains(jsonencode(jsondecode(aws_sfn_state_machine.nudges.definition).States.ForEachTenant.ItemProcessor), "Map.Item")
+    error_message = "No state inside the ItemProcessor may read the Map context."
   }
 
   assert {
@@ -185,13 +205,13 @@ run "bad_tenant_id_is_rejected" {
   expect_failures = [var.nudge_tenants]
 }
 
-run "tenant_list_defaults_to_empty" {
+run "empty_tenant_list_gives_empty_input" {
   variables {
     nudge_tenants = []
   }
 
   assert {
     condition     = jsondecode(aws_scheduler_schedule.nudges.target[0].input).tenants == []
-    error_message = "No tenants by default."
+    error_message = "An empty list is valid and is passed through."
   }
 }

@@ -6,6 +6,9 @@
       "Type": "Map",
       "ItemsPath": "$.tenants",
       "MaxConcurrency": 1,
+      "ItemSelector": {
+        "tenant_id.$": "$$.Map.Item.Value"
+      },
       "ItemProcessor": {
         "ProcessorConfig": {
           "Mode": "INLINE"
@@ -18,7 +21,7 @@
             "Parameters": {
               "FunctionName": "${nudge_function_arn}",
               "Payload": {
-                "tenant_id.$": "$"
+                "tenant_id.$": "$.tenant_id"
               }
             },
             "OutputPath": "$.Payload",
@@ -39,7 +42,7 @@
             "Catch": [
               {
                 "ErrorEquals": ["States.ALL"],
-                "ResultPath": "$",
+                "ResultPath": "$.error",
                 "Next": "RecordError"
               }
             ],
@@ -48,9 +51,9 @@
           "RecordError": {
             "Type": "Pass",
             "Parameters": {
-              "tenant_id.$": "$$.Map.Item.Value",
+              "tenant_id.$": "$.tenant_id",
               "status": "ERROR",
-              "error.$": "$"
+              "error.$": "$.error"
             },
             "End": true
           }
