@@ -234,3 +234,58 @@ def test_output_is_sorted_by_topic_then_recipient() -> None:
 def test_naive_now_is_rejected() -> None:
     with pytest.raises(ValueError):
         find_nudges(datetime(2026, 12, 14), POLICY, TEAM, [], [])
+
+
+def test_waiting_naive_timestamp_is_read_as_utc() -> None:
+    naive = (NOW - timedelta(hours=30)).replace(tzinfo=None).isoformat()
+    assert topics(run([dataclasses.replace(waiting(NOW), created_at=naive)]), APPROVAL_WAITING)
+    fresh = (NOW - timedelta(hours=23)).replace(tzinfo=None).isoformat()
+    assert not run([dataclasses.replace(waiting(NOW), created_at=fresh)])
+
+
+@pytest.mark.parametrize("bad", ["", "not a date", "2026-13-45T00:00:00"])
+def test_waiting_skips_an_unreadable_timestamp(bad: str) -> None:
+    good = waiting(NOW - timedelta(hours=30))
+    broken = dataclasses.replace(waiting(NOW), created_at=bad)
+    [n] = topics(run([broken, good]), APPROVAL_WAITING)
+    assert n.facts["waiting"] == 1
+    # coverage does not use created_at, so a bad one still counts there
+    day = date(2026, 12, 16)
+    reqs = [dataclasses.replace(leave(e, "2026-12-16", "2026-12-16"), created_at=bad) for e in "ab"]
+    assert day and topics(run(reqs), COVERAGE)
+
+
+def test_coverage_counts_leave_already_running_on_its_in_window_days() -> None:
+    reqs = [leave("a", "2026-12-10", "2026-12-15"), leave("b", "2026-12-14", "2026-12-15")]
+    [n] = topics(run(reqs), COVERAGE)
+    assert n.facts["dates"] == "2026-12-15" and n.facts["conflict_days"] == 1
+
+
+def test_coverage_counts_only_inside_the_window_for_a_spanning_request() -> None:
+    reqs = [leave("a", "2026-12-28", "2027-01-08"), leave("b", "2026-12-28", "2027-01-08")]
+    [n] = topics(run(reqs), COVERAGE)
+    assert n.facts["conflict_days"] == 1 and n.facts["dates"] == "2026-12-28"
+
+
+def test_expiring_uses_the_tenant_hours_per_day() -> None:
+    policy = dataclasses.replace(POLICY, hours_per_day=6)  # cap = 5 x 6 = 30.00 hours
+    now = datetime(2026, 12, 20, tzinfo=UTC)
+    [n] = topics(run(balances=[bal(4050, 300)], policy=policy, now=now), PTO_EXPIRING)
+    assert n.facts["hours_lost"] == "10.50"
+    assert not run(balances=[bal(3000)], policy=policy, now=now)
+
+
+def test_singular_and_plural_wording() -> None:
+    one = topics(run(balances=[bal(9000)], now=datetime(2026, 12, 30, tzinfo=UTC)), PTO_EXPIRING)
+    assert "(1 day left)" in one[0].text
+    zero = topics(run(balances=[bal(9000)], now=datetime(2026, 12, 31, tzinfo=UTC)), PTO_EXPIRING)
+    assert "(0 days left)" in zero[0].text
+    [w] = topics(run([waiting(NOW - timedelta(hours=30))]), APPROVAL_WAITING)
+    assert "1 leave request has been waiting" in w.text and "oldest has waited 1 day." in w.text
+    [w2] = topics(run([waiting(NOW - timedelta(hours=60))]), APPROVAL_WAITING)
+    assert "oldest has waited 2 days." in w2.text
+    [c] = topics(
+        run([leave("a", "2026-12-16", "2026-12-16"), leave("b", "2026-12-16", "2026-12-16")]),
+        COVERAGE,
+    )
+    assert "1 upcoming business day in" in c.text and " has 2 or more" in c.text

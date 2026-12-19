@@ -20,7 +20,8 @@ Checks (output sorted by topic, then recipient):
 - PTO_EXPIRING, to an employee: within 30 days of 31 December, vacation hours that will
   not carry over = available - carryover_cap_days x hours_per_day, when positive.
 - APPROVAL_WAITING, to an approver: PENDING requests created more than 24 hours before
-  `now`; the nudge gives the count and the oldest wait in whole days.
+  `now`; the nudge gives the count and the oldest wait in whole days. A naive created_at is
+  read as UTC; an unreadable one is skipped.
 """
 
 from __future__ import annotations
@@ -180,12 +181,24 @@ def _expiring(today: date, policy: Policy, balances: Iterable[Balance]) -> list[
     return out
 
 
+def _created(value: str) -> datetime | None:
+    """The stored timestamp as UTC; a naive one is taken as UTC, an unreadable one is None."""
+    try:
+        created = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return created.replace(tzinfo=UTC) if created.tzinfo is None else created
+
+
 def _waiting(now: datetime, requests: Sequence[LeaveRequest]) -> list[Nudge]:
     waits: dict[str, list[timedelta]] = defaultdict(list)
     for r in requests:
         if r.status != PENDING:
             continue
-        wait = now - datetime.fromisoformat(r.created_at)
+        created = _created(r.created_at)
+        if created is None:
+            continue  # cannot be judged as waiting; one bad item must not stop the run
+        wait = now - created
         if wait > WAIT_LIMIT:
             waits[r.approver_id].append(wait)
     out: list[Nudge] = []
