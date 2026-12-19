@@ -14,6 +14,7 @@ from rules.briefing import (
     BriefingFacts,
     PeerLeave,
     build_briefing,
+    flag_texts,
     validate_summary,
 )
 from rules.engine import LeaveRequest, Requester, check_request
@@ -570,3 +571,33 @@ def test_every_number_in_the_prompt_lines_is_an_allowed_number() -> None:
     facts = facts_of(peers=_off(3), team_size=6)
     for line in facts.prompt_lines():
         assert validate_summary(line, facts) is None, line
+
+
+def test_numbers_in_the_flag_texts_are_allowed_even_when_no_fact_is_that_number() -> None:
+    # No count, hours or notice here is 1, but the overlap flag text says "on one day".
+    off = [peer(f"p{i}", FEB1, date(2027, 2, 5)) for i in range(3)]
+    briefing = build(peers=off, team_size=6)
+    facts = briefing.facts
+    assert facts is not None
+    assert (facts.peers_off_max, facts.days_with_peers_off, facts.team_size) == (3, 5, 6)
+    assert "1" not in facts.display_values()
+    assert "TEAM_OVERLAP" in [f.code for f in briefing.flags]
+
+    assert validate_summary("Up to 3 of 6 teammates are off on one day.", facts) is None
+    assert validate_summary("Up to 3 of 6 teammates are off on two days.", facts) == (
+        "UNSUPPORTED_NUMBER"
+    )
+
+
+def test_flag_texts_match_the_flags_the_code_raises() -> None:
+    briefing = build(
+        peers=[peer(f"p{i}", FEB1, date(2027, 2, 5)) for i in range(3)],
+        team_size=6,
+        available_hours=5000,
+        today=date(2027, 1, 20),
+    )
+    assert briefing.facts is not None
+    raised = {f.text for f in briefing.flags}
+    assert raised >= {t for t in flag_texts(briefing.facts) if "Notice" in t or "Up to" in t}
+    for flag in briefing.flags:
+        assert validate_summary(flag.text, briefing.facts) is None or flag.code == "TEAM_EVENT"

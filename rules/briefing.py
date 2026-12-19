@@ -303,7 +303,7 @@ def validate_summary(text: str, facts: BriefingFacts) -> str | None:
         return "TOO_LONG"
     if _RECOMMENDATION.search(text):
         return "RECOMMENDATION"
-    allowed = _numbers(facts.display_values())
+    allowed = _numbers([*facts.display_values(), *flag_texts(facts)])
     if not _numbers([text]) <= allowed:
         return "UNSUPPORTED_NUMBER"
     return None
@@ -334,35 +334,49 @@ def _event_names(
     )
 
 
+def _overlap_text(facts: BriefingFacts) -> str:
+    return (
+        f"Up to {facts.peers_off_max} of {facts.team_size} teammates are off "
+        "on one day of this request."
+    )
+
+
+def _notice_text(notice: Notice) -> str:
+    return (
+        f"Notice given is {notice.given} {notice.unit}; the policy minimum is "
+        f"{notice.minimum} {notice.unit}."
+    )
+
+
+def _low_balance_text(facts: BriefingFacts) -> str:
+    return f"Balance after this request is {facts.balance_after_text} hours."
+
+
+def flag_texts(facts: BriefingFacts) -> list[str]:
+    """The text of every flag that can carry a number, built the way _flags builds it.
+
+    Whichever flags fire, the model is sent these texts, so the numbers in them (such as
+    the "one" of "on one day") are numbers a summary may restate. The team event flag is
+    left out: its text holds event names, which never count as numbers.
+    """
+    texts = [_overlap_text(facts), _low_balance_text(facts)]
+    if facts.notice is not None:
+        texts.append(_notice_text(facts.notice))
+    return texts
+
+
 def _flags(policy: Policy, facts: BriefingFacts) -> tuple[Flag, ...]:
     flags: list[Flag] = []
     threshold = max(2, -(-facts.team_size // 2))
     if facts.peers_off_max >= threshold:
-        flags.append(
-            Flag(
-                "TEAM_OVERLAP",
-                f"Up to {facts.peers_off_max} of {facts.team_size} teammates are off "
-                "on one day of this request.",
-            )
-        )
+        flags.append(Flag("TEAM_OVERLAP", _overlap_text(facts)))
     notice = facts.notice
     if notice is not None and notice.given - notice.minimum <= NOTICE_MARGIN_DAYS:
-        flags.append(
-            Flag(
-                "NOTICE_AT_MINIMUM",
-                f"Notice given is {notice.given} {notice.unit}; the policy minimum is "
-                f"{notice.minimum} {notice.unit}.",
-            )
-        )
+        flags.append(Flag("NOTICE_AT_MINIMUM", _notice_text(notice)))
     if facts.events:
         flags.append(Flag("TEAM_EVENT", f"Overlaps team event: {', '.join(facts.events)}."))
     if facts.balance_after < policy.hours_per_day * 100:
-        flags.append(
-            Flag(
-                "LOW_BALANCE_AFTER",
-                f"Balance after this request is {facts.balance_after_text} hours.",
-            )
-        )
+        flags.append(Flag("LOW_BALANCE_AFTER", _low_balance_text(facts)))
     return tuple(flags)
 
 
