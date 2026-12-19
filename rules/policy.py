@@ -58,6 +58,8 @@ class Policy:
     holidays: tuple[date, ...] = ()
     # Leave types a manager only confirms per policy; a tenant is protected unless it says so.
     protected_leave_types: tuple[str, ...] = DEFAULT_PROTECTED
+    # Direct reports off on one day that make the nightly coverage nudge; None = derived rule.
+    coverage_conflict_peers: int | None = None
 
     def vacation_days(self, years: int) -> int:
         eligible = [t for t in self.vacation_tiers if years >= t.min_years]
@@ -86,6 +88,11 @@ def policy_from_dict(raw: Mapping[str, Any]) -> Policy:
             blackout_windows=tuple(_window(w) for w in raw["blackout_windows"]),
             holidays=tuple(_holiday(h) for h in raw.get("holidays", ())),
             protected_leave_types=_protected(raw.get("protected_leave_types")),
+            coverage_conflict_peers=(
+                None
+                if raw.get("coverage_conflict_peers") is None
+                else _positive(raw, "coverage_conflict_peers")
+            ),
         )
     except KeyError as exc:
         raise PolicyError(f"policy fact {exc.args[0]} is missing") from exc
@@ -96,7 +103,7 @@ def policy_from_dict(raw: Mapping[str, Any]) -> Policy:
 
 def policy_to_dict(policy: Policy) -> dict[str, Any]:
     """The JSON / DynamoDB form of the policy facts."""
-    return {
+    out: dict[str, Any] = {
         "hours_per_day": policy.hours_per_day,
         "vacation_tiers": [
             {"min_years": t.min_years, "days": t.days} for t in policy.vacation_tiers
@@ -123,6 +130,9 @@ def policy_to_dict(policy: Policy) -> dict[str, Any]:
         "holidays": [h.isoformat() for h in policy.holidays],
         "protected_leave_types": list(policy.protected_leave_types),
     }
+    if policy.coverage_conflict_peers is not None:
+        out["coverage_conflict_peers"] = policy.coverage_conflict_peers
+    return out
 
 
 def _whole(raw: Mapping[str, Any], name: str) -> int:

@@ -52,6 +52,7 @@
       "2027-06-18", "2027-07-05", "2027-09-06", "2027-11-25",
       "2027-11-26", "2027-12-24", "2027-12-31"
     ],
-    "protected_leave_types": ["SICK"]
+    "protected_leave_types": ["SICK"],
+    "coverage_conflict_peers": 2
   }
 }

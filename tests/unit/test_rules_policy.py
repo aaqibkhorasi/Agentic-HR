@@ -133,3 +133,18 @@ def test_protected_leave_types_may_be_empty() -> None:
 def test_protected_leave_types_are_validated(bad: Any) -> None:
     with pytest.raises(PolicyError, match="protected_leave_types"):
         policy_from_dict({**RAW, "protected_leave_types": bad})
+
+
+def test_coverage_conflict_peers_is_optional_and_round_trips() -> None:
+    assert policy_from_dict(RAW).coverage_conflict_peers is None
+    assert "coverage_conflict_peers" not in policy_to_dict(policy_from_dict(RAW))
+    policy = policy_from_dict({**RAW, "coverage_conflict_peers": Decimal(3)})
+    assert policy.coverage_conflict_peers == 3
+    assert policy_to_dict(policy)["coverage_conflict_peers"] == 3
+    assert policy_from_dict(policy_to_dict(policy)) == policy
+
+
+@pytest.mark.parametrize("bad", [0, -1, 1.5, "2", True])
+def test_coverage_conflict_peers_must_be_a_positive_whole_number(bad: Any) -> None:
+    with pytest.raises(PolicyError, match="coverage_conflict_peers"):
+        policy_from_dict({**RAW, "coverage_conflict_peers": bad})
