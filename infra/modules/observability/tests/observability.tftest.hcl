@@ -25,6 +25,7 @@ variables {
   runtime_id                   = "agentic_hr_test_agent-AbCdEfGhIj"
   approval_state_machine_arn   = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-approval"
   onboarding_state_machine_arn = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-onboarding"
+  nudge_state_machine_arn      = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-nightly-nudges"
   price_in_micro_usd_per_1k    = 800
   price_out_micro_usd_per_1k   = 3200
   tool_log_groups = {
@@ -128,6 +129,7 @@ run "alarms_notify_the_topic_and_ignore_missing_data" {
         aws_cloudwatch_metric_alarm.tool_error_rate,
         aws_cloudwatch_metric_alarm.approval_failed,
         aws_cloudwatch_metric_alarm.onboarding_failed,
+        aws_cloudwatch_metric_alarm.nudge_failed,
         aws_cloudwatch_metric_alarm.budget_exceeded,
       ] : a.treat_missing_data == "notBreaching" && length(a.alarm_actions) == 1
     ])
@@ -142,6 +144,11 @@ run "alarms_notify_the_topic_and_ignore_missing_data" {
   assert {
     condition     = aws_cloudwatch_metric_alarm.onboarding_failed.dimensions["StateMachineArn"] == var.onboarding_state_machine_arn
     error_message = "onboarding alarm must watch the onboarding machine"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.nudge_failed.metric_name == "ExecutionsFailed" && aws_cloudwatch_metric_alarm.nudge_failed.dimensions["StateMachineArn"] == var.nudge_state_machine_arn
+    error_message = "nudge alarm must watch the nudge machine"
   }
 
   assert {

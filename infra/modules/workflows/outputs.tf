@@ -32,3 +32,13 @@ output "brief_function_name" {
   description = "Name of the briefing function."
   value       = aws_lambda_function.brief.function_name
 }
+
+output "nudge_function_name" {
+  description = "Name of the nightly nudge function."
+  value       = aws_lambda_function.nudges.function_name
+}
+
+output "nudge_state_machine_arn" {
+  description = "ARN of the nightly nudge state machine."
+  value       = aws_sfn_state_machine.nudges.arn
+}

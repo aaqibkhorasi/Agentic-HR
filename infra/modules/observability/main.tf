@@ -318,6 +318,22 @@ resource "aws_cloudwatch_metric_alarm" "onboarding_failed" {
   ok_actions          = [aws_sns_topic.alarms.arn]
 }
 
+resource "aws_cloudwatch_metric_alarm" "nudge_failed" {
+  alarm_name          = "${var.name_prefix}-nudge-executions-failed"
+  alarm_description   = "A nightly nudge execution failed."
+  namespace           = "AWS/States"
+  metric_name         = "ExecutionsFailed"
+  dimensions          = { StateMachineArn = var.nudge_state_machine_arn }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  ok_actions          = [aws_sns_topic.alarms.arn]
+}
+
 # Any Lambda error, including those the handlers do not log as tool_error (timeouts,
 # crashes, out of memory) and the interceptor and inbox functions the filters above do
 # not cover. One alarm per function; a metric math alarm would hit the 10 metric limit.

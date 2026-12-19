@@ -93,3 +93,14 @@ variable "price_out_micro_usd_per_1k" {
   type        = number
   default     = 3200
 }
+
+variable "nudge_tenants" {
+  description = "Tenants the nightly nudge job covers, passed in the schedule input. There is no tenant registry, so a new tenant is added here. Never list load-test tenants."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for t in var.nudge_tenants : can(regex("^[a-z][a-z0-9-]{1,30}$", t))])
+    error_message = "Each nudge tenant id must match ^[a-z][a-z0-9-]{1,30}$."
+  }
+}

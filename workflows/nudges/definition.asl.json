@@ -1,0 +1,62 @@
+{
+  "Comment": "Nightly nudges: one runner call per tenant, one tenant at a time. A failing tenant is recorded and the rest still run.",
+  "StartAt": "ForEachTenant",
+  "States": {
+    "ForEachTenant": {
+      "Type": "Map",
+      "ItemsPath": "$.tenants",
+      "MaxConcurrency": 1,
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "RunNudges",
+        "States": {
+          "RunNudges": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${nudge_function_arn}",
+              "Payload": {
+                "tenant_id.$": "$"
+              }
+            },
+            "OutputPath": "$.Payload",
+            "TimeoutSeconds": 130,
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 2,
+                "BackoffRate": 2
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": ["States.ALL"],
+                "ResultPath": "$",
+                "Next": "RecordError"
+              }
+            ],
+            "End": true
+          },
+          "RecordError": {
+            "Type": "Pass",
+            "Parameters": {
+              "tenant_id.$": "$$.Map.Item.Value",
+              "status": "ERROR",
+              "error.$": "$"
+            },
+            "End": true
+          }
+        }
+      },
+      "End": true
+    }
+  }
+}

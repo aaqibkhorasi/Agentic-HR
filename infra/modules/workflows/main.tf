@@ -16,7 +16,7 @@ locals {
   hold_name    = "${var.name_prefix}-hold-for-decision"
   machine_name = "${var.name_prefix}-approval"
   pipe_name    = "${var.name_prefix}-approval-start"
-  allow_assume = { for svc in ["lambda", "states", "pipes"] : svc => jsonencode({
+  allow_assume = { for svc in ["lambda", "states", "pipes", "scheduler"] : svc => jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
