@@ -286,6 +286,20 @@ def test_balance_after_is_the_stored_available_hours(table: Any) -> None:
     assert after == f"{int(bal['hours_available']) / 100:.2f}"
 
 
+def test_the_model_is_sent_labeled_facts_and_no_dates_or_names(table: Any) -> None:
+    item = pending(table)
+    model = FakeBedrock()
+
+    brief(table, model, event(item), NOW, MODEL)
+
+    sent = json.loads(model.calls[0]["messages"][0]["content"][0]["text"])
+    assert sent["facts"][0] == "Requested: 5 business days (40.00 hours)"
+    assert any(line.startswith("Balance after this request: ") for line in sent["facts"])
+    assert any(line.startswith("Peers off on the busiest day: ") for line in sent["facts"])
+    text = json.dumps(sent)
+    assert "2027" not in text and "Liam" not in text
+
+
 def test_no_floats_are_stored(table: Any) -> None:
     item = pending(table)
     brief(table, FakeBedrock(), event(item), NOW, MODEL)

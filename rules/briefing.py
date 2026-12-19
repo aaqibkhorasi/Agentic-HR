@@ -127,6 +127,27 @@ class BriefingFacts:
             out += [str(self.notice.given), str(self.notice.minimum)]
         return out
 
+    def prompt_lines(self) -> list[str]:
+        """The facts as labeled lines for the model: no dates, no event names.
+
+        Every number here is one of display_values, so a summary that restates them
+        passes validate_summary.
+        """
+        days = f"{self.business_days} business day{'' if self.business_days == 1 else 's'}"
+        lines = [
+            f"Requested: {days} ({hours_text(self.hours)} hours)",
+            f"Peers off on the busiest day: {self.peers_off_max} of {self.team_size}",
+            "Business days with at least one peer off: "
+            f"{self.days_with_peers_off} of {self.business_days}",
+            f"Balance after this request: {self.balance_after_text} hours",
+        ]
+        if self.notice is not None:
+            lines.append(
+                f"Notice given: {self.notice.given} {self.notice.unit} "
+                f"(policy minimum {self.notice.minimum} {self.notice.unit})"
+            )
+        return lines
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "request": {

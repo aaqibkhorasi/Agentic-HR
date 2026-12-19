@@ -213,7 +213,7 @@ def summary_prompt(briefing: Briefing) -> str:
         raise ValueError("a protected briefing has no summary")
     return json.dumps(
         {
-            "facts": facts.display_values(),
+            "facts": facts.prompt_lines(),
             "flags": [
                 EVENT_FLAG_PROMPT_TEXT if f.code == EVENT_FLAG else f.text for f in briefing.flags
             ],

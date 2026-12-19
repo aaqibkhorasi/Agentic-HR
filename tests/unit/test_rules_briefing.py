@@ -539,3 +539,34 @@ def test_team_size_below_the_peers_given_is_an_error() -> None:
     with pytest.raises(ValueError, match="team_size"):
         build(peers=_off(3), team_size=2)
     build(peers=_off(3), team_size=3)
+
+
+# --- prompt lines and the numbers flag texts bring -----------------------
+
+
+def test_prompt_lines_label_every_fact_and_hold_no_dates_or_event_names() -> None:
+    facts = facts_of(peers=_off(2), events=[TeamEvent("Release freeze 9", FEB1, date(2027, 2, 3))])
+
+    assert facts.prompt_lines() == [
+        "Requested: 5 business days (40.00 hours)",
+        "Peers off on the busiest day: 2 of 5",
+        "Business days with at least one peer off: 1 of 5",
+        "Balance after this request: 52.00 hours",
+        "Notice given: 45 days (policy minimum 14 days)",
+    ]
+    text = " ".join(facts.prompt_lines())
+    assert "2027" not in text and "Release" not in text
+
+
+def test_prompt_lines_for_one_day_and_business_day_notice() -> None:
+    facts = facts_of(end=FEB1, hours=800, today=date(2027, 1, 27))
+
+    lines = facts.prompt_lines()
+    assert lines[0] == "Requested: 1 business day (8.00 hours)"
+    assert lines[-1] == "Notice given: 2 business days (policy minimum 2 business days)"
+
+
+def test_every_number_in_the_prompt_lines_is_an_allowed_number() -> None:
+    facts = facts_of(peers=_off(3), team_size=6)
+    for line in facts.prompt_lines():
+        assert validate_summary(line, facts) is None, line
