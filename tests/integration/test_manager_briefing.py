@@ -124,9 +124,27 @@ def test_vacation_briefing_facts_match_the_table_and_the_inbox_shows_them(
 ) -> None:
     liam, sofia = token(LIAM), token(SOFIA)
     start, end = three_days_ahead(26)
-    balance = _table().get_item(Key=_balance_key(), ConsistentRead=True)["Item"]
-    available, pending_before = int(balance["hours_available"]), int(balance["hours_pending"])
+    other_start, other_end = three_days_ahead(30)
 
+    # A second PENDING request on the same balance, so counting it twice (or not at all)
+    # would give a different exact number than the right one.
+    with booked_as_liam(liam, "VACATION", other_start, other_end) as other:
+        assert other["status"] == "PENDING", other
+        balance = _table().get_item(Key=_balance_key(), ConsistentRead=True)["Item"]
+        # Submit moves hours from available to pending, so stored available is already net
+        # of every pending request.
+        available, pending_before = int(balance["hours_available"]), int(balance["hours_pending"])
+        assert pending_before > 0
+        _check_vacation(liam, sofia, start, end, available)
+
+
+def _check_vacation(
+    liam: str,
+    sofia: str,
+    start: str,
+    end: str,
+    available: int,
+) -> None:
     with booked_as_liam(liam, "VACATION", start, end) as result:
         assert result["status"] == "PENDING", result
         request_id = result["request_id"]
@@ -142,7 +160,7 @@ def test_vacation_briefing_facts_match_the_table_and_the_inbox_shows_them(
         assert facts["request"]["leave_type"] == "VACATION"
         assert facts["request"]["business_days"] == len(days)
         assert facts["request"]["hours"] == hours_text(int(item["hours"]))
-        assert facts["balance_after"] == hours_text(available - pending_before - int(item["hours"]))
+        assert facts["balance_after"] == hours_text(available - int(item["hours"]))
 
         # Notice given versus the policy minimum (3 or more days of vacation: calendar days).
         notice = meta["policy"]["notice"]
