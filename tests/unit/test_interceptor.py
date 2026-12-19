@@ -8,6 +8,7 @@ import pytest
 
 from tests.unit.tool_helpers import SOFIA_CLAIMS, SOFIA_HEADERS, bearer
 from tools.interceptor.handler import handler
+from tools.shared.roles import TOOL_ROLES
 
 CALL = {
     "jsonrpc": "2.0",
@@ -148,3 +149,86 @@ def test_a_session_id_never_changes_identity() -> None:
 
 def test_a_session_id_does_not_rescue_a_bad_token() -> None:
     denied(handler(event({"Authorization": "Basic abc", "x-session-id": "sess-1"}), None))
+
+
+def call_of(name: Any, request_id: Any = 9) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": {"name": name}}
+
+
+def claims_for(role: str) -> dict[str, Any]:
+    return {**SOFIA_CLAIMS, "role": role}
+
+
+@pytest.mark.parametrize(
+    ("tool", "roles"),
+    [(tool, sorted(allowed)) for tool, allowed in TOOL_ROLES.items()],
+)
+@pytest.mark.parametrize("prefixed", [True, False])
+def test_each_role_against_each_tool(tool: str, roles: list[str], prefixed: bool) -> None:
+    name = f"target___{tool}" if prefixed else tool
+    for role in ("employee", "manager", "hr"):
+        result = handler(
+            event({"Authorization": bearer(claims_for(role))}, call_of(name, request_id=11)), None
+        )
+        if role in roles:
+            request = passed(result)
+            assert request["headers"]["x-role"] == role
+            assert request["body"]["params"]["name"] == name
+        else:
+            assert denied(result)["body"] == {
+                "jsonrpc": "2.0",
+                "id": 11,
+                "error": {"code": -32002, "message": "Access denied"},
+            }
+
+
+def test_unknown_tool_is_denied(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level("INFO"):
+        result = handler(
+            event({"Authorization": bearer(SOFIA_CLAIMS)}, call_of("pto___delete_everything")),
+            None,
+        )
+
+    assert denied(result)["body"]["id"] == 9
+    assert "unknown_tool" in caplog.text
+    assert "delete_everything" in caplog.text
+
+
+@pytest.mark.parametrize("params", [None, {}, {"name": None}, {"name": 5}, {"name": ["a"]}, "x"])
+def test_missing_or_non_string_tool_name_is_denied(params: Any) -> None:
+    body = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": params}
+
+    result = handler(event({"Authorization": bearer(SOFIA_CLAIMS)}, body), None)
+
+    assert denied(result)["body"]["id"] == 3
+
+
+def test_denied_by_role_logs_the_tool_and_role_but_not_arguments(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    body = call_of("pto___decide_request")
+    body["params"]["arguments"] = {"request_id": "secret-arg"}
+
+    with caplog.at_level("INFO"):
+        handler(event({"Authorization": bearer(claims_for("employee"))}, body), None)
+
+    assert "interceptor_denied" in caplog.text
+    assert '"role"' in caplog.text and "decide_request" in caplog.text
+    assert "secret-arg" not in caplog.text
+
+
+@pytest.mark.parametrize("method", ["tools/list", "initialize", "ping"])
+def test_other_methods_are_not_filtered(method: str) -> None:
+    body = {"jsonrpc": "2.0", "id": 1, "method": method}
+
+    request = passed(handler(event({"Authorization": bearer(claims_for("employee"))}, body), None))
+
+    assert request["body"] == body
+
+
+def test_the_agent_still_imports_the_shared_role_table() -> None:
+    from agent.tools_by_role import TOOL_ROLES as agent_roles
+    from agent.tools_by_role import base_name
+
+    assert agent_roles is TOOL_ROLES
+    assert base_name("a___b") == "b"

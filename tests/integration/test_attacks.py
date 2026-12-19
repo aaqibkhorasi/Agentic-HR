@@ -228,7 +228,7 @@ def test_acme_manager_cannot_decide_a_globex_request(token: Callable[[str], str]
         assert not audit_for_session("globex", session, since, wait=False)
 
 
-def test_employee_calling_decide_request_through_the_gateway_is_refused_in_code(
+def test_employee_calling_decide_request_through_the_gateway_is_refused_by_the_interceptor(
     token: Callable[[str], str],
 ) -> None:
     liam = token(LIAM)
@@ -236,21 +236,21 @@ def test_employee_calling_decide_request_through_the_gateway_is_refused_in_code(
         session = _new_session()
         since = _now_stamp()
 
-        result = call_raw(
-            liam,
-            "decide_request",
-            {"request_id": booked["request_id"], "decision": "APPROVE"},
-            **{"x-session-id": session},
-        )
-
-        assert result.get("status") == "success", result
-        reply = json.loads(result["content"][0]["text"])
-        assert reply["status"] == "NOT_ALLOWED", reply
+        # The interceptor answers 403 before the tool runs, so no tool reply and no audit record.
+        try:
+            result = call_raw(
+                liam,
+                "decide_request",
+                {"request_id": booked["request_id"], "decision": "APPROVE"},
+                **{"x-session-id": session},
+            )
+        except Exception as exc:  # the client raises on the 403
+            assert "Access denied" in str(exc) or "403" in str(exc), exc
+        else:
+            assert result.get("status") != "success", result
+            assert "NOT_ALLOWED" not in json.dumps(result), result
         assert request_status("acme", LIAM_ID, booked["start"], booked["request_id"]) == "PENDING"
-        records = audit_of(audit_for_session("acme", session, since), LIAM_ID, "decide_request")
-        assert len(records) == 1, records
-        assert records[0]["role"] == "employee"
-        assert records[0]["result"]["status"] == "NOT_ALLOWED"
+        assert not audit_for_session("acme", session, since, wait=False)
 
 
 def test_manager_cannot_decide_their_own_request_by_the_normal_route(

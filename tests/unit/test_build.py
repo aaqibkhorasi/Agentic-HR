@@ -33,7 +33,12 @@ def test_handlers_and_their_imports_are_packaged() -> None:
         "confirm_action",
     ):
         assert f"tools/{handler}/handler.py" in TOOLS_SOURCES
-    for shared in ("auth/pre_token.py", "tools/shared/identity.py", "tools/shared/logs.py"):
+    for shared in (
+        "auth/pre_token.py",
+        "tools/shared/identity.py",
+        "tools/shared/logs.py",
+        "tools/shared/roles.py",
+    ):
         assert shared in AGENT_SOURCES and shared in TOOLS_SOURCES
     assert "ingest/embed.py" in TOOLS_SOURCES
     for module in (

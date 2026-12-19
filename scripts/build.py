@@ -41,6 +41,7 @@ AGENT_SOURCES: Final = (
     "tools/shared/__init__.py",
     "tools/shared/identity.py",
     "tools/shared/logs.py",
+    "tools/shared/roles.py",
     "tools/shared/tenant_data.py",
     "tools/shared/usage.py",
 )
