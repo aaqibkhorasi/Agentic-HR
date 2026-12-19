@@ -37,6 +37,13 @@ import boto3
 from auth.pre_token import Identity, InvalidIdentityError
 
 _TENANT_ID: Final = re.compile(r"[a-z][a-z0-9-]{1,30}")
+
+
+def valid_tenant_id(value: object) -> bool:
+    """True when value is a well-formed tenant id (the pattern the session policy relies on)."""
+    return isinstance(value, str) and _TENANT_ID.fullmatch(value) is not None
+
+
 _SESSION_SECONDS: Final = 900
 _REFRESH_MARGIN: Final = timedelta(seconds=60)
 

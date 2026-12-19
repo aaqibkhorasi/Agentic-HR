@@ -80,15 +80,25 @@ def send_nudge(
         table.delete_item(Key=key)
         raise
 
-    table.put_item(
-        Item=audit_item(
-            Identity(tenant_id, "workflow", "system"),
-            "nudge",
-            {"topic": nudge.topic, "recipient_id": nudge.recipient_id},
-            {"status": SENT, "week": iso_week(now)},
-            now.astimezone(UTC),
-            new_event_id(),
+    try:
+        table.put_item(
+            Item=audit_item(
+                Identity(tenant_id, "workflow", "system"),
+                "nudge",
+                {"topic": nudge.topic, "recipient_id": nudge.recipient_id},
+                {"status": SENT, "week": iso_week(now)},
+                now.astimezone(UTC),
+                new_event_id(),
+            )
         )
-    )
+    except Exception:
+        # The nudge went out; keep the claim so it is not sent twice, and leave a trace.
+        log_event(
+            "nudge_audit_failed",
+            tenant_id=tenant_id,
+            topic=nudge.topic,
+            recipient_id=nudge.recipient_id,
+        )
+        raise
     log_event("nudge_sent", tenant_id=tenant_id, topic=nudge.topic)
     return SENT

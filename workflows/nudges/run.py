@@ -23,7 +23,7 @@ from auth.pre_token import Identity
 from rules.nudges import Balance, Employee, LeaveRequest, find_nudges
 from rules.policy import policy_from_dict
 from tools.shared.logs import log_event
-from tools.shared.tenant_data import _TENANT_ID, tenant_table
+from tools.shared.tenant_data import tenant_table, valid_tenant_id
 from workflows.nudges.send import RATE_LIMITED, SENT, send_nudge
 
 TOOL: Final = "nudges"
@@ -52,10 +52,13 @@ def run(table: Any, sns: Any, topic_arn: str, tenant_id: str, now: datetime) -> 
     meta = table.get_item(Key={"PK": tenant_key, "SK": "META"}, ConsistentRead=True)["Item"]
     policy = policy_from_dict(meta["policy"])
 
-    employees = [
-        Employee(str(i["SK"]).removeprefix("EMP#"), i.get("manager_id") or None)
-        for i in _query(table, tenant_key, "EMP#")
-    ]
+    employees: list[Employee] = []
+    for i in _query(table, tenant_key, "EMP#"):
+        manager = i.get("manager_id") or None
+        if manager is not None and not isinstance(manager, str):
+            log_event("nudge_item_skipped", tenant_id=tenant_id, kind="EMP")
+            continue
+        employees.append(Employee(str(i["SK"]).removeprefix("EMP#"), manager))
     requests: list[LeaveRequest] = []
     balances: list[Balance] = []
     for emp in employees:
@@ -105,7 +108,7 @@ def run(table: Any, sns: Any, topic_arn: str, tenant_id: str, now: datetime) -> 
 
 def _tenant(event: dict[str, Any]) -> str:
     tenant_id = event.get("tenant_id")
-    if not isinstance(tenant_id, str) or not _TENANT_ID.fullmatch(tenant_id):
+    if not isinstance(tenant_id, str) or not valid_tenant_id(tenant_id):
         raise ValueError("tenant_id is required and must be a valid tenant id")
     return tenant_id
 

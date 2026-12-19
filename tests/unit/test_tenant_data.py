@@ -304,3 +304,11 @@ def test_a_malformed_table_arn_is_refused_clearly(
 
     with pytest.raises(ValueError, match="not a DynamoDB table ARN"):
         tenant_table(ACME, "hr-agent", sts=object(), clock=Clock())
+
+
+def test_valid_tenant_id() -> None:
+    from tools.shared.tenant_data import valid_tenant_id
+
+    assert valid_tenant_id("acme") and valid_tenant_id("acme-eu")
+    for bad in ("", "A", "a", "acme#x", "acme*", 7, None):
+        assert not valid_tenant_id(bad)

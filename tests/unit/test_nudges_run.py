@@ -89,7 +89,43 @@ def test_a_bad_item_is_skipped_not_fatal(table: Any, topic: str) -> None:
 
     result = run_module.run(table, boto3.client("sns"), topic, "acme", NOW)
 
-    assert result["sent"] == 1
+    assert result == {"tenant_id": "acme", "checked": ACME_EMPLOYEES, "sent": 1, "rate_limited": 0}
+
+
+def test_an_employee_with_a_non_text_manager_is_skipped(table: Any, topic: str) -> None:
+    table.put_item(Item={"PK": "TENANT#acme", "SK": "EMP#e900", "manager_id": 5})
+    table.put_item(Item=stale_request("acme", "e005", "e004"))
+
+    result = run_module.run(table, boto3.client("sns"), topic, "acme", NOW)
+
+    assert result == {"tenant_id": "acme", "checked": ACME_EMPLOYEES, "sent": 1, "rate_limited": 0}
+
+
+class Paged:
+    """Forces every Query to return one item per page."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+        self.queries = 0
+        self.continued = 0
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    def query(self, **kw: Any) -> Any:
+        self.queries += 1
+        self.continued += "ExclusiveStartKey" in kw
+        return self.inner.query(Limit=1, **kw)
+
+
+def test_every_page_of_a_query_is_read(table: Any, topic: str) -> None:
+    table.put_item(Item=stale_request("acme", "e005", "e004"))
+    paged = Paged(table)
+
+    result = run_module.run(paged, boto3.client("sns"), topic, "acme", NOW)
+
+    assert paged.continued > 0
+    assert result == {"tenant_id": "acme", "checked": ACME_EMPLOYEES, "sent": 1, "rate_limited": 0}
 
 
 def test_handler_touches_only_the_events_tenant(
@@ -114,7 +150,7 @@ def test_handler_touches_only_the_events_tenant(
     assert result == {"tenant_id": "acme", "checked": ACME_EMPLOYEES, "sent": 1, "rate_limited": 0}
     assert seen == [("acme", "workflow", "nudges")]
     assert spy.pks
-    assert all(pk.startswith("TENANT#acme") for pk in spy.pks)
+    assert all(pk == "TENANT#acme" or pk.startswith("TENANT#acme#") for pk in spy.pks)
     assert items_with_prefix(table, "TENANT#globex#NUDGE#") == []
     assert items_with_prefix(table, "TENANT#globex#AUDIT#") == []
 

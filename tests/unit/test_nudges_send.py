@@ -152,3 +152,35 @@ def test_a_claim_failure_other_than_the_condition_is_raised(table: Any, topic: A
 
     with pytest.raises(ClientError):
         send_nudge(Broken(), sns, arn, "acme", NUDGE, NOW)
+
+
+def test_audit_failure_after_publish_keeps_the_claim_and_logs(
+    table: Any, topic: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    sns, sqs, arn, url = topic
+
+    class AuditFails:
+        def __init__(self) -> None:
+            self.puts = 0
+
+        def put_item(self, **kw: Any) -> Any:
+            self.puts += 1
+            if self.puts == 2:
+                raise ClientError({"Error": {"Code": "ThrottlingException"}}, "PutItem")
+            return table.put_item(**kw)
+
+    with caplog.at_level("INFO"), pytest.raises(ClientError):
+        send_nudge(AuditFails(), sns, arn, "acme", NUDGE, NOW)
+
+    assert len(received(sqs, url)) == 1
+    assert len(claims(table)) == 1
+    assert audit_items(table) == []
+    logged = [json.loads(r.message) for r in caplog.records if "nudge_audit_failed" in r.message]
+    assert logged == [
+        {
+            "event": "nudge_audit_failed",
+            "tenant_id": "acme",
+            "topic": "APPROVAL_WAITING",
+            "recipient_id": "e004",
+        }
+    ]
