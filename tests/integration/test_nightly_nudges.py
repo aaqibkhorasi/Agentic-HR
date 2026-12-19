@@ -26,7 +26,15 @@ import boto3
 import pytest
 from boto3.dynamodb.conditions import Key
 
-from rules.nudges import APPROVAL_WAITING, COVERAGE, PTO_EXPIRING, Balance, Employee, find_nudges
+from rules.nudges import (
+    APPROVAL_WAITING,
+    COVERAGE,
+    EXPIRY_WINDOW_DAYS,
+    PTO_EXPIRING,
+    Balance,
+    Employee,
+    find_nudges,
+)
 from rules.nudges import LeaveRequest as NudgeRequest
 from rules.policy import policy_from_dict
 from workflows.nudges.send import iso_week
@@ -191,7 +199,14 @@ def _wait_execution(arn: str) -> dict[str, Any]:
 
 def test_nudges_are_sent_once_per_week_and_only_for_the_tenant() -> None:
     with fixture_people() as (fx, meta, over):
-        week = iso_week(datetime.now(UTC))
+        now = datetime.now(UTC)
+        week = iso_week(now)
+        # PTO_EXPIRING fires only within 30 days of 31 December; outside that window the
+        # fixture employee must get nothing.
+        expiring = (date(now.year, 12, 31) - now.date()).days <= EXPIRY_WINDOW_DAYS
+        wanted = {(fx.manager, COVERAGE), (fx.manager, APPROVAL_WAITING)}
+        if expiring:
+            wanted.add((fx.report_c, PTO_EXPIRING))
 
         # The expected facts, from the pure checks over the fixture data (sanity check of the
         # fixture: the hours must be exactly the 20 above the cap).
@@ -215,39 +230,30 @@ def test_nudges_are_sent_once_per_week_and_only_for_the_tenant() -> None:
             ],
             [Balance(fx.report_c, "VACATION", int(_bal(fx.report_c)), 0)],
         )
-        assert {(n.recipient_id, n.topic) for n in expected} == {
-            (fx.manager, COVERAGE),
-            (fx.manager, APPROVAL_WAITING),
-            (fx.report_c, PTO_EXPIRING),
-        }
-        lost = next(n for n in expected if n.topic == PTO_EXPIRING)
-        assert lost.facts["hours_lost"] == "20.00"
+        assert {(n.recipient_id, n.topic) for n in expected} == wanted
+        if expiring:
+            lost = next(n for n in expected if n.topic == PTO_EXPIRING)
+            assert lost.facts["hours_lost"] == "20.00"
         assert over == 2000
 
         first = _invoke(TENANT)
         assert first["tenant_id"] == TENANT
-        assert first["sent"] >= 3, first
+        assert first["sent"] >= len(wanted), first
 
         manager_sks = {i["SK"] for i in _nudge_items(TENANT, fx.manager)}
         assert manager_sks == {
             f"TOPIC#{COVERAGE}#WEEK#{week}",
             f"TOPIC#{APPROVAL_WAITING}#WEEK#{week}",
         }
-        assert {i["SK"] for i in _nudge_items(TENANT, fx.report_c)} == {
-            f"TOPIC#{PTO_EXPIRING}#WEEK#{week}"
-        }
+        assert {i["SK"] for i in _nudge_items(TENANT, fx.report_c)} == (
+            {f"TOPIC#{PTO_EXPIRING}#WEEK#{week}"} if expiring else set()
+        )
         for quiet in (fx.report_a, fx.report_b):
             assert _nudge_items(TENANT, quiet) == []
 
         audits = _audit_records(TENANT, fx.people)
         pairs = sorted((a["inputs"]["recipient_id"], a["inputs"]["topic"]) for a in audits)
-        assert pairs == sorted(
-            [
-                (fx.manager, COVERAGE),
-                (fx.manager, APPROVAL_WAITING),
-                (fx.report_c, PTO_EXPIRING),
-            ]
-        )
+        assert pairs == sorted(wanted)
         for audit in audits:
             assert audit["result"] == {"status": "sent", "week": week}
             assert (audit["actor_id"], audit["role"]) == ("workflow", "system")
@@ -257,7 +263,7 @@ def test_nudges_are_sent_once_per_week_and_only_for_the_tenant() -> None:
 
         second = _invoke(TENANT)
         assert second["sent"] == 0, second
-        assert second["rate_limited"] >= 3, second
+        assert second["rate_limited"] >= len(wanted), second
         claims_after = {i["SK"]: i for p in fx.people for i in _nudge_items(TENANT, p)}
         assert claims_after == claims_before
         assert {a["SK"] for a in _audit_records(TENANT, fx.people)} == audit_ids_before
