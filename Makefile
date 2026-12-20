@@ -29,6 +29,8 @@ test-integration:
 	nudgemachine=$$(terraform -chdir=infra/envs/dev output -raw nudge_state_machine_arn 2>/dev/null || true) && \
 	onboardmachine=$$(terraform -chdir=infra/envs/dev output -raw onboarding_state_machine_arn 2>/dev/null || true) && \
 	onboardbucket=$$(terraform -chdir=infra/envs/dev output -raw onboarding_bucket_name 2>/dev/null || true) && \
+	offboardemployee=$$(terraform -chdir=infra/envs/dev output -raw offboard_employee_state_machine_arn 2>/dev/null || true) && \
+	offboardtenant=$$(terraform -chdir=infra/envs/dev output -raw offboard_tenant_state_machine_arn 2>/dev/null || true) && \
 	tablearn=$$(terraform -chdir=infra/envs/dev output -raw table_arn 2>/dev/null || true) && \
 	prefix=$$(terraform -chdir=infra/envs/dev output -raw name_prefix) && \
 	dashboard=$$(terraform -chdir=infra/envs/dev output -raw dashboard_name 2>/dev/null || true) && \
@@ -43,6 +45,7 @@ test-integration:
 	AGENTIC_HR_API_URL=$$api AGENTIC_HR_API_LOG_GROUP=$$apilogs \
 	AGENTIC_HR_STATE_MACHINE_ARN=$$machine AGENTIC_HR_SITE_URL=$$site \
 	AGENTIC_HR_ONBOARDING_MACHINE_ARN=$$onboardmachine AGENTIC_HR_ONBOARDING_BUCKET=$$onboardbucket \
+	AGENTIC_HR_OFFBOARD_EMPLOYEE_MACHINE_ARN=$$offboardemployee AGENTIC_HR_OFFBOARD_TENANT_MACHINE_ARN=$$offboardtenant \
 	AGENTIC_HR_TABLE_ARN=$$tablearn AGENTIC_HR_NAME_PREFIX=$$prefix \
 	AGENTIC_HR_NUDGE_FUNCTION=$$nudgefn AGENTIC_HR_NUDGE_MACHINE_ARN=$$nudgemachine \
 	AGENTIC_HR_DASHBOARD_NAME=$$dashboard AGENTIC_HR_ALARM_TOPIC_ARN=$$alarmtopic \
