@@ -24,15 +24,24 @@ import re
 import sys
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from typing import Any, Final
 
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
-from strands import Agent
+from botocore.config import Config
+from botocore.exceptions import (
+    ClientError,
+    ConnectTimeoutError,
+    EndpointConnectionError,
+    ReadTimeoutError,
+)
+from strands import Agent, ModelRetryStrategy
 from strands.models import BedrockModel
 from strands.tools.mcp import MCPClient
 from strands.tools.mcp.mcp_client import ToolFilters
 from strands.types.content import Messages
+from strands.types.exceptions import ModelThrottledException
 
 from agent.prompt import system_prompt
 from agent.tools_by_role import base_name, is_allowed
@@ -45,6 +54,33 @@ MAX_PROMPT_CHARS: Final = 4000
 MAX_HISTORY_MESSAGES: Final = 40
 MAX_TOKENS: Final = 1024
 GUARDRAIL_STOP_REASON: Final = "guardrail_intervened"
+
+MODEL_RETRY_ATTEMPTS: Final = 3
+MODEL_RETRY_INITIAL_DELAY: Final = 2
+MODEL_RETRY_MAX_DELAY: Final = 8
+MODEL_CLIENT_CONFIG: Final = Config(
+    retries={"mode": "standard", "total_max_attempts": 1},
+    connect_timeout=5,
+    read_timeout=25,
+)
+UNAVAILABLE_CODES: Final = frozenset(
+    {
+        "ServiceUnavailableException",
+        "InternalServerException",
+        "ModelNotReadyException",
+        "ModelTimeoutException",
+        "ThrottlingException",
+    }
+)
+UNAVAILABLE_ERRORS: Final = (ReadTimeoutError, ConnectTimeoutError, EndpointConnectionError)
+UNAVAILABLE_MESSAGE: Final = (
+    "I can't check that right now because a service I rely on is busy. "
+    "Nothing was changed. Please try again in a few minutes."
+)
+UNAVAILABLE_AFTER_WRITE_MESSAGE: Final = (
+    "I can't finish that right now because a service I rely on is busy. "
+    "Check My requests before trying again."
+)
 
 ACTED_ON: Final = ("BLOCKED", "ANONYMIZED")
 
@@ -169,6 +205,7 @@ def make_agent(tools: list[Any], messages: Messages) -> Any:
         guardrail_version=os.environ["GUARDRAIL_VERSION"],
         guardrail_trace="enabled",
         guardrail_latest_message=True,
+        boto_client_config=MODEL_CLIENT_CONFIG,
     )
     return Agent(
         model=model,
@@ -176,7 +213,22 @@ def make_agent(tools: list[Any], messages: Messages) -> Any:
         system_prompt=system_prompt(datetime.now(UTC).date()),
         messages=messages,
         callback_handler=GuardrailTrace(),
+        retry_strategy=ModelRetryStrategy(
+            max_attempts=MODEL_RETRY_ATTEMPTS,
+            initial_delay=MODEL_RETRY_INITIAL_DELAY,
+            max_delay=MODEL_RETRY_MAX_DELAY,
+        ),
     )
+
+
+def unavailable_reason(exc: Exception) -> str | None:
+    """The reason a model failure means "service busy" (an error code or type), else None."""
+    if isinstance(exc, ClientError):
+        code = str(exc.response.get("Error", {}).get("Code", ""))
+        return code if code in UNAVAILABLE_CODES else None
+    if isinstance(exc, (ModelThrottledException, *UNAVAILABLE_ERRORS)):
+        return type(exc).__name__
+    return None
 
 
 def strip_thinking(text: str) -> str:
@@ -341,14 +393,42 @@ def answer(
     if over_budget(identity):
         return {"answer": BUDGET_MESSAGE}
 
-    with (mcp_factory or make_mcp)(authorization, identity.role, session_id or None) as mcp:
-        tools = mcp.list_tools_sync()
+    def unavailable(kind: str, reason: str, message: str) -> dict[str, Any]:
+        log_event(
+            "agent_unavailable",
+            tenant_id=identity.tenant_id,
+            role=identity.role,
+            session_id=session_id,
+            unavailable=kind,
+            reason=reason,
+        )
+        return {"answer": message, "unavailable": kind}
+
+    with ExitStack() as stack:
+        try:
+            mcp = stack.enter_context(
+                (mcp_factory or make_mcp)(authorization, identity.role, session_id or None)
+            )
+            tools = mcp.list_tools_sync()
+        except InvalidIdentityError:
+            raise
+        except Exception as exc:
+            # The gateway could not be reached: no tool ran, so nothing was changed.
+            return unavailable("tools", type(exc).__name__, UNAVAILABLE_MESSAGE)
         agent = (agent_factory or make_agent)(tools, list(history.get(key, [])))
         # make_agent builds a new Agent for every call, so the agent's accumulated usage is this
         # turn's alone. A turn that raises (for example MaxTokensReachedException) has still used
-        # tokens, so they are metered in finally and the exception propagates unchanged.
+        # tokens, so they are metered in finally. A model that stays unavailable after the retries
+        # gets an honest reply and no history entry; any other exception propagates unchanged.
         try:
             result = agent(prompt)
+        except Exception as exc:
+            reason = unavailable_reason(exc)
+            if reason is None:
+                raise
+            ran = write_tool_ran(list(agent.messages))
+            message = UNAVAILABLE_AFTER_WRITE_MESSAGE if ran else UNAVAILABLE_MESSAGE
+            return unavailable("model", reason, message)
         finally:
             tokens_in, tokens_out = tokens_from(getattr(agent, "event_loop_metrics", None))
             record_usage(identity, tokens_in, tokens_out)

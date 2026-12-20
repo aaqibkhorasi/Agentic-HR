@@ -7,6 +7,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from botocore.exceptions import (
+    ClientError,
+    ConnectTimeoutError,
+    EndpointConnectionError,
+    ReadTimeoutError,
+)
+from strands import ModelRetryStrategy
+from strands.types.exceptions import ModelThrottledException
 
 from agent import app as module
 from agent.app import answer, invoke, trim_history
@@ -840,3 +848,176 @@ def test_a_completed_action_turn_is_left_alone(monkeypatch: pytest.MonkeyPatch) 
     answer = "It is booked, no need to press Confirm again."
     result, events = _answering(monkeypatch, answer, turn)
     assert result["answer"] == answer and "confirm_without_action" not in events
+
+
+# --- unavailable model or gateway ---
+
+
+def _client_error(code: str) -> ClientError:
+    return ClientError({"Error": {"Code": code, "Message": "secret detail"}}, "ConverseStream")
+
+
+class FailingAgent(FakeAgent):
+    error: Exception = RuntimeError("unset")
+    ran_write: bool = False
+    event_loop_metrics: Any = None
+
+    def __call__(self, prompt: str) -> str:
+        if self.ran_write:
+            self.messages = [
+                *self.messages,
+                {"role": "user", "content": [{"text": prompt}]},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {"toolUse": {"toolUseId": "t1", "name": "pto___submit_pto_request"}}
+                    ],
+                },
+            ]
+        raise self.error
+
+
+def _failing(rec: Recorder, error: Exception, ran_write: bool = False) -> None:
+    def make(tools: list[Any], messages: list[dict[str, Any]]) -> FakeAgent:
+        agent = FailingAgent(tools, messages)
+        agent.error = error
+        agent.ran_write = ran_write
+        rec.agents.append(agent)
+        return agent
+
+    rec.agent = make  # type: ignore[method-assign]
+
+
+UNAVAILABLE_ERRORS = [
+    ModelThrottledException("slow down"),
+    _client_error("ServiceUnavailableException"),
+    _client_error("InternalServerException"),
+    _client_error("ModelNotReadyException"),
+    _client_error("ModelTimeoutException"),
+    _client_error("ThrottlingException"),
+    ReadTimeoutError(endpoint_url="https://bedrock"),
+    ConnectTimeoutError(endpoint_url="https://bedrock"),
+    EndpointConnectionError(endpoint_url="https://bedrock"),
+]
+
+
+@pytest.mark.parametrize("error", UNAVAILABLE_ERRORS, ids=lambda e: type(e).__name__)
+def test_an_unavailable_model_gets_an_honest_reply(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(module, "log_event", lambda event, **f: events.append((event, f)))
+    rec = Recorder()
+    _failing(rec, error)
+
+    result = ask(rec, "secret prompt text")
+
+    assert result == {"answer": module.UNAVAILABLE_MESSAGE, "unavailable": "model"}
+    assert "Nothing was changed" in result["answer"]
+    assert module.history == {}
+    ((name, fields),) = events
+    assert name == "agent_unavailable"
+    assert fields["unavailable"] == "model"
+    assert fields["tenant_id"] == "acme" and fields["role"] == "manager"
+    assert fields["reason"] in {type(error).__name__, "ServiceUnavailableException"} | {
+        "InternalServerException",
+        "ModelNotReadyException",
+        "ModelTimeoutException",
+        "ThrottlingException",
+    }
+    assert "secret" not in str(fields)
+
+
+def test_a_write_tool_that_ran_gets_the_check_my_requests_reply() -> None:
+    rec = Recorder()
+    _failing(rec, ModelThrottledException("slow"), ran_write=True)
+
+    result = ask(rec, "book friday off")
+
+    assert result == {"answer": module.UNAVAILABLE_AFTER_WRITE_MESSAGE, "unavailable": "model"}
+    assert "Check My requests" in result["answer"]
+    assert module.history == {}
+
+
+def test_tokens_are_metered_when_the_model_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    metered: list[tuple[int, int]] = []
+    monkeypatch.setattr(module, "tokens_from", lambda _: (7, 3))
+    monkeypatch.setattr(module, "record_usage", lambda _i, a, b: metered.append((a, b)))
+    rec = Recorder()
+    _failing(rec, ModelThrottledException("slow"))
+
+    ask(rec, "hello")
+
+    assert metered == [(7, 3)]
+
+
+@pytest.mark.parametrize(
+    "error", [_client_error("AccessDeniedException"), RuntimeError("boom"), KeyError("x")]
+)
+def test_other_model_errors_propagate(error: Exception) -> None:
+    rec = Recorder()
+    _failing(rec, error)
+
+    with pytest.raises(type(error)):
+        ask(rec, "hello")
+
+    assert module.history == {}
+
+
+class BrokenMCP(FakeMCP):
+    fail_on = "open"
+
+    def __enter__(self) -> FakeMCP:
+        if self.fail_on == "open":
+            raise ConnectionError("gateway down: secret")
+        return super().__enter__()
+
+    def list_tools_sync(self) -> list[str]:
+        raise TimeoutError("list failed: secret")
+
+
+@pytest.mark.parametrize("fail_on", ["open", "list"])
+def test_an_unreachable_gateway_gets_the_tools_reply(
+    monkeypatch: pytest.MonkeyPatch, fail_on: str
+) -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(module, "log_event", lambda event, **f: events.append((event, f)))
+    rec = Recorder()
+
+    def mcp(authorization: str, role: str, session_id: str | None = None) -> BrokenMCP:
+        broken = BrokenMCP(authorization, role, session_id)
+        broken.fail_on = fail_on
+        rec.mcps.append(broken)
+        return broken
+
+    rec.mcp = mcp  # type: ignore[method-assign]
+
+    result = ask(rec, "hello")
+
+    assert result == {"answer": module.UNAVAILABLE_MESSAGE, "unavailable": "tools"}
+    assert rec.agents == [] and module.history == {}
+    assert not rec.mcps[0].open
+    ((name, fields),) = events
+    assert name == "agent_unavailable" and fields["unavailable"] == "tools"
+    assert "secret" not in str(fields)
+
+
+def test_make_agent_bounds_model_retries_and_botocore_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model_args: dict[str, Any] = {}
+    agent_args: dict[str, Any] = {}
+    monkeypatch.setenv("MODEL_ID", "test-model")
+    monkeypatch.setenv("GUARDRAIL_ID", "gr1234abcd")
+    monkeypatch.setenv("GUARDRAIL_VERSION", "7")
+    monkeypatch.setattr(module, "BedrockModel", lambda **kw: model_args.update(kw))
+    monkeypatch.setattr(module, "Agent", lambda **kw: agent_args.update(kw))
+
+    module.make_agent([], [])
+
+    config = model_args["boto_client_config"]
+    assert config.retries == {"mode": "standard", "total_max_attempts": 1}
+    assert config.connect_timeout == 5 and config.read_timeout == 25
+    strategy = agent_args["retry_strategy"]
+    assert isinstance(strategy, ModelRetryStrategy)
+    assert (strategy._max_attempts, strategy._initial_delay, strategy._max_delay) == (3, 2, 8)
