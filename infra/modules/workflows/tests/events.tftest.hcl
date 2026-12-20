@@ -129,9 +129,9 @@ run "publisher_function_settings" {
 run "publisher_role_is_limited_to_event_claims_and_one_bus" {
   assert {
     condition = (
-      [for s in jsondecode(aws_iam_role_policy.publisher.policy).Statement : s.Action if s.Sid == "ClaimAndReleaseEvents"][0] == ["dynamodb:PutItem", "dynamodb:DeleteItem"]
-      && [for s in jsondecode(aws_iam_role_policy.publisher.policy).Statement : s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] if s.Sid == "ClaimAndReleaseEvents"][0] == ["TENANT#*#EVENT"]
-      && [for s in jsondecode(aws_iam_role_policy.publisher.policy).Statement : s.Condition.Null["dynamodb:LeadingKeys"] if s.Sid == "ClaimAndReleaseEvents"][0] == "false"
+      [for s in jsondecode(aws_iam_role_policy.publisher.policy).Statement : s.Action if s.Sid == "CheckAndClaimEvents"][0] == ["dynamodb:GetItem", "dynamodb:PutItem"]
+      && [for s in jsondecode(aws_iam_role_policy.publisher.policy).Statement : s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] if s.Sid == "CheckAndClaimEvents"][0] == ["TENANT#*#EVENT"]
+      && [for s in jsondecode(aws_iam_role_policy.publisher.policy).Statement : s.Condition.Null["dynamodb:LeadingKeys"] if s.Sid == "CheckAndClaimEvents"][0] == "false"
     )
     error_message = "Table writes only on TENANT#*#EVENT keys."
   }

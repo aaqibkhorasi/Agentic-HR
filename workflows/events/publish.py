@@ -8,11 +8,13 @@ comes from the new image only:
     MODIFY  with status APPROVED -> PTOApproved
     MODIFY  with status CANCELLED -> PTOCancelled
 
-Everything else is ignored. To publish once per transition the Lambda first claims
+Everything else is ignored. To publish once per transition the Lambda records a claim
 PK TENANT#<t>#EVENT, SK <request_id>#<detail-type> with a conditional put (expires_at 30
-days). A taken claim means the event is already published. If the publish fails the claim
-is deleted and the record is reported as failed, so the stream retries it and finally
-sends it to the dead-letter queue. Consumers must be idempotent on event_id.
+days) after the bus accepts the event. An existing claim means the event is already published.
+If the publish fails nothing is claimed and the record is reported as failed, so the stream
+retries it and finally sends it to the dead-letter queue. A crash after the publish and
+before the claim repeats the event on retry: delivery is at least once, so consumers must be
+idempotent on event_id.
 
 The detail holds ids, dates, leave type, hours (integer, hours x 100) and status. It never
 holds names, emails or notes.
@@ -97,8 +99,27 @@ def _claim_key(detail_type: str, detail: dict[str, Any]) -> dict[str, str]:
 def publish_record(
     table: Any, events: Any, bus_name: str, detail_type: str, detail: dict[str, Any], now: int
 ) -> bool:
-    """Claim, then publish. True when published, False when already claimed."""
+    """Publish once per transition. True when published, False when already published.
+
+    The claim is checked first and written only after the bus accepted the event, so a crash
+    between the two can repeat the event on retry but never lose it. A shard's records are
+    processed in order by one invocation, so two runs do not race on the same request.
+    """
     key = _claim_key(detail_type, detail)
+    if table.get_item(Key=key, ConsistentRead=True).get("Item"):
+        return False
+    result = events.put_events(
+        Entries=[
+            {
+                "Source": SOURCE,
+                "DetailType": detail_type,
+                "Detail": json.dumps(detail),
+                "EventBusName": bus_name,
+            }
+        ]
+    )
+    if result.get("FailedEntryCount", 0):
+        raise RuntimeError("put_events rejected the entry")
     try:
         table.put_item(
             Item={**key, "expires_at": now + CLAIM_TTL_SECONDS},
@@ -107,23 +128,6 @@ def publish_record(
     except ClientError as exc:
         if exc.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
             raise
-        return False
-    try:
-        result = events.put_events(
-            Entries=[
-                {
-                    "Source": SOURCE,
-                    "DetailType": detail_type,
-                    "Detail": json.dumps(detail),
-                    "EventBusName": bus_name,
-                }
-            ]
-        )
-        if result.get("FailedEntryCount", 0):
-            raise RuntimeError("put_events rejected the entry")
-    except Exception:
-        table.delete_item(Key=key)
-        raise
     return True
 
 

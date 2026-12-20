@@ -3,10 +3,11 @@ flowchart TB
     stream["Table stream<br/>second reader, filter: REQ# keys, INSERT or MODIFY<br/>batch of 10, 3 retries, records up to 1 hour old"]
     pub["Publisher Lambda<br/>reads the new image only<br/>INSERT + PENDING: PTORequested<br/>MODIFY + APPROVED: PTOApproved<br/>MODIFY + CANCELLED: PTOCancelled<br/>other statuses: ignored"]
     skip["Unreadable record<br/>logged and skipped"]
-    claim[("Claim item TENANT#t#EVENT<br/>SK request_id#detail-type, 30 day TTL<br/>conditional put")]
-    dup["Claim already taken<br/>skip: published before"]
+    check{"Claim TENANT#t#EVENT<br/>request_id#detail-type exists?<br/>consistent read"}
+    claim[("Write claim after the bus accepts<br/>30 day TTL")]
+    dup["Claim exists<br/>skip: published before"]
     bus["Event bus prefix-pto-events<br/>source agentic-hr.pto<br/>detail: ids, dates, leave type, hours x 100, status<br/>no names, emails or reasons"]
-    fail["Publish failed<br/>delete the claim, report the record by sequence number<br/>stream retries, then the DLQ"]
+    fail["Publish failed<br/>nothing claimed, report the record by sequence number<br/>stream retries, then the DLQ"]
     rcal["Rule: PTOApproved, PTOCancelled"]
     cal["Calendar Lambda<br/>validates the event, assumes the tenant data role"]
     calitem[("CAL#request_id in the employee partition<br/>approved: put if absent, out_of_office true<br/>cancelled: delete")]
@@ -18,9 +19,10 @@ flowchart TB
 
     tbl --> stream --> pub
     pub -- cannot read --> skip
-    pub --> claim
-    claim -- taken --> dup
-    claim -- new --> bus
+    pub --> check
+    check -- yes --> dup
+    check -- no --> bus
+    bus -- accepted --> claim
     bus -- put failed --> fail
     fail --> dlq
     bus --> rcal --> cal --> calitem

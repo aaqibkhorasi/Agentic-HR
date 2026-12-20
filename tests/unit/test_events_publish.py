@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from boto3.dynamodb.types import TypeSerializer
+from botocore.exceptions import ClientError
 
 from tests.unit.request_helpers import items_with_prefix, table
 from workflows.events.publish import event_for, process
@@ -132,3 +133,24 @@ def test_bad_tenant_id_is_skipped(table: Any) -> None:
     good = record("MODIFY", request_item("APPROVED"), rid="b")
     assert process(table, events, "bus", [bad, good], NOW) == {"batchItemFailures": []}
     assert [json.loads(e["Detail"])["tenant_id"] for e in events.entries] == ["acme"]
+
+
+def test_claim_write_failure_after_publish_repeats_never_loses(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = record("MODIFY", request_item("APPROVED"), rid="seq-3")
+    events = FakeEvents()
+    real_put = table.put_item
+
+    def failing_put(**_: Any) -> Any:
+        raise ClientError({"Error": {"Code": "InternalServerError"}}, "PutItem")
+
+    monkeypatch.setattr(table, "put_item", failing_put)
+    out = process(table, events, "bus", [rec], NOW)
+    assert out == {"batchItemFailures": [{"itemIdentifier": "seq-3"}]}
+    assert len(events.entries) == 1  # published before the claim failed
+    monkeypatch.setattr(table, "put_item", real_put)
+    assert process(table, events, "bus", [rec], NOW) == {"batchItemFailures": []}
+    assert len(events.entries) == 2  # at least once: the retry publishes again
+    assert process(table, events, "bus", [rec], NOW) == {"batchItemFailures": []}
+    assert len(events.entries) == 2  # claimed now: no third publish

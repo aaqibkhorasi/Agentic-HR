@@ -69,9 +69,9 @@ resource "aws_iam_role_policy" "publisher" {
         Resource = "${aws_cloudwatch_log_group.publisher.arn}:*"
       },
       {
-        Sid      = "ClaimAndReleaseEvents"
+        Sid      = "CheckAndClaimEvents"
         Effect   = "Allow"
-        Action   = ["dynamodb:PutItem", "dynamodb:DeleteItem"]
+        Action   = ["dynamodb:GetItem", "dynamodb:PutItem"]
         Resource = var.table_arn
         Condition = {
           Null                      = { "dynamodb:LeadingKeys" = "false" }
