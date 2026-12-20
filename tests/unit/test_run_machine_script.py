@@ -45,6 +45,9 @@ def _run(tmp_path: Path, *args: str) -> tuple[subprocess.CompletedProcess[str], 
         ("tenant", "demo", "other$(id)"),
         ("tenant", "x", "x"),
         ("other", "demo", "demo"),
+        ("employee", "acme\nevil", "e1"),
+        ("employee", "acme", "e1\nrm"),
+        ("tenant", "demo", "demo\nx"),
     ],
 )
 def test_bad_values_are_rejected_without_calling_aws(tmp_path: Path, args: tuple[str, ...]) -> None:

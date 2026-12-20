@@ -18,6 +18,11 @@ kind=$2
 tenant=$3
 last=$4
 
+# grep checks line by line, so refuse any value with a line break before matching.
+nl='
+'
+case "$tenant$last" in *"$nl"*) die "ids must be on one line" ;; esac
+
 printf '%s' "$tenant" | grep -Eq '^[a-z][a-z0-9-]{1,30}$' || die "invalid tenant id"
 case $kind in
   employee)
