@@ -46,6 +46,7 @@ from tools.shared.requests import (
     new_event_id,
     new_request_id,
     own_requests,
+    retry_on_conflict,
     stored_result,
     submit_key,
     tenant_pk,
@@ -65,6 +66,18 @@ def utc_now() -> datetime:
 
 
 def submit(
+    identity: Identity,
+    args: Mapping[str, Any],
+    table: Any,
+    now: datetime,
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    return retry_on_conflict(
+        TOOL, identity.tenant_id, lambda: _submit_once(identity, args, table, now, session_id)
+    )
+
+
+def _submit_once(
     identity: Identity,
     args: Mapping[str, Any],
     table: Any,

@@ -47,6 +47,7 @@ from tools.shared.requests import (
     idempotency_key_item,
     new_event_id,
     pending_for_approver,
+    retry_on_conflict,
     stored_result,
     tenant_pk,
 )
@@ -78,6 +79,21 @@ def _invalid(message: str) -> dict[str, Any]:
 
 
 def decide(
+    identity: Identity,
+    args: Mapping[str, Any],
+    table: Any,
+    now: datetime,
+    session_id: str | None = None,
+    require_confirmation: bool = True,
+) -> dict[str, Any]:
+    return retry_on_conflict(
+        TOOL,
+        identity.tenant_id,
+        lambda: _decide_once(identity, args, table, now, session_id, require_confirmation),
+    )
+
+
+def _decide_once(
     identity: Identity,
     args: Mapping[str, Any],
     table: Any,

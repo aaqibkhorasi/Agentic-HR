@@ -14,8 +14,10 @@ a retry of the same call always maps to the same key.
 from __future__ import annotations
 
 import hashlib
+import random
 import secrets
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from typing import Any, Final
 
@@ -24,6 +26,7 @@ from botocore.exceptions import ClientError
 
 from auth.pre_token import Identity
 from tools.shared.hours import hours
+from tools.shared.logs import log_event
 
 PENDING: Final = "PENDING"
 APPROVED: Final = "APPROVED"
@@ -31,6 +34,8 @@ CANCELLED: Final = "CANCELLED"
 REJECTED: Final = "REJECTED"
 ACTIVE_STATUSES: Final = frozenset({PENDING, APPROVED})
 IDEMPOTENCY_TTL: Final = timedelta(days=7)
+CONFLICT_ATTEMPTS: Final = 3  # tries in total, the first included
+CONFLICT_BACKOFF: Final = 0.05  # seconds; the wait is 50-100 ms, then 100-200 ms
 
 
 def tenant_pk(identity: Identity) -> str:
@@ -161,6 +166,45 @@ def failed_conditions(exc: ClientError) -> list[bool]:
         raise exc
     reasons = exc.response.get("CancellationReasons") or []
     return [r.get("Code") == "ConditionalCheckFailed" for r in reasons]
+
+
+def is_conflict(exc: ClientError) -> bool:
+    """True when DynamoDB cancelled the write because another transaction held the same items.
+
+    Nothing was written and no condition was checked: the write may be retried as it is.
+    """
+    error = exc.response.get("Error", {})
+    if error.get("Code") == "TransactionConflictException":
+        return True
+    if error.get("Code") != "TransactionCanceledException":
+        return False
+    codes = {r.get("Code") for r in exc.response.get("CancellationReasons") or []}
+    return "TransactionConflict" in codes and "ConditionalCheckFailed" not in codes
+
+
+def retry_on_conflict[T](tool: str, tenant_id: str, step: Callable[[], T]) -> T:
+    """Run a whole read-then-write step again when its transaction loses a conflict.
+
+    The step re-reads the request first, so a request the other side settled gets the usual
+    "no longer pending" refusal and a still-pending one tries the transaction again. A cancelled
+    transaction wrote nothing, so the retry cannot double-consume a confirmation or audit twice.
+    After the last attempt the conflict is raised.
+    """
+    for attempt in range(1, CONFLICT_ATTEMPTS + 1):
+        try:
+            return step()
+        except ClientError as exc:
+            if not is_conflict(exc) or attempt == CONFLICT_ATTEMPTS:
+                raise
+            log_event("tool_conflict_retry", tool=tool, tenant_id=tenant_id, attempt=attempt)
+            wait = random.uniform(CONFLICT_BACKOFF, 2 * CONFLICT_BACKOFF) * 2 ** (attempt - 1)
+            sleep(wait)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def sleep(seconds: float) -> None:
+    """Patchable in tests."""
+    time.sleep(seconds)
 
 
 def peer_ids(table: Any, identity: Identity, manager_id: str | None) -> list[str]:

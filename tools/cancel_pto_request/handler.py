@@ -43,6 +43,7 @@ from tools.shared.requests import (
     idempotency_key_item,
     new_event_id,
     own_requests,
+    retry_on_conflict,
     stored_result,
 )
 from tools.shared.tenant_data import tenant_table
@@ -57,6 +58,18 @@ def utc_now() -> datetime:
 
 
 def cancel(
+    identity: Identity,
+    args: Mapping[str, Any],
+    table: Any,
+    now: datetime,
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    return retry_on_conflict(
+        TOOL, identity.tenant_id, lambda: _cancel_once(identity, args, table, now, session_id)
+    )
+
+
+def _cancel_once(
     identity: Identity,
     args: Mapping[str, Any],
     table: Any,
