@@ -34,6 +34,16 @@ variable "nudge_state_machine_arn" {
   type        = string
 }
 
+variable "offboard_employee_state_machine_arn" {
+  description = "ARN of the operator-run employee offboarding state machine."
+  type        = string
+}
+
+variable "offboard_tenant_state_machine_arn" {
+  description = "ARN of the operator-run tenant offboarding state machine."
+  type        = string
+}
+
 variable "price_in_micro_usd_per_1k" {
   description = "Price of 1,000 input tokens in micro-dollars, for the dashboard's cost estimate. Keep equal to the agent module's value."
   type        = number

@@ -1,4 +1,4 @@
-.PHONY: test test-integration eval-briefing seed ingest onboard demo-passwords load-setup load-test load-clean build chat eval diagrams lint format tf-fmt tf-validate tf-test tf-backend tf-init
+.PHONY: offboard-employee offboard-tenant test test-integration eval-briefing seed ingest onboard demo-passwords load-setup load-test load-clean build chat eval diagrams lint format tf-fmt tf-validate tf-test tf-backend tf-init
 
 TF_ENVS := infra/envs/dev infra/envs/prod
 TF_ROOTS := infra/bootstrap $(TF_ENVS)
@@ -88,6 +88,20 @@ eval-briefing:
 # Builds dist/agent.zip and dist/tools.zip. Run before terraform plan or apply.
 build:
 	uv run python -m scripts.build
+
+# Operator-run offboarding. Each target starts the state machine and waits for the result;
+# the execution fails when the report is not verified or the request is refused.
+#   make offboard-employee TENANT=acme EMPLOYEE=e0007
+#   make offboard-tenant TENANT=demo CONFIRM=demo
+offboard-employee:
+	@test -n "$(TENANT)" -a -n "$(EMPLOYEE)" || (echo 'usage: make offboard-employee TENANT=<tenant_id> EMPLOYEE=<employee_id>' && exit 2)
+	@machine=$$(terraform -chdir=infra/envs/dev output -raw offboard_employee_state_machine_arn) && \
+	scripts/run_machine.sh "$$machine" '{"tenant_id": "$(TENANT)", "employee_id": "$(EMPLOYEE)"}'
+
+offboard-tenant:
+	@test -n "$(TENANT)" -a -n "$(CONFIRM)" || (echo 'usage: make offboard-tenant TENANT=<tenant_id> CONFIRM=<tenant_id again>' && exit 2)
+	@machine=$$(terraform -chdir=infra/envs/dev output -raw offboard_tenant_state_machine_arn) && \
+	scripts/run_machine.sh "$$machine" '{"tenant_id": "$(TENANT)", "confirm_tenant_id": "$(CONFIRM)"}'
 
 # Asks the deployed agent a question as a seeded user, through the chat API, for example:
 #   make chat EMAIL=sofia.marquez@acme.example Q="How much vacation can I carry over?"

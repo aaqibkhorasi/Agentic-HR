@@ -1,0 +1,59 @@
+{
+  "Comment": "Operator-run tenant offboarding: one Lambda call, then fail unless the report is verified and not refused.",
+  "StartAt": "OffboardTenant",
+  "States": {
+    "OffboardTenant": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${function_arn}",
+        "Payload.$": "$"
+      },
+      "OutputPath": "$.Payload",
+      "TimeoutSeconds": 930,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Next": "CheckReport"
+    },
+    "CheckReport": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.status",
+          "StringEquals": "refused",
+          "Next": "Refused"
+        },
+        {
+          "Variable": "$.verified",
+          "BooleanEquals": true,
+          "Next": "Done"
+        }
+      ],
+      "Default": "NotVerified"
+    },
+    "Done": {
+      "Type": "Succeed"
+    },
+    "Refused": {
+      "Type": "Fail",
+      "Error": "OffboardingRefused",
+      "Cause": "The request was refused; nothing was changed."
+    },
+    "NotVerified": {
+      "Type": "Fail",
+      "Error": "OffboardingNotVerified",
+      "Cause": "The verification report is not clean; see the Lambda output and logs."
+    }
+  }
+}

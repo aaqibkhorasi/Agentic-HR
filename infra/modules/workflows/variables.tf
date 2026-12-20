@@ -104,3 +104,13 @@ variable "nudge_tenants" {
     error_message = "Each nudge tenant id must match ^[a-z][a-z0-9-]{1,30}$."
   }
 }
+
+variable "protected_tenants" {
+  description = "Tenants that tenant offboarding refuses to delete. Required, no default: an empty list is allowed only on purpose."
+  type        = list(string)
+
+  validation {
+    condition     = alltrue([for t in var.protected_tenants : can(regex("^[a-z][a-z0-9-]{1,30}$", t))])
+    error_message = "Each protected tenant id must match ^[a-z][a-z0-9-]{1,30}$."
+  }
+}

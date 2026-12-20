@@ -57,6 +57,9 @@ def test_handlers_and_their_imports_are_packaged() -> None:
     for module in (
         "workflows/onboarding/__init__.py",
         "workflows/onboarding/steps.py",
+        "workflows/offboarding/__init__.py",
+        "workflows/offboarding/employee.py",
+        "workflows/offboarding/tenant.py",
         "seed/__init__.py",
         "seed/model.py",
         "seed/load.py",

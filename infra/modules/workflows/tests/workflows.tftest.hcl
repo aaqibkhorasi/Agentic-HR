@@ -43,6 +43,7 @@ mock_provider "aws" {
 }
 
 variables {
+  protected_tenants  = ["acme"]
   name_prefix        = "agentic-hr-test"
   table_name         = "agentic-hr-test-hr-agent"
   table_arn          = "arn:aws:dynamodb:us-east-1:111111111111:table/agentic-hr-test-hr-agent"

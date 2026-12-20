@@ -137,3 +137,23 @@ output "agent_log_group" {
   description = "Log group of the agent runtime."
   value       = module.observability.agent_log_group
 }
+
+output "offboard_employee_function_name" {
+  description = "Employee deletion function."
+  value       = module.workflows.offboard_employee_function_name
+}
+
+output "offboard_employee_state_machine_arn" {
+  description = "Operator-run employee offboarding state machine."
+  value       = module.workflows.offboard_employee_state_machine_arn
+}
+
+output "offboard_tenant_function_name" {
+  description = "Tenant offboarding function."
+  value       = module.workflows.offboard_tenant_function_name
+}
+
+output "offboard_tenant_state_machine_arn" {
+  description = "Operator-run tenant offboarding state machine."
+  value       = module.workflows.offboard_tenant_state_machine_arn
+}

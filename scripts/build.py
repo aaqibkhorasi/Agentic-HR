@@ -112,6 +112,9 @@ TOOLS_SOURCES: Final = (
     "workflows/nudges/__init__.py",
     "workflows/nudges/run.py",
     "workflows/nudges/send.py",
+    "workflows/offboarding/__init__.py",
+    "workflows/offboarding/employee.py",
+    "workflows/offboarding/tenant.py",
     "workflows/onboarding/__init__.py",
     "workflows/onboarding/steps.py",
 )

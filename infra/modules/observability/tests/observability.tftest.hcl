@@ -21,13 +21,15 @@ mock_provider "aws" {
 }
 
 variables {
-  name_prefix                  = "agentic-hr-test"
-  runtime_id                   = "agentic_hr_test_agent-AbCdEfGhIj"
-  approval_state_machine_arn   = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-approval"
-  onboarding_state_machine_arn = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-onboarding"
-  nudge_state_machine_arn      = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-nightly-nudges"
-  price_in_micro_usd_per_1k    = 800
-  price_out_micro_usd_per_1k   = 3200
+  name_prefix                         = "agentic-hr-test"
+  runtime_id                          = "agentic_hr_test_agent-AbCdEfGhIj"
+  approval_state_machine_arn          = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-approval"
+  onboarding_state_machine_arn        = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-onboarding"
+  nudge_state_machine_arn             = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-nightly-nudges"
+  offboard_employee_state_machine_arn = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-offboard-employee"
+  offboard_tenant_state_machine_arn   = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-offboard-tenant"
+  price_in_micro_usd_per_1k           = 800
+  price_out_micro_usd_per_1k          = 3200
   tool_log_groups = {
     get_pto_balance = "/aws/lambda/agentic-hr-test-get-pto-balance"
     escalate_to_hr  = "/aws/lambda/agentic-hr-test-escalate-to-hr"
@@ -130,6 +132,8 @@ run "alarms_notify_the_topic_and_ignore_missing_data" {
         aws_cloudwatch_metric_alarm.approval_failed,
         aws_cloudwatch_metric_alarm.onboarding_failed,
         aws_cloudwatch_metric_alarm.nudge_failed,
+        aws_cloudwatch_metric_alarm.offboard_employee_failed,
+        aws_cloudwatch_metric_alarm.offboard_tenant_failed,
         aws_cloudwatch_metric_alarm.budget_exceeded,
       ] : a.treat_missing_data == "notBreaching" && length(a.alarm_actions) == 1
     ])
@@ -149,6 +153,11 @@ run "alarms_notify_the_topic_and_ignore_missing_data" {
   assert {
     condition     = aws_cloudwatch_metric_alarm.nudge_failed.metric_name == "ExecutionsFailed" && aws_cloudwatch_metric_alarm.nudge_failed.dimensions["StateMachineArn"] == var.nudge_state_machine_arn
     error_message = "nudge alarm must watch the nudge machine"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.offboard_employee_failed.dimensions["StateMachineArn"] == var.offboard_employee_state_machine_arn && aws_cloudwatch_metric_alarm.offboard_tenant_failed.dimensions["StateMachineArn"] == var.offboard_tenant_state_machine_arn && aws_cloudwatch_metric_alarm.offboard_tenant_failed.metric_name == "ExecutionsFailed"
+    error_message = "offboarding alarms must watch their own machines"
   }
 
   assert {

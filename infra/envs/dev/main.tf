@@ -52,6 +52,9 @@ module "workflows" {
   # Tenants the nightly nudge job covers. Load-test tenants are never listed.
   nudge_tenants = ["acme", "globex"]
 
+  # Tenant offboarding refuses these tenants.
+  protected_tenants = ["acme", "globex"]
+
   user_pool_id             = module.auth.user_pool_id
   user_pool_arn            = module.auth.user_pool_arn
   vector_bucket_name       = module.data.vector_bucket_name
@@ -117,9 +120,12 @@ module "observability" {
   approval_state_machine_arn   = module.workflows.state_machine_arn
   onboarding_state_machine_arn = module.workflows.onboarding_state_machine_arn
   nudge_state_machine_arn      = module.workflows.nudge_state_machine_arn
-  price_in_micro_usd_per_1k    = var.price_in_micro_usd_per_1k
-  price_out_micro_usd_per_1k   = var.price_out_micro_usd_per_1k
-  alarm_email                  = var.alarm_email
+
+  offboard_employee_state_machine_arn = module.workflows.offboard_employee_state_machine_arn
+  offboard_tenant_state_machine_arn   = module.workflows.offboard_tenant_state_machine_arn
+  price_in_micro_usd_per_1k           = var.price_in_micro_usd_per_1k
+  price_out_micro_usd_per_1k          = var.price_out_micro_usd_per_1k
+  alarm_email                         = var.alarm_email
   lambda_function_names = concat(
     values(module.agent.function_names),
     [
@@ -130,6 +136,8 @@ module "observability" {
       module.workflows.brief_function_name,
       module.workflows.nudge_function_name,
       module.workflows.onboarding_steps_function_name,
+      module.workflows.offboard_employee_function_name,
+      module.workflows.offboard_tenant_function_name,
     ],
   )
   kms_deletion_window_days = 7
