@@ -248,7 +248,7 @@ def test_employee_calling_decide_request_through_the_gateway_is_refused_by_the_i
             assert "Access denied" in str(exc) or "403" in str(exc), exc
         else:
             assert result.get("status") != "success", result
-            assert "NOT_ALLOWED" not in json.dumps(result), result
+            assert "Access denied" in json.dumps(result), result
         assert request_status("acme", LIAM_ID, booked["start"], booked["request_id"]) == "PENDING"
         assert not audit_for_session("acme", session, since, wait=False)
 

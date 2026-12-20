@@ -41,6 +41,21 @@ TOOL_ROLES: Final[Mapping[str, frozenset[str]]] = {
     "get_team_calendar": MANAGERS,
 }
 
+# The gateway target that holds each tool (infra/modules/agent/gateway.tf, one tool each).
+# The gateway names its tools `<target>___<tool>`.
+TOOL_TARGETS: Final[Mapping[str, str]] = {
+    "search_policy": "policy",
+    "get_pto_balance": "pto",
+    "submit_pto_request": "submit",
+    "cancel_pto_request": "cancel",
+    "escalate_to_hr": "escalate",
+    "get_my_requests": "requests",
+    "find_candidate_dates": "dates",
+    "list_pending_approvals": "approvals",
+    "decide_request": "decide",
+    "get_team_calendar": "calendar",
+}
+
 
 def base_name(name: str) -> str:
     return name.split("___", 1)[-1]
@@ -48,3 +63,15 @@ def base_name(name: str) -> str:
 
 def is_allowed(name: str, role: str) -> bool:
     return role in TOOL_ROLES.get(base_name(name), frozenset())
+
+
+def gateway_tool(name: str) -> str | None:
+    """The tool behind a gateway tool name `<target>___<tool>`, or None.
+
+    None when the name has no target prefix, names an unknown tool, or names the wrong target
+    for the tool. The gateway only ever lists prefixed names, so nothing else is valid.
+    """
+    target, sep, tool = name.partition("___")
+    if not sep or TOOL_TARGETS.get(tool) != target:
+        return None
+    return tool

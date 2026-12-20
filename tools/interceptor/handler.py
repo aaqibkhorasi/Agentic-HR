@@ -10,8 +10,9 @@ id) before calling this Lambda. Here we:
 3. set x-session-id only if the caller's value has the expected shape (a
    correlation id for audit records, never identity). An invalid value is not
    re-set here, and the tools check the format again before using it,
-4. for `tools/call`, refuse a tool the caller's role cannot use (or one not in the role
-   table), with the same 403; other methods are not filtered,
+4. refuse a body that is not a single JSON-RPC object (such as a batch) and, for `tools/call`,
+   a tool the caller's role cannot use, one not in the role table, or one named under the
+   wrong gateway target, with the same 403; other methods are not filtered,
 5. pass the MCP body through unchanged.
 
 Anything wrong with the identity is denied with 403 before any tool runs.
@@ -35,9 +36,10 @@ from tools.shared.identity import (
     valid_session_id,
 )
 from tools.shared.logs import elapsed_ms, log_event
-from tools.shared.roles import TOOL_ROLES, base_name
+from tools.shared.roles import TOOL_ROLES, gateway_tool
 
 _VERSION: Final = "1.0"
+_MAX_LOGGED_NAME: Final = 64
 
 
 def handler(event: dict[str, Any], context: object) -> dict[str, Any]:
@@ -60,21 +62,17 @@ def handler(event: dict[str, Any], context: object) -> dict[str, Any]:
         )
         return _deny(body)
 
-    if method == "tools/call":
-        params = body.get("params") if isinstance(body, dict) else None
-        name = params.get("name") if isinstance(params, dict) else None
-        tool = base_name(name) if isinstance(name, str) else None
-        allowed = TOOL_ROLES.get(tool) if tool is not None else None
-        if allowed is None or identity.role not in allowed:
-            log_event(
-                "interceptor_denied",
-                reason="unknown_tool" if allowed is None else "role",
-                tool=tool,
-                role=identity.role,
-                method=method,
-                latency_ms=elapsed_ms(started),
-            )
-            return _deny(body)
+    denial = _role_denial(body, method, identity.role)
+    if denial:
+        log_event(
+            "interceptor_denied",
+            reason=denial[0],
+            tool=denial[1],
+            role=identity.role,
+            method=method,
+            latency_ms=elapsed_ms(started),
+        )
+        return _deny(body)
 
     log_event(
         "interceptor_allowed",
@@ -91,6 +89,24 @@ def handler(event: dict[str, Any], context: object) -> dict[str, Any]:
         "interceptorOutputVersion": _VERSION,
         "mcp": {"transformedGatewayRequest": {"headers": headers, "body": body}},
     }
+
+
+def _role_denial(body: Any, method: Any, role: str) -> tuple[str, str | None] | None:
+    """(reason, tool) when the call must be refused, else None. Fails closed."""
+    if not isinstance(body, dict):
+        return ("malformed_body", None)  # a batch or junk: no valid single request is not a dict
+    if method != "tools/call":
+        return None
+    params = body.get("params")
+    name = params.get("name") if isinstance(params, dict) else None
+    if not isinstance(name, str):
+        return ("unknown_tool", None)
+    tool = gateway_tool(name)
+    if tool is None:
+        return ("unknown_tool", name[:_MAX_LOGGED_NAME])
+    if role not in TOOL_ROLES[tool]:
+        return ("role", tool)
+    return None
 
 
 def _deny(body: Any) -> dict[str, Any]:

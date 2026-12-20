@@ -159,18 +159,31 @@ def claims_for(role: str) -> dict[str, Any]:
     return {**SOFIA_CLAIMS, "role": role}
 
 
-@pytest.mark.parametrize(
-    ("tool", "roles"),
-    [(tool, sorted(allowed)) for tool, allowed in TOOL_ROLES.items()],
-)
-@pytest.mark.parametrize("prefixed", [True, False])
-def test_each_role_against_each_tool(tool: str, roles: list[str], prefixed: bool) -> None:
-    name = f"target___{tool}" if prefixed else tool
+# Written out on purpose: a wrong entry in TOOL_ROLES must fail here.
+ALL = ("employee", "manager", "hr")
+APPROVERS = ("manager", "hr")
+MATRIX = [
+    ("policy", "search_policy", ALL),
+    ("pto", "get_pto_balance", ALL),
+    ("submit", "submit_pto_request", ALL),
+    ("cancel", "cancel_pto_request", ALL),
+    ("escalate", "escalate_to_hr", ALL),
+    ("requests", "get_my_requests", ALL),
+    ("dates", "find_candidate_dates", ALL),
+    ("approvals", "list_pending_approvals", APPROVERS),
+    ("decide", "decide_request", APPROVERS),
+    ("calendar", "get_team_calendar", APPROVERS),
+]
+
+
+@pytest.mark.parametrize(("target", "tool", "allowed"), MATRIX)
+def test_each_role_against_each_tool(target: str, tool: str, allowed: tuple[str, ...]) -> None:
+    name = f"{target}___{tool}"
     for role in ("employee", "manager", "hr"):
         result = handler(
             event({"Authorization": bearer(claims_for(role))}, call_of(name, request_id=11)), None
         )
-        if role in roles:
+        if role in allowed:
             request = passed(result)
             assert request["headers"]["x-role"] == role
             assert request["body"]["params"]["name"] == name
@@ -180,6 +193,58 @@ def test_each_role_against_each_tool(tool: str, roles: list[str], prefixed: bool
                 "id": 11,
                 "error": {"code": -32002, "message": "Access denied"},
             }
+
+
+def test_the_matrix_covers_every_tool_in_the_role_table() -> None:
+    assert {tool for _, tool, _ in MATRIX} == set(TOOL_ROLES)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "decide___get_pto_balance",  # wrong target for the tool
+        "pto___decide_request",
+        "nosuch___get_pto_balance",  # unknown target
+        "get_pto_balance",  # no prefix: the gateway never lists such a name
+        "decide_request",
+        "___get_pto_balance",
+        "pto___",
+        "pto___get_pto_balance___x",
+        "PTO___get_pto_balance",
+    ],
+)
+def test_a_name_under_the_wrong_or_missing_target_is_denied(name: str) -> None:
+    result = handler(event({"Authorization": bearer(claims_for("manager"))}, call_of(name)), None)
+
+    assert denied(result)["body"]["id"] == 9
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        [call_of("decide___decide_request", request_id=4)],
+        [call_of("pto___get_pto_balance", request_id=4)],
+        [],
+        "tools/call",
+        None,
+        7,
+    ],
+)
+def test_a_body_that_is_not_one_request_is_denied(body: Any) -> None:
+    result = handler(event({"Authorization": bearer(claims_for("manager"))}, body), None)
+
+    assert denied(result)["body"] == {
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": -32002, "message": "Access denied"},
+    }
+
+
+def test_a_long_unknown_tool_name_is_cut_in_the_log(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level("INFO"):
+        handler(event({"Authorization": bearer(SOFIA_CLAIMS)}, call_of("pto___" + "x" * 500)), None)
+
+    assert "x" * 64 not in caplog.text
 
 
 def test_unknown_tool_is_denied(caplog: pytest.LogCaptureFixture) -> None:
@@ -210,8 +275,9 @@ def test_denied_by_role_logs_the_tool_and_role_but_not_arguments(
     body["params"]["arguments"] = {"request_id": "secret-arg"}
 
     with caplog.at_level("INFO"):
-        handler(event({"Authorization": bearer(claims_for("employee"))}, body), None)
+        result = handler(event({"Authorization": bearer(claims_for("employee"))}, body), None)
 
+    denied(result)
     assert "interceptor_denied" in caplog.text
     assert '"role"' in caplog.text and "decide_request" in caplog.text
     assert "secret-arg" not in caplog.text
