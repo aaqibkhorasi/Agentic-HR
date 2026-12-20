@@ -17,7 +17,7 @@ SCRIPTS = sorted(WEB.glob("*.js"))
 
 
 def test_pages_exist() -> None:
-    assert {p.name for p in PAGES} == {"index.html", "inbox.html"}
+    assert {p.name for p in PAGES} == {"index.html", "inbox.html", "admin.html"}
 
 
 @pytest.mark.parametrize("page", PAGES, ids=lambda p: p.name)
@@ -97,3 +97,26 @@ def test_chat_confirms_through_the_api_and_shows_hours() -> None:
 def test_chat_reports_a_failed_reply_after_a_good_confirm() -> None:
     code = (WEB / "chat.js").read_text()
     assert "Confirmed, but the reply failed" in code
+
+
+def test_admin_page_files_exist_and_use_text_content_only() -> None:
+    assert (WEB / "admin.html").is_file() and (WEB / "admin.js").is_file()
+    code = (WEB / "admin.js").read_text()
+    assert "textContent" in code
+    for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "new Function"):
+        assert banned not in code, banned
+    assert '<script type="module" src="admin.js"></script>' in (WEB / "admin.html").read_text()
+
+
+def test_admin_page_calls_the_admin_api_with_a_fresh_idempotency_key() -> None:
+    code = (WEB / "admin.js").read_text()
+    for route in ("/admin/employees", "/admin/tickets", "/admin/sessions", "/admin/policy"):
+        assert route in code, route
+    assert "/adjust" in code
+    assert "crypto.randomUUID()" in code
+    assert "This page is for HR." in code
+
+
+def test_admin_link_is_shown_to_hr_only_in_the_inbox_header() -> None:
+    assert 'id="nav-admin"' in (WEB / "inbox.html").read_text()
+    assert 'role !== "hr"' in (WEB / "app.js").read_text()

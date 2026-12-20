@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HR admin - HR agent</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <nav aria-label="Main">
+    <a href="index.html">Chat</a>
+    <a id="nav-inbox" href="inbox.html" hidden>Inbox</a>
+    <a id="nav-admin" href="admin.html" aria-current="page">HR admin</a>
+    <button id="sign-out" type="button">Sign out</button>
+  </nav>
+  <main class="wide">
+    <h1>HR admin</h1>
+    <p id="status" role="status" aria-live="polite"></p>
+    <div id="tabs" role="group" aria-label="Sections">
+      <button type="button" data-tab="employees" aria-pressed="true">Employees</button>
+      <button type="button" data-tab="tickets" aria-pressed="false">Tickets</button>
+      <button type="button" data-tab="traces" aria-pressed="false">Traces</button>
+      <button type="button" data-tab="policy" aria-pressed="false">Policy</button>
+    </div>
+    <section id="tab-employees" class="panel"></section>
+    <section id="tab-tickets" class="panel" hidden></section>
+    <section id="tab-traces" class="panel" hidden></section>
+    <section id="tab-policy" class="panel" hidden></section>
+  </main>
+  <script type="module" src="admin.js"></script>
+</body>
+</html>

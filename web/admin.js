@@ -1,0 +1,347 @@
+import { api, start } from "./app.js";
+import { hoursText } from "./format.js";
+
+const status = document.getElementById("status");
+const LEAVE_TYPES = ["VACATION", "SICK", "PERSONAL"];
+const NOT_HR = "This page is for HR.";
+const POLL_MS = 5000;
+const POLL_LIMIT_MS = 5 * 60 * 1000;
+
+function say(text) {
+  status.textContent = text;
+}
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  if (className) node.className = className;
+  return node;
+}
+
+function table(headers, rows) {
+  const t = el("table");
+  const head = el("tr");
+  for (const h of headers) head.append(el("th", h));
+  t.append(head);
+  for (const row of rows) {
+    const tr = el("tr");
+    for (const cell of row) {
+      const td = el("td");
+      if (cell instanceof Node) td.append(cell);
+      else td.textContent = cell ?? "";
+      tr.append(td);
+    }
+    t.append(tr);
+  }
+  return t;
+}
+
+function pretty(value) {
+  return el("pre", JSON.stringify(value ?? null, null, 2));
+}
+
+async function readJson(response) {
+  return response.json().catch(() => ({}));
+}
+
+// Returns the parsed body, or null after showing why not (403 shows the HR notice).
+async function get(config, path, failure) {
+  let response;
+  try {
+    response = await api(config, path);
+  } catch {
+    say(failure);
+    return null;
+  }
+  const body = await readJson(response);
+  if (response.status === 403) {
+    for (const panel of document.querySelectorAll(".panel")) panel.replaceChildren();
+    say(NOT_HR);
+    return null;
+  }
+  if (!response.ok) {
+    say(body.message ?? failure);
+    return null;
+  }
+  return body;
+}
+
+// Employees ---------------------------------------------------------------------------------
+
+function adjustForm(config, employee, reload) {
+  const form = el("form", null, "adjust");
+  const type = el("select");
+  type.setAttribute("aria-label", "Leave type");
+  for (const t of LEAVE_TYPES) type.append(Object.assign(el("option", t), { value: t }));
+  const hours = el("input");
+  hours.type = "text";
+  hours.inputMode = "decimal";
+  hours.placeholder = "hours, e.g. -8 or 4.5";
+  hours.size = 12;
+  hours.setAttribute("aria-label", "Hours (negative removes)");
+  const reason = el("input");
+  reason.type = "text";
+  reason.maxLength = 300;
+  reason.placeholder = "reason (10-300 characters)";
+  reason.setAttribute("aria-label", "Reason");
+  const counter = el("span", "0/300", "counter");
+  const submit = el("button", "Adjust");
+  submit.type = "submit";
+  const note = el("span");
+  reason.addEventListener("input", () => {
+    counter.textContent = `${reason.value.trim().length}/300`;
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const text = reason.value.trim();
+    if (text.length < 10 || text.length > 300) {
+      note.textContent = "The reason must be 10 to 300 characters.";
+      return;
+    }
+    submit.disabled = true;
+    note.textContent = "";
+    try {
+      const response = await api(config, `/admin/balances/${encodeURIComponent(employee.employee_id)}/adjust`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          leave_type: type.value,
+          hours: hours.value.trim(),
+          reason: text,
+          idempotency_key: crypto.randomUUID(),
+        }),
+      });
+      const body = await readJson(response);
+      if (response.status === 403) return say(NOT_HR);
+      if (!response.ok) {
+        note.textContent = body.message ?? "That adjustment was not accepted.";
+        return;
+      }
+      say(`Adjusted ${employee.name || employee.employee_id}: ${type.value} now ${hoursText(body.available_hours)}.`);
+      await reload();
+    } catch {
+      note.textContent = "The request failed. Try again.";
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  form.append(type, hours, reason, counter, submit, note);
+  return form;
+}
+
+async function loadEmployees(config) {
+  const panel = document.getElementById("tab-employees");
+  const body = await get(config, "/admin/employees", "Could not load employees.");
+  if (!body) return;
+  const reload = () => loadEmployees(config);
+  const employees = body.employees ?? [];
+  panel.replaceChildren(
+    ...employees.map((emp) => {
+      const box = el("div", null, "call");
+      box.append(el("h2", `${emp.name} (${emp.employee_id})`), el("p", `${emp.department}, manager ${emp.manager_id ?? "none"}`));
+      const rows = (emp.balances ?? []).map((b) => [
+        b.leave_type,
+        hoursText(b.available_hours),
+        hoursText(b.pending_hours),
+        hoursText(b.used_hours),
+      ]);
+      box.append(table(["Leave type", "Available", "Pending", "Used"], rows), adjustForm(config, emp, reload));
+      return box;
+    }),
+  );
+  if (!employees.length) panel.append(el("p", "No employees."));
+}
+
+// Tickets -----------------------------------------------------------------------------------
+
+async function loadTickets(config) {
+  const panel = document.getElementById("tab-tickets");
+  const body = await get(config, "/admin/tickets", "Could not load tickets.");
+  if (!body) return;
+  const tickets = body.tickets ?? [];
+  if (!tickets.length) return panel.replaceChildren(el("p", "No open tickets."));
+  panel.replaceChildren(
+    table(
+      ["Ticket", "Employee", "Topic", "Created", "Status"],
+      tickets.map((t) => [t.ticket_id, t.employee_id, t.topic, t.created_at, t.status]),
+    ),
+  );
+}
+
+// Traces ------------------------------------------------------------------------------------
+
+function today() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function callCard(call) {
+  const box = el("div", null, "call");
+  box.append(el("h3", `${call.tool}: ${call.status ?? "no status"}`), el("p", call.created_at));
+  box.append(el("h4", "Inputs"), pretty(call.inputs), el("h4", "Result"), pretty(call.result));
+  if (Array.isArray(call.sections)) {
+    box.append(el("h4", "Cited sections"), pretty(call.sections));
+  }
+  return box;
+}
+
+async function showTrace(config, sessionId, date, out) {
+  const body = await get(config, `/admin/sessions/${encodeURIComponent(sessionId)}?date=${encodeURIComponent(date)}`, "Could not load the trace.");
+  if (!body) return;
+  out.replaceChildren(
+    el("h2", `Session ${body.session_id}`),
+    el("p", `${body.actor_id} (${body.role}), ${body.date}`),
+    el("p", body.note ?? ""),
+    ...(body.calls ?? []).map(callCard),
+  );
+}
+
+async function loadSessions(config, date, list, trace) {
+  trace.replaceChildren();
+  const body = await get(config, `/admin/sessions?date=${encodeURIComponent(date)}`, "Could not load sessions.");
+  if (!body) return;
+  const sessions = body.sessions ?? [];
+  if (!sessions.length) return list.replaceChildren(el("p", `No sessions on ${body.date ?? date}.`));
+  list.replaceChildren(
+    table(
+      ["Session", "Actor", "Role", "First", "Last", "Calls"],
+      sessions.map((s) => {
+        const open = el("button", s.session_id);
+        open.type = "button";
+        open.addEventListener("click", () => showTrace(config, s.session_id, body.date ?? date, trace));
+        return [open, s.actor_id, s.role, s.first_at, s.last_at, s.tool_count];
+      }),
+    ),
+  );
+}
+
+function setupTraces(config) {
+  const panel = document.getElementById("tab-traces");
+  const label = el("label", "Date ");
+  const date = el("input");
+  date.type = "date";
+  date.value = today();
+  label.append(date);
+  const list = el("div");
+  const trace = el("div");
+  date.addEventListener("change", () => date.value && loadSessions(config, date.value, list, trace));
+  panel.append(label, list, trace);
+  return () => loadSessions(config, date.value || today(), list, trace);
+}
+
+// Policy ------------------------------------------------------------------------------------
+
+function shown(value) {
+  return typeof value === "object" && value !== null ? JSON.stringify(value) : value;
+}
+
+function renderPolicy(out, body) {
+  const nodes = [];
+  const run = body.latest_execution ?? body.execution ?? null;
+  if (run && typeof run === "object") {
+    nodes.push(el("h3", "Latest re-index"));
+    nodes.push(table(["Field", "Value"], Object.entries(run).map(([k, v]) => [k, shown(v)])));
+  } else {
+    nodes.push(el("p", "No re-index has run yet."));
+  }
+  const docs = Array.isArray(body.documents) ? body.documents : [];
+  nodes.push(el("h3", "Indexed documents"));
+  if (docs.length) {
+    const keys = [...new Set(docs.flatMap((d) => Object.keys(d)))];
+    nodes.push(table(keys, docs.map((d) => keys.map((k) => shown(d[k])))));
+  } else {
+    nodes.push(el("p", "No documents."));
+  }
+  out.replaceChildren(...nodes);
+  return run && typeof run === "object" ? String(run.status ?? "") : "";
+}
+
+function setupPolicy(config) {
+  const panel = document.getElementById("tab-policy");
+  const label = el("label", "Handbook (Markdown) ");
+  const file = el("input");
+  file.type = "file";
+  file.accept = ".md,text/markdown,text/plain";
+  label.append(file);
+  const text = el("textarea");
+  text.id = "policy-text";
+  text.setAttribute("aria-label", "Handbook Markdown");
+  const upload = el("button", "Upload and re-index");
+  upload.type = "button";
+  const out = el("div");
+  panel.append(label, text, upload, out);
+  let timer = null;
+  let generation = 0;
+
+  async function refresh() {
+    const body = await get(config, "/admin/policy", "Could not load the policy status.");
+    return body ? renderPolicy(out, body) : null;
+  }
+
+  function poll() {
+    clearTimeout(timer);
+    const mine = ++generation;
+    const deadline = Date.now() + POLL_LIMIT_MS;
+    const tick = async () => {
+      if (mine !== generation) return;
+      const state = await refresh();
+      if (mine !== generation) return;
+      if (state === "RUNNING" || state === "") {
+        if (Date.now() < deadline) timer = setTimeout(tick, POLL_MS);
+        else say("Still running after 5 minutes. Reload this tab later to check.");
+      } else {
+        say(`Re-index ${state}.`);
+      }
+    };
+    timer = setTimeout(tick, POLL_MS);
+  }
+
+  file.addEventListener("change", async () => {
+    const chosen = file.files[0];
+    if (chosen) text.value = await chosen.text();
+  });
+
+  upload.addEventListener("click", async () => {
+    if (!text.value.trim()) return say("Add the handbook text first.");
+    upload.disabled = true;
+    try {
+      const response = await api(config, "/admin/policy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ markdown: text.value, idempotency_key: crypto.randomUUID() }),
+      });
+      const body = await readJson(response);
+      if (response.status === 403) return say(NOT_HR);
+      if (!response.ok) return say(body.message ?? "The upload was not accepted.");
+      const extra = Object.entries(body).filter(([k]) => k !== "message").map(([k, v]) => `${k}: ${shown(v)}`);
+      say(["Uploaded. Re-indexing started.", body.message, ...extra].filter(Boolean).join(" "));
+      await refresh();
+      poll();
+    } catch {
+      say("The upload failed. Try again.");
+    } finally {
+      upload.disabled = false;
+    }
+  });
+  return refresh;
+}
+
+// Tabs --------------------------------------------------------------------------------------
+
+const config = await start();
+if (config) {
+  const loaders = {
+    employees: () => loadEmployees(config),
+    tickets: () => loadTickets(config),
+    traces: setupTraces(config),
+    policy: setupPolicy(config),
+  };
+  const buttons = document.querySelectorAll("#tabs button");
+  async function show(name) {
+    say("");
+    for (const b of buttons) b.setAttribute("aria-pressed", String(b.dataset.tab === name));
+    for (const panel of document.querySelectorAll(".panel")) panel.hidden = panel.id !== `tab-${name}`;
+    await loaders[name]().catch(() => say("Could not load this tab."));
+  }
+  for (const b of buttons) b.addEventListener("click", () => show(b.dataset.tab));
+  await show("employees");
+}

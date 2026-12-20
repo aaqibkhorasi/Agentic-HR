@@ -125,6 +125,8 @@ export async function start() {
   const role = decodePayload(sessionStorage.getItem(KEYS.access)).role;
   const inboxLink = document.getElementById("nav-inbox");
   if (inboxLink) inboxLink.hidden = !(role === "manager" || role === "hr"); // cosmetic only
+  const adminLink = document.getElementById("nav-admin");
+  if (adminLink) adminLink.hidden = role !== "hr"; // cosmetic only
   const signOut = document.getElementById("sign-out");
   if (signOut) {
     signOut.addEventListener("click", () => {
