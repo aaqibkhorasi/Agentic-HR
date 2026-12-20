@@ -8,12 +8,12 @@ flowchart TB
     tx["One transaction<br/>update BAL# (not below zero, version + 1)<br/>idempotency record<br/>audit record with the reason<br/>retry on conflict, 3 tries"]
     read["Employees and tickets<br/>EMP# and BAL# items, GSI1 HRQUEUE"]
     trace["Traces<br/>read the day's audit partition AUDIT#date<br/>group by session id, show tool, inputs, result, sections<br/>no conversation text is stored"]
-    up["Upload handbook<br/>markdown, at most 200 KB"]
-    s3[("Bundle bucket<br/>tenants/t/handbook.md")]
+    up["Upload handbook<br/>markdown, at most 200 KB<br/>409 while a run of this tenant is RUNNING"]
+    s3[("Bundle bucket, versioned<br/>tenants/t/handbook.md")]
     sm["State machine prefix-reindex-policy<br/>execution name policy_tenant_hash"]
     idx["Re-index Lambda<br/>same ingest as onboarding, one tenant"]
     vec[("S3 Vectors policy index<br/>DOC# items")]
-    status["GET /admin/policy<br/>latest execution of this tenant, DOC# items<br/>page polls every 5 seconds"]
+    status["GET /admin/policy<br/>the run the upload returned (execution=name), DOC# items<br/>page polls every 5 seconds"]
     alarm[/"Alarm reindex-policy-executions-failed"/]
 
     page --> authz --> lam
@@ -23,7 +23,8 @@ flowchart TB
     lam --> trace
     lam --> up
     up --> s3
-    up -- start --> sm --> idx
+    up -- "start with the VersionId" --> sm --> idx
+    s3 -. "read that version" .-> idx
     idx --> vec
     idx --> tbl
     sm -- failed --> alarm
