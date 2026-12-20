@@ -121,8 +121,9 @@ resource "aws_iam_role_policy" "admin" {
         Resource = aws_iam_role.admin_data.arn
       },
       {
-        # The code builds the key from the validated tenant id; IAM cannot scope it to the
-        # caller's tenant, so the path is limited to the one file name.
+        # The code builds the key from the validated tenant id, so a caller can only write
+        # its own tenant's file. IAM limits the path to the one file name under tenants/;
+        # it does not tie the tenant folder to the caller.
         Sid      = "PutHandbook"
         Effect   = "Allow"
         Action   = "s3:PutObject"

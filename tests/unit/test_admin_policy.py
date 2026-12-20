@@ -47,6 +47,8 @@ class FakeSfn:
 
     def list_executions(self, **kwargs: Any) -> dict[str, Any]:
         assert kwargs["stateMachineArn"] == MACHINE
+        if "statusFilter" in kwargs:
+            return {"executions": [r for r in self.listed if r["status"] == kwargs["statusFilter"]]}
         return {"executions": self.listed}
 
 
@@ -54,6 +56,7 @@ class FakeSfn:
 def env(table: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeSfn]:
     s3 = boto3.client("s3")
     s3.create_bucket(Bucket=BUCKET)
+    s3.put_bucket_versioning(Bucket=BUCKET, VersioningConfiguration={"Status": "Enabled"})
     fake = FakeSfn()
     monkeypatch.setenv("BUNDLE_BUCKET", BUCKET)
     monkeypatch.setenv("REINDEX_MACHINE_ARN", MACHINE)
@@ -92,7 +95,10 @@ def test_upload_writes_the_handbook_starts_the_run_and_audits(table: Any, env: F
     assert len(env.started) == 1
     started = env.started[0]
     assert started["stateMachineArn"] == MACHINE
-    assert json.loads(started["input"]) == {"tenant_id": "acme"}
+    version_id = boto3.client("s3").head_object(Bucket=BUCKET, Key="tenants/acme/handbook.md")[
+        "VersionId"
+    ]
+    assert json.loads(started["input"]) == {"tenant_id": "acme", "version_id": version_id}
     name = started["name"]
     assert name == out["execution_name"] and len(name) <= 80
     assert name.startswith("policy_acme_") and all(c.isalnum() or c in "-_" for c in name)
@@ -170,6 +176,57 @@ def test_keys_are_per_caller(table: Any, env: FakeSfn) -> None:
     assert len(env.started) == 2
 
 
+def test_an_upload_while_a_run_is_in_progress_is_refused_and_writes_nothing(
+    table: Any, env: FakeSfn
+) -> None:
+    env.listed = [
+        {"name": "policy_globex_" + "a" * 32, "status": "RUNNING"},
+        {"name": "policy_acme_" + "b" * 32, "status": "RUNNING"},
+    ]
+
+    response = upload()
+
+    assert response["statusCode"] == 409 and payload(response)["status"] == "RUN_IN_PROGRESS"
+    assert env.started == [] and uploads(table) == []
+    assert boto3.client("s3").list_objects_v2(Bucket=BUCKET).get("KeyCount") == 0
+
+
+def test_another_tenants_running_run_does_not_block_an_upload(table: Any, env: FakeSfn) -> None:
+    env.listed = [{"name": "policy_globex_" + "a" * 32, "status": "RUNNING"}]
+
+    assert upload()["statusCode"] == 200
+
+
+def test_a_failed_s3_put_audits_the_stage_and_raises_a_500(
+    table: Any, env: FakeSfn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Broken:
+        def put_object(self, **kwargs: Any) -> None:
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "PutObject")
+
+    monkeypatch.setattr(admin_module, "_s3_client", lambda: Broken())
+
+    assert upload()["statusCode"] == 500
+    [audit] = uploads(table)
+    assert audit["result"]["status"] == "ERROR" and audit["result"]["stage"] == "s3_put"
+    assert audit["inputs"]["sha256"] == hashlib.sha256(MARKDOWN.encode()).hexdigest()
+    assert env.started == []
+
+
+def test_a_failed_start_audits_the_stage(
+    table: Any, env: FakeSfn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(**kwargs: Any) -> None:
+        raise ClientError({"Error": {"Code": "ServiceUnavailable", "Message": "x"}}, "Start")
+
+    monkeypatch.setattr(env, "start_execution", boom)
+
+    assert upload()["statusCode"] == 500
+    [audit] = uploads(table)
+    assert audit["result"]["status"] == "ERROR" and audit["result"]["stage"] == "start_execution"
+    assert handbook() == MARKDOWN  # the file was already replaced: that is what the record says
+
+
 @pytest.mark.parametrize("route", [POST, GET])
 def test_only_hr_may_use_the_policy_routes(table: Any, env: FakeSfn, route: str) -> None:
     body = {"markdown": MARKDOWN, "idempotency_key": "policy-key-0001"}
@@ -184,7 +241,7 @@ def test_a_tenant_in_the_body_is_ignored(table: Any, env: FakeSfn) -> None:
 
     assert response["statusCode"] == 200
     assert handbook("globex") == MARKDOWN
-    assert json.loads(env.started[0]["input"]) == {"tenant_id": "globex"}
+    assert json.loads(env.started[0]["input"])["tenant_id"] == "globex"
     assert env.started[0]["name"].startswith("policy_globex_")
     with pytest.raises(ClientError):
         handbook("acme")
@@ -245,6 +302,36 @@ def test_status_shows_the_latest_run_of_this_tenant_and_its_documents(
     ]
 
 
+def test_status_can_ask_for_one_run_of_this_tenant(table: Any, env: FakeSfn) -> None:
+    older = "policy_acme_" + "1" * 32
+    newer = "policy_acme_" + "2" * 32
+    env.listed = [
+        {"name": newer, "status": "RUNNING"},
+        {"name": older, "status": "SUCCEEDED"},
+    ]
+
+    asked = payload(handler(event(GET, PRIYA, query={"execution": older}), None))
+    latest = payload(handler(event(GET, PRIYA), None))
+    missing = payload(
+        handler(event(GET, PRIYA, query={"execution": "policy_acme_" + "3" * 32}), None)
+    )
+
+    assert asked["execution"]["name"] == older and asked["execution"]["status"] == "SUCCEEDED"
+    assert latest["execution"]["name"] == newer
+    assert missing["execution"] is None
+
+
+@pytest.mark.parametrize(
+    "asked", ["policy_globex_" + "1" * 32, "policy_acme_x", "policy_acme_" + "1" * 33, "", "../x"]
+)
+def test_status_refuses_an_execution_outside_the_tenants_prefix(
+    table: Any, env: FakeSfn, asked: str
+) -> None:
+    response = handler(event(GET, PRIYA, query={"execution": asked}), None)
+
+    assert response["statusCode"] == 400
+
+
 def test_status_with_no_runs_or_documents(table: Any, env: FakeSfn) -> None:
     out = payload(handler(event(GET, GLOBEX_HR), None))
 
@@ -286,17 +373,22 @@ def reindex_env(table: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeEmb
     yield fake
 
 
-def put_handbook(markdown: str, tenant: str = "acme") -> None:
-    boto3.client("s3").put_object(
-        Bucket=BUCKET, Key=f"tenants/{tenant}/handbook.md", Body=markdown.encode()
+def put_handbook(markdown: str, tenant: str = "acme") -> str:
+    """Store the handbook and return its S3 version id."""
+    s3 = boto3.client("s3")
+    s3.put_bucket_versioning(Bucket=BUCKET, VersioningConfiguration={"Status": "Enabled"})
+    return str(
+        s3.put_object(Bucket=BUCKET, Key=f"tenants/{tenant}/handbook.md", Body=markdown.encode())[
+            "VersionId"
+        ]
     )
 
 
 def test_reindex_ingests_the_tenants_handbook(table: Any, reindex_env: FakeEmbedder) -> None:
-    put_handbook(load_handbook("acme"))
+    version = put_handbook(load_handbook("acme"))
     put_handbook(load_handbook("globex"), "globex")
 
-    out = reindex_handler({"tenant_id": "acme"}, None)
+    out = reindex_handler({"tenant_id": "acme", "version_id": version}, None)
 
     assert out["status"] == "ingested" and out["written"] >= 1 and out["deleted"] == 0
     stored = table.get_item(Key={"PK": "TENANT#acme", "SK": "DOC#handbook"})["Item"]
@@ -304,14 +396,16 @@ def test_reindex_ingests_the_tenants_handbook(table: Any, reindex_env: FakeEmbed
     assert table.get_item(Key={"PK": "TENANT#globex", "SK": "DOC#handbook"}).get("Item") is None
     calls = reindex_env.calls
 
-    assert reindex_handler({"tenant_id": "acme"}, None)["status"] == "unchanged"
+    assert (
+        reindex_handler({"tenant_id": "acme", "version_id": version}, None)["status"] == "unchanged"
+    )
     assert reindex_env.calls == calls
 
 
 def test_reindex_uses_the_tenant_name_from_meta(
     table: Any, reindex_env: FakeEmbedder, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    put_handbook(load_handbook("acme"))
+    version = put_handbook(load_handbook("acme"))
     seen: list[Any] = []
     real = reindex_module.ingest_document
     monkeypatch.setattr(
@@ -319,7 +413,7 @@ def test_reindex_uses_the_tenant_name_from_meta(
     )
     name = table.get_item(Key={"PK": "TENANT#acme", "SK": "META"})["Item"]["name"]
 
-    reindex_handler({"tenant_id": "acme"}, None)
+    reindex_handler({"tenant_id": "acme", "version_id": version}, None)
 
     assert seen[0].title == f"{name} handbook"
     assert seen[0].tenant_id == "acme" and seen[0].markdown == load_handbook("acme")
@@ -328,7 +422,7 @@ def test_reindex_uses_the_tenant_name_from_meta(
 @pytest.mark.parametrize("tenant", [None, "", "ACME", "acme/../x", "a", 5, "acme_x"])
 def test_reindex_refuses_a_bad_tenant(table: Any, reindex_env: FakeEmbedder, tenant: Any) -> None:
     with pytest.raises(steps.InvalidTenantIdError):
-        reindex_handler({"tenant_id": tenant}, None)
+        reindex_handler({"tenant_id": tenant, "version_id": "v1"}, None)
     assert reindex_env.calls == 0
 
 
@@ -336,6 +430,33 @@ def test_reindex_fails_on_a_missing_handbook_or_tenant(
     table: Any, reindex_env: FakeEmbedder
 ) -> None:
     with pytest.raises(steps.BundleError):
-        reindex_handler({"tenant_id": "acme"}, None)
+        reindex_handler({"tenant_id": "acme", "version_id": "no-such-version"}, None)
     with pytest.raises(steps.TenantNotFoundError):
-        reindex_handler({"tenant_id": "nobody"}, None)
+        reindex_handler({"tenant_id": "nobody", "version_id": "v1"}, None)
+
+
+def test_reindex_reads_exactly_the_version_it_was_given(
+    table: Any, reindex_env: FakeEmbedder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = put_handbook("# Old\n\n## 1 Time off\n\n### 1.1 Vacation\n\nTen days.\n")
+    put_handbook("# New\n\n## 1 Time off\n\n### 1.1 Vacation\n\nTwenty days.\n")
+    seen: list[Any] = []
+    real = reindex_module.ingest_document
+    monkeypatch.setattr(
+        reindex_module, "ingest_document", lambda doc, **kw: (seen.append(doc), real(doc, **kw))[1]
+    )
+
+    reindex_handler({"tenant_id": "acme", "version_id": first}, None)
+
+    assert "Ten days" in seen[0].markdown and "Twenty" not in seen[0].markdown
+
+
+@pytest.mark.parametrize("version", [None, "", 5, "v" * 1025, ["v1"]])
+def test_reindex_refuses_a_bad_version_id(
+    table: Any, reindex_env: FakeEmbedder, version: Any
+) -> None:
+    put_handbook(load_handbook("acme"))
+
+    with pytest.raises(steps.BundleError):
+        reindex_handler({"tenant_id": "acme", "version_id": version}, None)
+    assert reindex_env.calls == 0

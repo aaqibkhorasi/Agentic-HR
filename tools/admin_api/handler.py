@@ -357,6 +357,14 @@ def adjust_balance(
         key = f"adjust-{identity.employee_id}-" + valid_idempotency_key(body.get("idempotency_key"))
     except InvalidAdjustment as exc:
         return _invalid(str(exc))
+    if employee_id == identity.employee_id:
+        return _response(
+            403,
+            {
+                "status": "SELF_ADJUST",
+                "message": "You cannot adjust your own balance. Ask another HR user.",
+            },
+        )
 
     fingerprint = hashlib.sha256(
         "|".join((employee_id, leave_type, str(delta), reason)).encode()
@@ -482,18 +490,45 @@ def _execution_name(tenant_id: str, key: str) -> str:
     return _execution_prefix(tenant_id) + digest
 
 
-def _start_execution(sfn: Any, machine_arn: str, name: str, tenant_id: str) -> str:
+def _start_execution(sfn: Any, machine_arn: str, name: str, tenant_id: str, version_id: str) -> str:
     """Start the re-index; an execution of this name already running is the retry case."""
     try:
         return str(
             sfn.start_execution(
-                stateMachineArn=machine_arn, name=name, input=json.dumps({"tenant_id": tenant_id})
+                stateMachineArn=machine_arn,
+                name=name,
+                input=json.dumps({"tenant_id": tenant_id, "version_id": version_id}),
             )["executionArn"]
         )
     except ClientError as exc:
         if exc.response.get("Error", {}).get("Code") != "ExecutionAlreadyExists":
             raise
         return re.sub(r":stateMachine:", ":execution:", machine_arn) + ":" + name
+
+
+def _audit_failed_upload(
+    table: Any,
+    identity: Identity,
+    stage: str,
+    size: int,
+    digest: str,
+    error: str,
+    now: datetime,
+) -> None:
+    """Best effort: say which step failed, since the handbook may already be replaced."""
+    try:
+        table.put_item(
+            Item=audit_item(
+                identity,
+                UPLOAD_TOOL,
+                {"size": size, "sha256": digest},
+                {"status": "ERROR", "stage": stage, "error": error},
+                now,
+                new_event_id(),
+            )
+        )
+    except Exception:
+        log_event("admin_error", tenant_id=identity.tenant_id, error="upload_audit_failed")
 
 
 def upload_policy(
@@ -521,16 +556,31 @@ def upload_policy(
     if previous is not None:
         return previous
 
+    if _find_execution(identity, running=True) is not None:
+        return _response(
+            409,
+            {
+                "status": "RUN_IN_PROGRESS",
+                "message": "A re-index is still running. Wait for it to finish, then upload again.",
+            },
+        )
+
     name = _execution_name(identity.tenant_id, key)
-    _s3_client().put_object(
-        Bucket=os.environ["BUNDLE_BUCKET"],
-        Key=f"tenants/{identity.tenant_id}/handbook.md",
-        Body=data,
-        ContentType="text/markdown; charset=utf-8",
-    )
-    execution_arn = _start_execution(
-        _sfn_client(), os.environ["REINDEX_MACHINE_ARN"], name, identity.tenant_id
-    )
+    stage = "s3_put"
+    try:
+        version_id = _s3_client().put_object(
+            Bucket=os.environ["BUNDLE_BUCKET"],
+            Key=f"tenants/{identity.tenant_id}/handbook.md",
+            Body=data,
+            ContentType="text/markdown; charset=utf-8",
+        )["VersionId"]
+        stage = "start_execution"
+        execution_arn = _start_execution(
+            _sfn_client(), os.environ["REINDEX_MACHINE_ARN"], name, identity.tenant_id, version_id
+        )
+    except Exception as exc:
+        _audit_failed_upload(table, identity, stage, len(data), digest, error_code(exc), now)
+        raise
     result = {
         "status": "STARTED",
         "execution_name": name,
@@ -579,19 +629,25 @@ def _iso(value: Any) -> str | None:
     return value.isoformat() if isinstance(value, datetime) else None
 
 
-def _latest_execution(identity: Identity) -> dict[str, Any] | None:
+def _find_execution(
+    identity: Identity, name: str | None = None, running: bool = False
+) -> dict[str, Any] | None:
+    """This tenant's newest execution, the one called name, or the newest RUNNING one."""
     sfn = _sfn_client()
     prefix = _execution_prefix(identity.tenant_id)
     kwargs: dict[str, Any] = {
         "stateMachineArn": os.environ["REINDEX_MACHINE_ARN"],
         "maxResults": 100,
     }
+    if running:
+        kwargs["statusFilter"] = "RUNNING"
     for _ in range(EXECUTION_PAGES):  # newest first, so the first match is the latest
         page = sfn.list_executions(**kwargs)
         for run in page.get("executions", []):
-            if str(run["name"]).startswith(prefix):
+            found = str(run["name"])
+            if found == name if name else found.startswith(prefix):
                 return {
-                    "name": str(run["name"]),
+                    "name": found,
                     "status": str(run["status"]),
                     "started_at": _iso(run.get("startDate")),
                     "stopped_at": _iso(run.get("stopDate")),
@@ -606,6 +662,12 @@ def _latest_execution(identity: Identity) -> dict[str, Any] | None:
 def policy_status(
     identity: Identity, event: Mapping[str, Any], table: Any, now: datetime
 ) -> Response:
+    asked = (event.get("queryStringParameters") or {}).get("execution")
+    if asked is not None and not (
+        isinstance(asked, str)
+        and re.fullmatch(re.escape(_execution_prefix(identity.tenant_id)) + "[0-9a-f]{32}", asked)
+    ):
+        return _invalid("execution is not one of this tenant's runs.")
     documents = [
         {
             "doc_id": str(i["doc_id"]),
@@ -620,7 +682,9 @@ def policy_status(
             ConsistentRead=True,
         )
     ]
-    return _response(200, {"execution": _latest_execution(identity), "documents": documents})
+    return _response(
+        200, {"execution": _find_execution(identity, name=asked), "documents": documents}
+    )
 
 
 # Add new admin routes here.

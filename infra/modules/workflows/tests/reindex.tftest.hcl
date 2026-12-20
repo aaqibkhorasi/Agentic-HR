@@ -85,11 +85,11 @@ run "reindex_role_has_only_the_index_permissions" {
   assert {
     condition = (
       [for s in jsondecode(aws_iam_role_policy.reindex.policy).Statement : s.Resource if s.Sid == "ReadHandbooks"][0] == "arn:aws:s3:::agentic-hr-test-onboarding/tenants/*/handbook.md"
-      && [for s in jsondecode(aws_iam_role_policy.reindex.policy).Statement : s.Action if s.Sid == "ReadHandbooks"][0] == "s3:GetObject"
+      && [for s in jsondecode(aws_iam_role_policy.reindex.policy).Statement : s.Action if s.Sid == "ReadHandbooks"][0] == ["s3:GetObject", "s3:GetObjectVersion"]
       && [for s in jsondecode(aws_iam_role_policy.reindex.policy).Statement : s.Action if s.Sid == "UseTable"][0] == ["dynamodb:GetItem", "dynamodb:PutItem"]
       && [for s in jsondecode(aws_iam_role_policy.reindex.policy).Statement : s.Resource if s.Sid == "UseTable"][0] == var.table_arn
     )
-    error_message = "read only the handbook file; get and put on the table"
+    error_message = "read only the handbook file, current or by version; get and put on the table"
   }
 
   assert {
