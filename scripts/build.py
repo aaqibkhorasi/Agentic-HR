@@ -111,6 +111,7 @@ TOOLS_SOURCES: Final = (
     "workflows/approval/hold.py",
     "workflows/approval/brief.py",
     "workflows/events/__init__.py",
+    "workflows/events/calendar.py",
     "workflows/events/publish.py",
     "workflows/nudges/__init__.py",
     "workflows/nudges/run.py",
