@@ -274,7 +274,7 @@ resource "aws_cloudwatch_log_group" "offboard_machine" {
 
 resource "aws_iam_role" "offboard_machine" {
   for_each           = local.offboard_machines
-  name               = each.value.name
+  name               = "${each.value.name}-machine"
   assume_role_policy = local.allow_assume["states"]
 }
 
