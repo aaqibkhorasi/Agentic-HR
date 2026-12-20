@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from typing import Any
 
 import pytest
+from botocore.exceptions import ClientError
 
 from auth.pre_token import Identity, InvalidIdentityError
 from tests.unit.request_helpers import audit_items, table
@@ -193,3 +196,47 @@ def test_a_failed_audit_write_fails_the_call(table: Any, monkeypatch: pytest.Mon
 
     assert result["status"] == "ERROR"
     assert "results" not in result
+
+
+def test_clients_are_built_with_bounded_retries_and_timeouts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: list[tuple[str, Any]] = []
+
+    def fake_client(service: str, **kwargs: Any) -> object:
+        built.append((service, kwargs.get("config")))
+        return object()
+
+    monkeypatch.setattr(module.boto3, "client", fake_client)
+
+    module.make_clients()
+
+    assert [service for service, _ in built] == ["bedrock-runtime", "s3vectors"]
+    for _, config in built:
+        assert config.retries == {"mode": "standard", "total_max_attempts": 3}
+        assert config.connect_timeout == 3
+        assert config.read_timeout == 8
+
+
+class ThrottledEmbedder:
+    model_id = "fake"
+
+    def embed(self, text: str) -> list[float]:
+        raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "slow"}}, "Invoke")
+
+
+def test_a_throttled_embedder_ends_in_the_error_reply(
+    table: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("VECTOR_BUCKET", "b")
+    monkeypatch.setenv("POLICY_INDEX", "i")
+    monkeypatch.setattr(module, "make_clients", lambda: (ThrottledEmbedder(), FakeVectors()))
+
+    with caplog.at_level(logging.INFO, logger="agentic_hr"):
+        result = module.handler({"query": "carryover"}, tool_context(HEADERS))
+
+    assert result["status"] == "ERROR"
+    events = [json.loads(r.getMessage()) for r in caplog.records if r.name == "agentic_hr"]
+    [failed] = [e for e in events if e["event"] == "tool_error"]
+    assert failed["error_code"] == "ThrottlingException"
+    assert failed["tool"] == "search_policy"

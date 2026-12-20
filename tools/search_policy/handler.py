@@ -18,6 +18,7 @@ import boto3
 from auth.pre_token import Identity
 from ingest.embed import Embedder, TitanEmbedder
 from tools.shared.audit import put_audit
+from tools.shared.aws_config import TOOL_CLIENT_CONFIG
 from tools.shared.errors import guarded
 from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
@@ -66,7 +67,10 @@ def search(
 
 
 def make_clients() -> tuple[Embedder, Any]:
-    return TitanEmbedder(boto3.client("bedrock-runtime")), boto3.client("s3vectors")
+    return (
+        TitanEmbedder(boto3.client("bedrock-runtime", config=TOOL_CLIENT_CONFIG)),
+        boto3.client("s3vectors", config=TOOL_CLIENT_CONFIG),
+    )
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
