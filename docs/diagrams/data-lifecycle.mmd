@@ -1,0 +1,40 @@
+flowchart TB
+    op["Operator<br/>make offboard-employee or offboard-tenant<br/>run_machine.sh validates the ids"]
+    subgraph emp["Employee deletion (offboard-employee)"]
+        direction TB
+        e0{"Manager, top approver<br/>or pending approvals?"}
+        erefuse["Refused, no change<br/>reason in the report"]
+        e1["Disable the Cognito user<br/>and sign out globally"]
+        e2["Delete the Cognito user"]
+        e3[("Delete table data: requests, balances,<br/>tickets, CONFIRM, NUDGE, idempotency")]
+        e4[("Replace the id with a random alias<br/>in others' requests and audit records")]
+        e5[("One audit record: alias and counts")]
+        e6[("Delete the EMP item last")]
+        e7["Verification checks<br/>partition, EMP, CONFIRM, NUDGE, Cognito,<br/>approver queue, audit, idempotency"]
+        e0 -- yes --> erefuse
+        e0 -- no --> e1 --> e2 --> e3 --> e4 --> e5 --> e6 --> e7
+    end
+    subgraph ten["Tenant offboarding (offboard-tenant)"]
+        direction TB
+        t0{"Ids match, valid, and<br/>not in PROTECTED_TENANTS?"}
+        trefuse["Refused, no change"]
+        t1["Cognito: delete users whose tenant<br/>attribute matches exactly, then the group"]
+        t2["Vectors: delete keys from DOC items<br/>doc_id must start with the tenant id"]
+        t3["S3: delete every object version<br/>under tenants/tenant-id/"]
+        t4[("Table: Scan, delete every item of the tenant<br/>META last, no audit record")]
+        t5["Verification: Cognito, vectors,<br/>S3 versions and a second Scan"]
+        t6[("Report with counts only<br/>offboarding-reports/tenant-id/time.json")]
+        t0 -- no --> trefuse
+        t0 -- yes --> t1 --> t2 --> t3 --> t4 --> t5 --> t6
+    end
+    check{"Choice on the report"}
+    ok["Succeed: verified"]
+    fail["Fail: OffboardingRefused<br/>or OffboardingNotVerified<br/>alarm to the alarms topic"]
+    op --> e0
+    op --> t0
+    erefuse --> check
+    trefuse --> check
+    e7 --> check
+    t6 --> check
+    check -- verified --> ok
+    check -- refused or not verified --> fail

@@ -161,7 +161,7 @@ One DynamoDB table, `hr-agent`, with every partition key starting with `TENANT#<
 | PTO balance | `TENANT#acme#EMP#123` | `BAL#VACATION`, `BAL#SICK`, `BAL#PERSONAL` | leave\_type, hours\_available, hours\_pending, accrual\_rate (hours x 100 per year), version |
 | PTO request | `TENANT#acme#EMP#123` | `REQ#2027-01-10#r_8f2` | start, end, type, hours, status, approver\_id, task\_token (set while the approval workflow waits, never returned by a tool), execution\_id (the workflow run that owns the request), escalated\_at (set when the workflow escalates), briefing (set by the briefing step: facts and flags, or only a label for protected leave, plus an optional summary and `summary_status`), idempotency\_key, GSI1PK, GSI1SK |
 | HR ticket | `TENANT#acme#EMP#123` | `TICKET#<created_at>#t_9c1` | ticket\_id, topic, details (optional), status (`OPEN`), created\_at, GSI1PK (`TENANT#acme#HRQUEUE`), GSI1SK (`<created_at>#<ticket_id>`) |
-| Audit event | `TENANT#acme#AUDIT#2026-12-14` | `TS#<iso>#<event_id>` | actor\_id, role, tool, inputs, result, session\_id (only when valid), replay (true when an idempotent call was replayed), created\_at |
+| Audit event | `TENANT#acme#AUDIT#2026-12-14` | `TS#<iso>#<event_id>` | actor\_id, role, tool, inputs, result, session\_id (only when valid), replay (true when an idempotent call was replayed), created\_at, expires\_at (TTL, 730 days; absent on records written before P6) |
 | Usage | `TENANT#acme#USAGE#2026-12` | `DAY#14` | input\_tokens, output\_tokens, requests, est\_cost\_micro\_usd (integer micro-dollars) |
 | Nudge claim | `TENANT#acme#NUDGE#<recipient_id>` | `TOPIC#<topic>#WEEK#<ISO year>-W<week>` | expires\_at (TTL, 21 days); written before the publish and deleted if the publish fails, so it limits each person to one nudge per topic per week |
 | Idempotency record | `TENANT#acme#IDEM#<idempotency_key>` | `IDEM` | request\_id, result, expires\_at (TTL, 7 days) |
@@ -286,6 +286,36 @@ These six items cover what breaks agents in production: unwanted actions, risky 
 Measured ceiling today: about 0.2 turns/s, set by the account's Bedrock quota for Nova Pro (50 model requests a minute, 3 to 4 per turn); above it turns hit the 30 s API Gateway limit and still run and cost money. P3 and a quota increase would address it (see the README load test).
 
 Smaller real-world details: approval delegation when a manager is away, holidays and time zones per tenant, half days, a nightly accrual job, and thumbs-down answers turned into new eval cases.
+
+**How P6 works**
+
+Status: built and unit tested. The deploy to dev and the integration test (`tests/integration/test_data_lifecycle.py`, a throwaway tenant) are pending. Flow: [diagrams/data-lifecycle.drawio.png](diagrams/data-lifecycle.drawio.png).
+
+- **Retention.** There is no conversation store: AgentCore Runtime sessions are ephemeral and the agent has no memory resource. The records that carry conversation traces are audit records (inputs and `session_id`), so the TTL goes on them: `audit_item` sets `expires_at` to `created_at` plus `AUDIT_RETENTION_DAYS` (730 days). The other TTLs stay as they were: confirmations 15 minutes, idempotency records 7 days, nudge claims 21 days. Audit records written before this change have no `expires_at` and are not backfilled, so they never expire. Log groups keep their own retention (14 days for most).
+- **Vectors.** Vector chunks hold only the tenant's policy handbook, never employee data, so employee deletion has no vector step. Tenant offboarding deletes the tenant's chunks.
+- **Employee deletion** (`workflows/offboarding/employee.py`, input `tenant_id` and `employee_id`).
+  - Refused, with no change and the reason in the report, when the employee is anyone's manager, is the tenant's `top_approver_id`, or has PENDING requests waiting on them as approver (GSI1 queue).
+  - Order: disable the Cognito user and sign it out globally, delete the Cognito user, delete table data, write the audit record, delete the `EMP#<id>` item last. The user is found by the EMP item's email and checked against `custom:tenant_id` and `custom:employee_id`. Because the EMP item goes last, a rerun after a failure still has what it needs.
+  - Deleted: every item in `TENANT#<t>#EMP#<id>` (requests, balances, tickets), the `CONFIRM#<id>#*` items, the `TENANT#<t>#NUDGE#<id>` partition, the idempotency records whose key embeds the id (computed from the employee's own request ids and from decisions on them, so no Scan), the Cognito user and the EMP item.
+  - Pseudonymized, not deleted: `approver_id` on other employees' requests (GSI1 `TENANT#<t>#APPROVER#<id>`, all statuses) and audit records in the tenant's audit partitions from `max(start_date, today - 731 days)`. Any attribute value, at any depth, exactly equal to the id becomes `deleted-<12 hex>`. Keys are never rewritten. Each run draws a random alias with `secrets.token_hex`, so the alias cannot be reversed to the id. Updates are conditional on the old value, so a concurrent change is not overwritten.
+  - Audit: one record for the deletion (actor `operator`, role `system`, the alias and counts only). Other audit records are kept and expire by TTL, 2 years after they were written.
+  - Verification report (counts, the alias and checks, never the raw id). After the work it re-reads: partition empty, EMP item gone, no CONFIRM or NUDGE items, Cognito user gone, approver queue holds no raw id, no audit record in range with the raw id, no idempotency records left. `verified` is true only when every check passes.
+- **Tenant offboarding** (`workflows/offboarding/tenant.py`, input `tenant_id` and `confirm_tenant_id`).
+  - Double confirm: refused unless `confirm_tenant_id` equals `tenant_id`, the id matches the tenant id pattern and the tenant is not in `PROTECTED_TENANTS` (dev: acme, globex). The variable is required: a missing or empty list refuses everything.
+  - Order: Cognito, vectors, S3, table, verification, report. Cognito users are disabled, signed out and deleted only when `custom:tenant_id` matches the tenant exactly (the list call cannot filter on custom attributes, so every page is read); other group members are skipped and counted, then the group is deleted. Vector keys come from the tenant's `DOC#*` items (`doc_id`, `chunk_count`) and only from a doc_id that starts with `<tenant_id>/`; others are skipped and counted. S3: every object version and delete marker under `tenants/<tenant_id>/` of the bundle bucket (versioned; the trailing slash keeps a tenant with a longer id safe). Table: a paginated, consistent Scan for every item whose PK is `TENANT#<t>` or starts with `TENANT#<t>#`, deleted in batches with backoff on unprocessed items. This is the only Scan in the system, and it runs on its own admin role because `LeadingKeys` cannot scope a Scan. The `DOC#` items stay until the vectors are gone and the `META` item goes last, so a rerun still knows the tenant.
+  - Report: counts per kind, skipped counts, and checks that re-read the Cognito users and group, the vector keys, the S3 versions and a second Scan. `verified` is true only when all are empty. The report holds counts only and is written to the onboarding bucket under `offboarding-reports/<tenant_id>/<timestamp>.json`, outside the deleted prefix, and returned.
+  - No audit record: the tenant's audit partitions are deleted with it. The S3 report and the `tenant_offboarded` log event are the trace.
+- **How it runs.** Two Standard state machines, `offboard-employee` and `offboard-tenant`, each one Lambda task (timeout 900 seconds, one run per tenant, retry on Lambda service errors). They are started only by an operator with `make offboard-employee TENANT=<t> EMPLOYEE=<id>` or `make offboard-tenant TENANT=<t> CONFIRM=<t>`. `scripts/run_machine.sh` validates the ids before it calls AWS and builds the input with `jq`. After the Lambda, a Choice state fails the execution with `OffboardingRefused` (the reason is the cause) when the status is refused, and with `OffboardingNotVerified` unless `verified` is true. So the `<prefix>-offboard-employee-executions-failed` and `<prefix>-offboard-tenant-executions-failed` alarms to the alarms topic fire on a refusal or an unclean report. There is no schedule, API route or agent tool. Roles: the employee Lambda assumes a data role through `tenant_data` (`LeadingKeys`, no Scan) and has `cognito-idp` rights on the user pool only; the tenant Lambda has its own admin role (table Scan and delete, `s3vectors` on the policy index, Cognito user and group deletion, S3 list and delete on `tenants/*` and put on `offboarding-reports/*`).
+- **Tests.** Unit tests (moto) cover both runners, the ASL files, the run script and the Terraform roles and alarms. The integration test is `tests/integration/test_data_lifecycle.py`; it runs against dev with a throwaway tenant and has not run yet.
+- **Known limits.**
+  - SNS messages already delivered and CloudWatch logs cannot be edited; logs expire by retention.
+  - An access token issued before the sign-out works until it expires (up to 1 hour).
+  - Step Functions execution history keeps the raw employee id next to the pseudonym for its retention period (90 days).
+  - Vector chunks with no `DOC#` item (orphans) are not found, so offboarding leaves them. They hold policy text only.
+  - One Lambda run does a whole tenant, so it is sized for small tenants; a very large tenant needs a looping design.
+  - A rerun after a partial failure draws a new alias, so one person can end up with two unlinkable aliases.
+  - GSI1 reads are eventually consistent, so a request decided a moment ago can still show in the approver queue when the refusal check runs.
+  - Free text in other people's records that does not equal the id exactly (for example a decision reason) is not rewritten. Table backups are not touched.
 
 ## Evals and tests
 
@@ -417,7 +447,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 - [ ] P3 retries, fallback model, DLQs, race tests
 - [ ] P4 EventBridge events and a calendar consumer
 - [ ] P5 HR admin console with trace view
-- [ ] P6 TTLs, employee deletion and tenant offboarding
+- [x] P6 TTLs, employee deletion and tenant offboarding (built and unit tested; dev deploy and integration test pending)
 - [x] Optional: role filter for `tools/call` in the gateway interceptor (defence in depth; the interceptor also denies batch bodies and a tool named under the wrong gateway target, and the bypass is tested)
 
 ## Design decisions

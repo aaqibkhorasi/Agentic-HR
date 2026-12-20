@@ -85,6 +85,17 @@ make test-integration                      # includes tests/integration/test_nig
 
 A run on demand sends real nudges to the tenant's seeded people (the topic has no subscribers, so nobody receives them).
 
+## Data lifecycle
+
+Two operator-run commands remove data. Neither is reachable by the HR agent, the API or a schedule. Each starts a Step Functions execution, waits, and exits 0 only when the report is verified; a refusal or an unclean report fails the execution and fires an alarm.
+
+```sh
+make offboard-employee TENANT=demo EMPLOYEE=e0007     # delete one employee's data
+make offboard-tenant TENANT=demo CONFIRM=demo         # delete a whole tenant; repeat the id to confirm
+```
+
+Employee deletion is refused (no change) for a manager, the tenant's top approver or an approver with pending requests. Otherwise it removes the person's Cognito user, requests, balances, tickets, confirmations and nudge records, and replaces their id in other people's records with a random alias. The report lists counts deleted and rewritten, the alias, and one check per store. Tenant offboarding is refused for a protected tenant (`PROTECTED_TENANTS`) or when the two ids differ. It removes the Cognito users and group, policy vectors, onboarding files and every table item, then re-reads each store. Its report holds counts only and is written to the onboarding bucket under `offboarding-reports/<tenant_id>/<timestamp>.json`. Audit records expire 730 days after they are written. Limits and the full design: [architecture](docs/architecture.md#production-readiness) and the [data lifecycle flow](docs/diagrams/data-lifecycle.drawio.png). The integration test is `tests/integration/test_data_lifecycle.py`; it runs against dev with a throwaway tenant.
+
 ## Eval results
 
 `make eval` asks the deployed agent, through the chat API, every question in [evals/cases/policy_qa.toml](evals/cases/policy_qa.toml) and scores each answer in code: the required facts, at least one expected handbook section cited, every citation a real section, and no forbidden phrases. See [how the evals work](docs/diagrams/eval-flow.drawio.png).
