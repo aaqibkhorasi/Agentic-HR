@@ -301,37 +301,19 @@ def delete_employee(
     days = _audit_days(start, now.date())
     email = (own or {}).get("email")
 
-    # 1. Cut off access first, then delete the employee's own rows.
+    # 1. Cut off access first, then delete the user. The EMP item (which holds the email a rerun
+    #    needs to find an ungrouped user) is deleted last of all the table work.
     users = _employee_users(cognito, pool_id, tenant_id, employee_id, email)
     _revoke(cognito, pool_id, users)
-    partition = _query(table, emp_pk)
-    idem_keys = _own_idempotency_keys(partition, employee_id)
-    deleted = {"requests": 0, "balances": 0, "tickets": 0, "other": 0}
-    for item in partition:
-        kind = _KINDS.get(str(item["SK"]).split("#")[0], "other")
-        deleted[kind] += 1
-    _delete(table, partition)
-    employee_items = [e for e in employees if e["SK"] == f"EMP#{employee_id}"]
-    _delete(table, employee_items)
-    confirmations = _query(table, tenant_pk, f"CONFIRM#{employee_id}#")
-    _delete(table, confirmations)
-    nudges = _query(table, nudge_pk)
-    _delete(table, nudges)
     for username in users:
         try:
             cognito.admin_delete_user(UserPoolId=pool_id, Username=username)
         except cognito.exceptions.UserNotFoundException:
             continue
-    report["deleted"] = {
-        **deleted,
-        "employee": len(employee_items),
-        "confirmations": len(confirmations),
-        "nudges": len(nudges),
-        "cognito_users": len(users),
-        "idempotency": 0,
-    }
 
-    # 2. Pseudonymize what is kept for other people.
+    # 2. Collect what other records hold, then delete the employee's own rows.
+    partition = _query(table, emp_pk)
+    idem_keys = _own_idempotency_keys(partition, employee_id)
     candidates: dict[tuple[str, str], dict[str, Any]] = {}
     for other in employees:
         other_id = str(other["SK"]).removeprefix("EMP#")
@@ -345,13 +327,33 @@ def delete_employee(
     for item in candidates.values():
         if item.get("decided_by") == employee_id and item.get("request_id"):
             idem_keys.add(f"decide-{employee_id}-{item['request_id']}")
-    report["deleted"]["idempotency"] = _delete_idempotency(table, tenant_id, idem_keys)
+    idempotency = _delete_idempotency(table, tenant_id, idem_keys)
+    deleted = {"requests": 0, "balances": 0, "tickets": 0, "other": 0}
+    for item in partition:
+        kind = _KINDS.get(str(item["SK"]).split("#")[0], "other")
+        deleted[kind] += 1
+    _delete(table, partition)
+    confirmations = _query(table, tenant_pk, f"CONFIRM#{employee_id}#")
+    _delete(table, confirmations)
+    nudges = _query(table, nudge_pk)
+    _delete(table, nudges)
+
+    # Pseudonymize what is kept for other people.
     requests_done = sum(_rewrite(table, i, employee_id, alias, queue) for i in candidates.values())
     audit_done = 0
     for day in days:
         for item in _query(table, f"{tenant_pk}#AUDIT#{day}"):
             audit_done += _rewrite(table, item, employee_id, alias, queue)
     report["pseudonymized"] = {"requests": requests_done, "audit": audit_done}
+    employee_items = [e for e in employees if e["SK"] == f"EMP#{employee_id}"]
+    report["deleted"] = {
+        **deleted,
+        "employee": len(employee_items),
+        "confirmations": len(confirmations),
+        "nudges": len(nudges),
+        "cognito_users": len(users),
+        "idempotency": idempotency,
+    }
 
     # 3. One audit record for the deletion: pseudonym and counts only.
     operator = Identity(tenant_id, OPERATOR_ID, OPERATOR_ROLE)
@@ -362,8 +364,11 @@ def delete_employee(
         )
     )
 
-    # 4. Verify by reading everything again.
-    report["checks"] = _checks(table, cognito, pool_id, tenant_id, employee_id, days, email)
+    # 4. The EMP item goes last, then verify by reading everything again.
+    _delete(table, employee_items)
+    report["checks"] = _checks(
+        table, cognito, pool_id, tenant_id, employee_id, days, email, idem_keys
+    )
     report["status"] = "deleted"
     report["verified"] = all(report["checks"].values())
     log_event("employee_deleted", tenant_id=tenant_id, pseudonym=alias, verified=report["verified"])
@@ -394,6 +399,7 @@ def _checks(
     employee_id: str,
     days: list[str],
     email: str | None,
+    idem_keys: set[str],
 ) -> dict[str, bool]:
     tenant_pk = f"TENANT#{tenant_id}"
     queue = f"{tenant_pk}#APPROVER#{employee_id}"
@@ -413,6 +419,12 @@ def _checks(
         "cognito_user_gone": not _employee_users(cognito, pool_id, tenant_id, employee_id, email),
         "approver_queue_clean": not _query(table, queue, index="GSI1"),
         "audit_clean": audit_clean,
+        "idempotency_clean": not any(
+            table.get_item(
+                Key={"PK": f"TENANT#{tenant_id}#IDEM#{key}", "SK": "IDEM"}, ConsistentRead=True
+            ).get("Item")
+            for key in sorted(idem_keys)
+        ),
     }
 
 

@@ -225,7 +225,7 @@ def test_full_deletion(table: Any, cognito: Any) -> None:
 
     assert report["status"] == "deleted"
     assert report["verified"] is True
-    assert all(report["checks"].values()) and len(report["checks"]) == 7
+    assert all(report["checks"].values()) and len(report["checks"]) == 8
     PSEUDO = report["pseudonym"]
     assert re.fullmatch(r"deleted-[0-9a-f]{12}", PSEUDO)
     assert report["deleted"] == {
@@ -318,6 +318,7 @@ def test_rerun_is_harmless(table: Any, cognito: Any) -> None:
 def test_verified_false_when_a_leftover_remains(
     table: Any, cognito: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    add_noise(table)
     real = emp._checks
 
     def leftover(*args: Any) -> dict[str, bool]:
@@ -396,7 +397,8 @@ def test_access_is_cut_before_any_table_change(table: Any, cognito: Any) -> None
     assert spy.calls == ["admin_disable_user", "admin_user_global_sign_out", "admin_delete_user"]
     assert spy.snapshots["admin_disable_user"] == before
     assert spy.snapshots["admin_user_global_sign_out"] == before
-    assert spy.snapshots["admin_delete_user"] != before
+    assert spy.snapshots["admin_delete_user"] == before
+    assert all_items(table) != before
 
 
 def test_refusal_does_not_disable_the_user(table: Any, cognito: Any) -> None:
@@ -447,11 +449,19 @@ def test_pseudonym_is_random() -> None:
 
 
 @pytest.mark.parametrize(
-    "check", ["audit_clean", "approver_queue_clean", "cognito_user_gone", "no_confirmations"]
+    "check",
+    [
+        "audit_clean",
+        "approver_queue_clean",
+        "cognito_user_gone",
+        "no_confirmations",
+        "idempotency_clean",
+    ],
 )
 def test_each_check_can_fail(
     table: Any, cognito: Any, monkeypatch: pytest.MonkeyPatch, check: str
 ) -> None:
+    add_noise(table)
     real = emp._checks
 
     def leftover(*args: Any) -> dict[str, bool]:
@@ -476,6 +486,8 @@ def test_each_check_can_fail(
                     {"Name": "custom:employee_id", "Value": TARGET},
                 ],
             )
+        elif check == "idempotency_clean":
+            table.put_item(Item={"PK": f"TENANT#acme#IDEM#cancel-{TARGET}-r1", "SK": "IDEM"})
         else:
             table.put_item(Item={"PK": "TENANT#acme", "SK": f"CONFIRM#{TARGET}#late"})
         return real(*args)
@@ -484,3 +496,44 @@ def test_each_check_can_fail(
     report = emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
     assert report["checks"][check] is False
     assert report["verified"] is False
+
+
+def _fail_once(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    real = getattr(emp, name)
+    state = {"failed": False}
+
+    def flaky(*args: Any, **kw: Any) -> Any:
+        if not state["failed"]:
+            state["failed"] = True
+            raise RuntimeError("simulated failure")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(emp, name, flaky)
+
+
+def test_rerun_after_failure_following_the_cognito_delete(
+    table: Any, cognito: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_noise(table)
+    _fail_once(monkeypatch, "_delete_idempotency")  # the first step after the user is deleted
+    with pytest.raises(RuntimeError):
+        emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
+    assert TARGET_EMAIL not in usernames(cognito)
+    assert table.get_item(Key={"PK": "TENANT#acme", "SK": f"EMP#{TARGET}"}).get("Item")
+    report = emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
+    assert report["verified"] is True
+    assert TARGET_EMAIL not in usernames(cognito)
+
+
+def test_rerun_after_failure_before_the_cognito_delete(
+    table: Any, cognito: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_noise(table)
+    _fail_once(monkeypatch, "_revoke")
+    with pytest.raises(RuntimeError):
+        emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
+    assert TARGET_EMAIL in usernames(cognito)
+    report = emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
+    assert report["verified"] is True
+    assert TARGET_EMAIL not in usernames(cognito)
+    assert report["deleted"]["cognito_users"] == 1
