@@ -135,6 +135,9 @@ def test_main_writes_results_and_reports_the_rate(
     saved = json.loads(path.read_text())
     assert saved["summary"]["runs"] == 22 and saved["summary"]["client_calls"] == 18
     assert saved["cases_file"] == "briefing.toml"
+    score = json.loads((tmp_path / "scores" / "briefing.json").read_text())
+    assert score["suite"] == "briefing" and score["repeat"] == 2
+    assert score["runs"] == 22 and score["passed"] == 22 and score["pass_rate_bps"] == 10000
 
 
 def test_main_exits_1_when_a_summary_is_rejected(tmp_path: Path) -> None:

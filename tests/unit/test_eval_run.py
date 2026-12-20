@@ -190,6 +190,7 @@ def run_main(
     *extra: str,
     target: tuple[str, ...] = RUNTIME,
     urls: list[str] | None = None,
+    only: tuple[str, ...] = ("01", "02"),
 ) -> int:
     def sign_in(pool: str, client: str, email: str, password: str) -> str:
         assert (pool, client, password) == ("pool", "client", "not-a-real-password")
@@ -207,7 +208,7 @@ def run_main(
             "--client-id", "client",
             "--model", "us.amazon.nova-2-lite-v1:0",
             "--out", str(out),
-            "--only", "01", "02",
+            *(("--only", *only) if only else ()),
             *extra,
         ],
         sign_in_fn=sign_in,
@@ -238,6 +239,20 @@ def test_main_writes_results_without_tokens(
         assert "not-a-real-password" not in shown
     assert "PASS 01-carryover" in output.out
     assert "2/2 runs passed" in output.out
+
+
+def test_full_run_writes_scores_and_a_partial_run_does_not(eval_env: Path) -> None:
+    assert run_main(eval_env, FakeAgent(), "--repeat", "2") == 0
+    assert not (eval_env / "scores").exists()
+
+    assert run_main(eval_env, FakeAgent(), "--repeat", "2", only=()) == 0
+
+    score = json.loads((eval_env / "scores" / "policy_qa.json").read_text())
+    assert score["suite"] == "policy_qa"
+    assert (score["cases"], score["runs"], score["passed"], score["repeat"]) == (2, 4, 4, 2)
+    assert score["pass_rate_bps"] == 10000
+    assert score["model"] == "us.amazon.nova-2-lite-v1:0"
+    assert len(score["agent_version"]) == 12
 
 
 def test_main_asks_the_runtime_without_an_api_url(eval_env: Path) -> None:

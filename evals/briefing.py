@@ -35,6 +35,8 @@ from typing import Any, Final
 import boto3
 from botocore.config import Config
 
+from evals.summary import make_score, scores_dir_for
+from evals.summary import write as write_summary
 from rules.briefing import PROTECTED_LABEL, Briefing, PeerLeave, build_briefing, validate_summary
 from rules.events import events_from_list
 from rules.policy import Policy, policy_from_dict
@@ -319,6 +321,7 @@ def main(argv: Sequence[str] | None = None, *, bedrock: Any = None) -> int:
     parser.add_argument("--model", required=True, help="model id, as for the deployed step")
     parser.add_argument("--region", default=None)
     parser.add_argument("--out", type=Path, default=RESULTS_DIR)
+    parser.add_argument("--scores-dir", type=Path, default=None)
     args = parser.parse_args(argv)
     if args.repeat < 1:
         print("eval: --repeat must be 1 or more", file=sys.stderr)
@@ -378,6 +381,22 @@ def main(argv: Sequence[str] | None = None, *, bedrock: Any = None) -> int:
         f"tokens: {summary['tokens_in']} in, {summary['tokens_out']} out\n"
         f"results: {path}"
     )
+    if args.only:
+        print("scores: partial run (--only), summary not written")
+    else:
+        score = write_summary(
+            make_score(
+                "briefing",
+                model=args.model,
+                cases=summary["cases"],
+                runs=summary["runs"],
+                passed=summary["runs_passed"],
+                repeat=args.repeat,
+                on=started_at.date(),
+            ),
+            args.scores_dir or scores_dir_for(args.out),
+        )
+        print(f"scores: {score}")
     ok = summary["runs_passed"] == summary["runs"] and summary["client_calls_match"]
     return 0 if ok else 1
 

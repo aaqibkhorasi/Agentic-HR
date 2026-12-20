@@ -1,0 +1,12 @@
+{
+  "suite": "policy_qa",
+  "agent_version": "64fcd109df67",
+  "model": "us.amazon.nova-pro-v1:0",
+  "date": "2026-12-19",
+  "cases": 20,
+  "runs": 20,
+  "passed": 19,
+  "pass_rate_bps": 9500,
+  "repeat": 1,
+  "seeded_from": "20261219T001025Z-us.amazon.nova-pro-v1_0.json"
+}

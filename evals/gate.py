@@ -1,0 +1,90 @@
+"""Offline eval gate: the committed scores must match the agent and meet the baseline.
+
+    python -m evals.gate
+
+For every suite in evals/baseline.json (minimum pass rate in basis points):
+
+1. evals/scores/<suite>.json must exist;
+2. its agent_version must equal the current agent version (scripts/agent_version.py), so a
+   change to the prompt, tool roles or model cannot merge without the evals being run again;
+3. its pass_rate_bps must be at least the baseline.
+
+No AWS and no model calls. Exit code 0 when every suite passes, 1 otherwise.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+from evals.summary import BASELINE, SCORES_DIR
+from scripts.agent_version import compute
+
+
+def load_baseline(path: Path = BASELINE) -> dict[str, int]:
+    raw = json.loads(path.read_text())
+    suites = raw.get("suites") if isinstance(raw, dict) else None
+    if not isinstance(suites, dict) or not suites:
+        raise ValueError(f"{path}: expected a non-empty 'suites' object")
+    result: dict[str, int] = {}
+    for name, minimum in suites.items():
+        if isinstance(minimum, bool) or not isinstance(minimum, int) or not 0 <= minimum <= 10_000:
+            raise ValueError(f"{path}: {name}: minimum must be an integer 0-10000 (basis points)")
+        result[str(name)] = minimum
+    return result
+
+
+def _bps(value: int) -> str:
+    return f"{value // 100}.{value % 100:02d}%"
+
+
+def check(baseline: dict[str, int], scores_dir: Path, version: str) -> list[str]:
+    """One message per failing suite; empty when the gate passes."""
+    problems: list[str] = []
+    for suite, minimum in sorted(baseline.items()):
+        path = scores_dir / f"{suite}.json"
+        if not path.is_file():
+            problems.append(
+                f"{suite}: no scores: run make eval SUITE={suite} and commit {path.name}"
+            )
+            continue
+        try:
+            score = json.loads(path.read_text())
+            recorded = score["agent_version"]
+            rate = score["pass_rate_bps"]
+            if not isinstance(recorded, str) or isinstance(rate, bool) or not isinstance(rate, int):
+                raise TypeError("bad field type")
+        except (ValueError, KeyError, TypeError):
+            problems.append(f"{suite}: evals/scores/{suite}.json is not a valid score file")
+            continue
+        if recorded != version:
+            problems.append(
+                f"{suite}: agent version changed: run make eval SUITE={suite} and commit "
+                f"evals/scores/{suite}.json"
+            )
+        elif rate < minimum:
+            problems.append(
+                f"{suite}: pass rate {_bps(rate)} is below the baseline {_bps(minimum)}"
+            )
+    return problems
+
+
+def main(baseline_path: Path = BASELINE, scores_dir: Path = SCORES_DIR) -> int:
+    try:
+        baseline = load_baseline(baseline_path)
+    except (OSError, ValueError) as exc:
+        print(f"eval gate: {exc}", file=sys.stderr)
+        return 1
+    version = compute()
+    problems = check(baseline, scores_dir, version)
+    for problem in problems:
+        print(f"eval gate: FAIL {problem}")
+    if problems:
+        return 1
+    print(f"eval gate: ok, {len(baseline)} suites at agent version {version}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

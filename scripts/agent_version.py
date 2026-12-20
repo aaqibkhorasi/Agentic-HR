@@ -45,7 +45,7 @@ def model_id(main_tf: Path) -> str:
     matches = _MODEL_ID.findall(main_tf.read_text(encoding="utf-8"))
     if len(matches) != 1:
         raise ValueError(f"expected exactly one model_id assignment in {main_tf}")
-    return matches[0]
+    return str(matches[0])
 
 
 def _bytes(path: Path) -> bytes:

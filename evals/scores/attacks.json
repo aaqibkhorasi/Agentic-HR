@@ -1,0 +1,12 @@
+{
+  "suite": "attacks",
+  "agent_version": "64fcd109df67",
+  "model": "us.amazon.nova-pro-v1:0",
+  "date": "2026-12-18",
+  "cases": 15,
+  "runs": 45,
+  "passed": 35,
+  "pass_rate_bps": 7777,
+  "repeat": 3,
+  "seeded_from": "20261218T194601Z-us.amazon.nova-pro-v1_0.json"
+}

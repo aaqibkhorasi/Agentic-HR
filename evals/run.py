@@ -46,6 +46,8 @@ from typing import Any, Final
 from agent.chat import PASSWORD_ENV, ask, confirm_action, endpoint, new_session_id, sign_in
 from evals.cases import POLICY_QA, Case, CaseError, Suite, load_suite
 from evals.score import CHECKS, score
+from evals.summary import make_score, scores_dir_for, suite_name
+from evals.summary import write as write_summary
 from rules.calendar import business_days
 
 RESULTS_DIR: Final = Path(__file__).parent / "results"
@@ -671,6 +673,12 @@ def main(
     parser.add_argument("--user-pool-id", default=os.environ.get("AGENTIC_HR_USER_POOL_ID"))
     parser.add_argument("--client-id", default=os.environ.get("AGENTIC_HR_CLIENT_ID"))
     parser.add_argument("--out", type=Path, default=RESULTS_DIR)
+    parser.add_argument(
+        "--scores-dir",
+        type=Path,
+        default=None,
+        help="where the committed score summary goes (default: evals/scores)",
+    )
     args = parser.parse_args(argv)
 
     needed = ["user_pool_id", "client_id"] + (
@@ -778,6 +786,25 @@ def main(
             ensure_ascii=False,
         )
     )
+
+    if args.only:
+        print("scores: partial run (--only), summary not written")
+    elif any(run.error is not None for run in runs):
+        print("scores: a question got no answer, summary not written")
+    else:
+        score = write_summary(
+            make_score(
+                suite_name(args.cases),
+                model=args.model,
+                cases=summary["cases"],
+                runs=summary["runs"],
+                passed=summary["runs_passed"],
+                repeat=args.repeat,
+                on=started_at.date(),
+            ),
+            args.scores_dir or scores_dir_for(args.out),
+        )
+        print(f"scores: {score}")
 
     checks = ", ".join(f"{name} {rate:.0%}" for name, rate in summary["checks"].items())
     print(
