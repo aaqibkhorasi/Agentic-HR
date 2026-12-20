@@ -117,6 +117,7 @@ def test_audit_holds_lengths_and_never_the_text(table: Any) -> None:
     assert record["actor_id"] == "e005"
     assert record["session_id"] == SESSION
     assert record["inputs"] == {"topic_chars": 12, "details_chars": 18}
+    assert record["expires_at"] == int((NOW + timedelta(days=730)).timestamp())
     assert record["result"] == {
         "status": "OPENED",
         "ticket_id": result["ticket_id"],

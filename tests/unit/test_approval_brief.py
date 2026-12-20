@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -88,6 +89,7 @@ def test_happy_path_stores_facts_flags_and_summary(table: Any) -> None:
     assert len(usage) == 1
     assert (int(usage[0]["input_tokens"]), int(usage[0]["output_tokens"])) == (120, 30)
     assert len(briefs(table)) == 1
+    assert briefs(table)[0]["expires_at"] == int((NOW + timedelta(days=730)).timestamp())
 
 
 def test_protected_sick_has_no_model_call_and_only_a_label(table: Any) -> None:

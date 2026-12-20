@@ -7,11 +7,13 @@ only its length is kept.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from auth.pre_token import Identity
 from tools.shared.requests import new_event_id
+
+AUDIT_RETENTION_DAYS = 730
 
 
 def audit_item(
@@ -33,6 +35,8 @@ def audit_item(
         "inputs": dict(inputs),
         "result": dict(result),
         "created_at": stamp,
+        # DynamoDB TTL attribute (epoch seconds): audit records expire after two years.
+        "expires_at": int((now + timedelta(days=AUDIT_RETENTION_DAYS)).timestamp()),
     }
     if session_id:
         item["session_id"] = session_id

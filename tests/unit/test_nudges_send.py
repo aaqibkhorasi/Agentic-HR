@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import boto3
@@ -78,6 +78,7 @@ def test_first_nudge_is_sent_and_audited(table: Any, topic: Any) -> None:
     assert audits[0]["actor_id"] == "workflow"
     assert audits[0]["role"] == "system"
     assert audits[0]["tool"] == "nudge"
+    assert audits[0]["expires_at"] == int((NOW + timedelta(days=730)).timestamp())
     assert audits[0]["inputs"] == {"topic": "APPROVAL_WAITING", "recipient_id": "e004"}
     assert "HR agent" not in json.dumps(audits[0], default=str)
     assert "waiting" not in json.dumps(audits[0], default=str).replace("APPROVAL_WAITING", "")

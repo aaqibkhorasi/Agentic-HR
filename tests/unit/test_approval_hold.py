@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from typing import Any
 
 import boto3
@@ -133,6 +134,7 @@ def test_escalated_stage_notifies_top_approver_and_audits(table: Any, sns_topic:
     assert len(new) == 1
     assert new[0]["actor_id"] == "workflow"
     assert new[0]["role"] == "system"
+    assert new[0]["expires_at"] == int((NOW + timedelta(days=730)).timestamp())
     assert "Private family matter" not in json.dumps(new[0], default=str)
 
 
