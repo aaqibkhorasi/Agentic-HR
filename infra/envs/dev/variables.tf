@@ -15,3 +15,12 @@ variable "alarm_email" {
   type        = string
   default     = ""
 }
+
+variable "event_webhooks" {
+  description = "Tenants that get their PTO events posted to a webhook: tenant id to an HTTPS url and the ARN of the Secrets Manager secret holding the API key. Set it in a gitignored tfvars file; never put a key here."
+  type = map(object({
+    url                = string
+    api_key_secret_arn = string
+  }))
+  default = {}
+}

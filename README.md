@@ -126,7 +126,7 @@ Three events, source `agentic-hr.pto`: `PTORequested` (new pending request), `PT
 To post a tenant's events to a webhook:
 
 1. Create a Secrets Manager secret that holds the API key. The key is sent in the `x-api-key` header.
-2. Set `event_webhooks` on the `workflows` module (in `infra/modules/workflows`) in a gitignored tfvars file, for example `event_webhooks = { acme = { url = "https://example.com/hooks/pto", api_key_secret_arn = "<secret arn>" } }`. The URL must be HTTPS and only the secret ARN goes in the file. The dev environment passes no webhooks today, so it needs a variable of that name wired to the module call first.
+2. Set `event_webhooks` in a gitignored tfvars file for the environment (for example `infra/envs/dev/webhooks.auto.tfvars`): `event_webhooks = { acme = { url = "https://example.com/hooks/pto", api_key_secret_arn = "<secret arn>" } }`. The URL must be HTTPS and only the secret ARN goes in the file. The dev environment passes the variable to the workflows module; it defaults to no webhooks.
 3. Run `terraform plan`, then apply.
 
 Terraform reads the key from the secret to build the EventBridge connection, so the key is also in the Terraform state. Keep the state bucket encrypted and private. Details: [architecture](docs/architecture.md#production-readiness) and the [events diagram](docs/diagrams/pto-events.drawio.png).

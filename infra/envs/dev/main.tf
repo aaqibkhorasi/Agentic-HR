@@ -54,6 +54,7 @@ module "workflows" {
 
   # Tenant offboarding refuses these tenants.
   protected_tenants = ["acme", "globex"]
+  event_webhooks    = var.event_webhooks
 
   user_pool_id             = module.auth.user_pool_id
   user_pool_arn            = module.auth.user_pool_arn
