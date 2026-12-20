@@ -283,7 +283,7 @@ These six items cover what breaks agents in production: unwanted actions, risky 
 - A `CONFIRMED` item survives a failed act and an identical call within its 15 minutes can still use it (the user confirmed exactly those values); it then expires by TTL.
 - The `confirm_without_action` guard sentence is best-effort (it misses some phrasings); the safety is in the tools, which write nothing without a confirmed token.
 
-Measured ceiling today: about 0.2 turns/s, set by the account's Bedrock quota for Nova Pro (50 model requests a minute, 3 to 4 per turn); above it turns hit the 30 s API Gateway limit and still run and cost money. P3 and a quota increase would address it (see the README load test).
+Measured ceiling today: about 0.2 turns/s, set by the account's Bedrock quota for Nova Pro (50 model requests a minute, 3 to 4 per turn); above it turns hit the 30 s API Gateway limit and still run and cost money. Since P3, retries make a throttled turn end with a clear reply instead of hanging for minutes, but only a quota increase raises the ceiling (see the README load test).
 
 Smaller real-world details: approval delegation when a manager is away, holidays and time zones per tenant, half days, a nightly accrual job, and thumbs-down answers turned into new eval cases.
 
@@ -320,6 +320,29 @@ Status: built and tested on dev (2026-12-20). The integration test (`tests/integ
   - A rerun after a partial failure draws a new alias, so one person can end up with two unlinkable aliases.
   - GSI1 reads are eventually consistent, so a request decided a moment ago can still show in the approver queue when the refusal check runs.
   - Free text in other people's records that does not equal the id exactly (for example a decision reason) is not rewritten. Table backups are not touched.
+
+**How P3 works**
+
+Status: built and tested on dev (2026-12-20). The fallback model is not built: the developer decided to skip it. Flow: [diagrams/failure-handling.drawio.png](diagrams/failure-handling.drawio.png).
+
+- **Model retries.** The agent retries a throttled model call twice more (3 attempts, waits of 2 s then 4 s, cap 8 s), so a call adds at most 6 s of waiting. The Strands default (6 attempts from 4 s) could wait minutes. The Bedrock client does no retries of its own (`total_max_attempts` 1), so the two layers do not multiply, and it has a 5 s connect and 25 s read timeout. The constants are in `agent/app.py` (`MODEL_RETRY_*`, `MODEL_CLIENT_CONFIG`).
+- **Limit against the 30 s API limit.** A turn makes 3 to 4 model calls. Waits alone are at most about 24 s, and a slow call can take up to 25 s, so a turn under steady throttling can still pass 30 s and get an API Gateway 503. Retries make a throttled turn end with a clear reply instead of running for minutes, but they do not guarantee an answer inside 30 s. Only more quota raises the ceiling.
+- **Two unavailable replies.** Both return `{"answer": ..., "unavailable": "model" | "tools"}` and log `agent_unavailable` (tenant, role, session, `reason`; never the prompt). The failed turn is not added to history, so a retry starts clean. Tokens are still metered.
+  - `model`: the model stayed throttled after the retries (`ModelThrottledException`), or Bedrock returned `ServiceUnavailableException`, `InternalServerException`, `ModelNotReadyException`, `ModelTimeoutException` or `ThrottlingException`, or a read timeout, connect timeout or endpoint error. If no write tool ran in the turn, the reply says "Nothing was changed". If one did, it says "I can't finish that right now ... Check My requests before trying again", because that write is already stored.
+  - `tools`: the gateway could not be reached (opening the MCP client or listing tools failed). No tool ran, so the reply says nothing was changed.
+  - Any other exception still propagates as before.
+- **Tool client retries.** Tools that call Bedrock or S3 Vectors (`search_policy`, ingest) use `TOOL_CLIENT_CONFIG` from `tools/shared/aws_config.py`: 3 attempts, 3 s connect and 8 s read timeout, so a call gives up in about 25 s at worst. A throttle that outlasts this reaches the existing `guarded` path: status `ERROR` and a generic message, which the prompt already handles honestly. DynamoDB clients keep the botocore defaults.
+- **Conflict retry.** A DynamoDB transaction fails with `TransactionConflictException` when another transaction holds the same items at that moment. Nothing is written and no condition is checked, so `retry_on_conflict` in `tools/shared/requests.py` runs the whole read-then-write step again, up to 3 tries in all, with waits of 50 to 100 ms then 100 to 200 ms (at most about 300 ms). The re-read gives the usual "no longer pending" refusal when the other side won. It wraps decide, cancel and submit (escalate cannot conflict). The race integration test found this on dev: in round 2 of 3, approve returned `ERROR` on a conflict. The fix is in place and the test passed (4 passed).
+- **Races.** The status conditions were already in place: decide needs `status = PENDING` and the approver, cancel needs `status = PENDING`, confirm and hold check status and expiry. P3 adds tests that prove them (`tests/unit/test_request_races.py`, with the competing action committing between the tool's read and its transaction). Each case has exactly one winner, a loser told the request is no longer pending (never `ERROR`), balances that still add up (available + pending + used), one success audit and one refusal audit, the approval workflow resumed once and no leftover task token.
+  - Same-actor pairs (approve vs reject by the same manager, approve vs approve, cancel vs cancel) settle by the shared idempotency key: the loser gets the winner's stored reply with `replay=true`, not `NOT_PENDING`. The first decision stands.
+  - When approve loses to cancel, the loser may get `NOT_FOUND` (the queue entry is gone) rather than `NOT_PENDING`. Both are honest refusals with an audit record.
+  - `tests/unit/test_conflict_retry.py` covers the retry. `tests/integration/test_request_races.py` runs approve and cancel concurrently through the gateway, three rounds, without the model, and checks the same invariants.
+- **Dead-letter queue and alarm.** The two async hops that could drop work silently share one queue, `<prefix>-async-dlq` (SQS-managed encryption, 14-day retention): the EventBridge Pipe from the table stream to the approval machine (3 retries, records older than 1 hour dropped) and the nightly nudge Scheduler (3 retries, events older than 1 hour dropped). A queue policy lets only the pipe role and the scheduler role send. The alarm `<prefix>-async-dlq-not-empty` (visible messages above 0 over 5 minutes) goes to the alarms topic. State machines and Lambdas already had failure alarms. Replay is manual: the README has the runbook.
+- **Known limits.**
+  - Retries do not guarantee an answer inside 30 s, as above; the load-test ceiling stays 0.2 to 0.25 turns/s until the quota is raised.
+  - There is no fallback model, so a long Bedrock outage still ends in the unavailable reply.
+  - A conflict that outlasts 3 tries is raised as an error to the caller.
+  - The DLQ is not replayed by code. The alarm fires on the first message and stays on until someone empties the queue.
 
 ## Evals and tests
 
@@ -448,7 +471,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 **Week 6: Production readiness**
 
 - [ ] P2 eval gate in CI, agent versioning, canary and rollback
-- [ ] P3 retries, fallback model, DLQs, race tests
+- [x] P3 retries, DLQs, race tests (fallback model not built)
 - [ ] P4 EventBridge events and a calendar consumer
 - [ ] P5 HR admin console with trace view
 - [x] P6 TTLs, employee deletion and tenant offboarding (tested on dev)

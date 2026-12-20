@@ -1,0 +1,41 @@
+flowchart TB
+    subgraph turn["Chat turn (API Gateway limit 30 s)"]
+        direction TB
+        gw{"Gateway reachable?"}
+        tools_down["Reply: unavailable = tools<br/>Nothing was changed"]
+        model["Model call<br/>3 attempts, waits 2 s then 4 s<br/>no botocore retries, 25 s read timeout"]
+        ok["Normal answer"]
+        wr{"Did a write tool run<br/>in this turn?"}
+        m1["Reply: unavailable = model<br/>Nothing was changed"]
+        m2["Reply: unavailable = model<br/>Check My requests before trying again"]
+        gw -- no --> tools_down
+        gw -- yes --> model
+        model -- ok --> ok
+        model -- still throttled or unavailable --> wr
+        wr -- no --> m1
+        wr -- yes --> m2
+    end
+    subgraph toolcalls["Tool calls"]
+        direction TB
+        aws["Bedrock and S3 Vectors<br/>3 attempts, 3 s connect, 8 s read"]
+        guarded["guarded path: ERROR and a generic message"]
+        txn["Write transaction<br/>decide, cancel, submit"]
+        conflict{"TransactionConflict?"}
+        rerun["Re-read and try again<br/>3 tries, waits 50-100 ms then 100-200 ms"]
+        cond["Status condition settles the race:<br/>one winner, the loser is told<br/>the request is no longer pending"]
+        aws -- fails after retries --> guarded
+        txn --> conflict
+        conflict -- yes --> rerun --> txn
+        conflict -- no --> cond
+    end
+    subgraph async["Async steps (3 retries, records and events older than 1 hour dropped)"]
+        direction TB
+        pipe["Pipe: table stream to approval machine"]
+        sched["Scheduler: nightly nudges"]
+        dlq[("async-dlq<br/>SQS, 14 days")]
+        alarm["Alarm: async-dlq-not-empty<br/>to the alarms topic"]
+        runbook["Operator reads the message<br/>and starts the machine by hand"]
+        pipe -- gives up --> dlq
+        sched -- gives up --> dlq
+        dlq --> alarm --> runbook
+    end

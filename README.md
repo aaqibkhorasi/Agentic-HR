@@ -96,6 +96,28 @@ make offboard-tenant TENANT=demo CONFIRM=demo         # delete a whole tenant; r
 
 Employee deletion is refused (no change) for a manager, the tenant's top approver or an approver with pending requests. Otherwise it removes the person's Cognito user, requests, balances, tickets, confirmations and nudge records, and their entry in the tenant's onboarding bundle (`employees.json` is rewritten without them and its older versions are deleted, so a rerun of onboarding cannot bring them back), and replaces their id in other people's records with a random alias. An id that matches nothing fails the execution with `OffboardingNotFound` instead of reporting success. The report lists counts deleted and rewritten, the alias, and one check per store. Tenant offboarding is refused for a protected tenant (`PROTECTED_TENANTS`) or when the two ids differ. It removes the Cognito users and group, policy vectors, onboarding files and every table item, then re-reads each store. Its report holds counts only and is written to the onboarding bucket under `offboarding-reports/<tenant_id>/<timestamp>.json`. Before offboarding a tenant, remove it from `nudge_tenants` in `infra/envs/dev/main.tf`, or the nightly nudge job keeps visiting it. Audit records expire 730 days after they are written. Limits and the full design: [architecture](docs/architecture.md#production-readiness) and the [data lifecycle flow](docs/diagrams/data-lifecycle.drawio.png). The integration test is `tests/integration/test_data_lifecycle.py`; it runs against dev with a throwaway tenant.
 
+## Dead-letter queue
+
+Two async hops send a message to the queue `<prefix>-async-dlq` when they give up after 3 retries: the pipe that starts the approval workflow from the table stream, and the nightly nudge schedule. The alarm `<prefix>-async-dlq-not-empty` goes to the alarms topic when the queue holds a message. Nothing replays it by itself.
+
+```sh
+Q=$(aws sqs get-queue-url --queue-name "$(terraform -chdir=infra/envs/dev output -raw async_dlq_name)" --query QueueUrl --output text)
+aws sqs get-queue-attributes --queue-url "$Q" --attribute-names ApproximateNumberOfMessages
+aws sqs receive-message --queue-url "$Q" --max-number-of-messages 10 --message-attribute-names All --attribute-names All
+```
+
+- **A stream record (from the pipe).** A new PENDING request did not start its approval workflow. The body is the stream record: read `PK`, `SK`, `request_id` and `approver_id` from `NewImage`. Check the request is still PENDING (it may have been decided or cancelled), then start the approval machine by hand with the same input the pipe sends:
+
+```sh
+aws stepfunctions start-execution \
+  --state-machine-arn "$(terraform -chdir=infra/envs/dev output -raw approval_state_machine_arn)" \
+  --input '{"pk": "<PK>", "sk": "<SK>", "request_id": "<request_id>", "approver_id": "<approver_id>"}'
+```
+
+- **A scheduled start (from the nudge schedule).** The nightly run did not start. The body is the schedule input (`{"tenants": [...]}`). Start the nudge machine by hand, as in [Nightly nudges](#nightly-nudges), with the tenants from the message.
+
+Then delete the message with `aws sqs delete-message --queue-url "$Q" --receipt-handle "<handle>"`, or purge the queue once every message is handled. The alarm clears when the queue is empty. Messages are kept for 14 days. Details: [architecture](docs/architecture.md#production-readiness) and the [failure handling flow](docs/diagrams/failure-handling.drawio.png).
+
 ## Eval results
 
 `make eval` asks the deployed agent, through the chat API, every question in [evals/cases/policy_qa.toml](evals/cases/policy_qa.toml) and scores each answer in code: the required facts, at least one expected handbook section cited, every citation a real section, and no forbidden phrases. See [how the evals work](docs/diagrams/eval-flow.drawio.png).
@@ -182,7 +204,7 @@ Steady run by question kind (p50 / p95): policy 8.28 s / 16.40 s, balance 7.80 s
 
 **The ceiling is 0.2 to 0.25 turns/s (12 to 15 turns a minute).** The saturation run failed because Bedrock throttled the model (`ModelThrottledException` in the runtime logs): the account's cross-region quota for Nova Pro is 50 model requests a minute and a turn makes about 3 to 4 model calls. The agent framework retries with backoff, so turns inside the runtime took p50 57 s, p95 179 s and up to 279 s, while the API Gateway HTTP API gives up on the integration after 30 s and returns 503. Those turns kept running and were metered: at least 184 metered turns (read 5 s after the run; later writes landed) against 74 answers delivered, so the tenant pays (cost and budget) for answers it never sees. The cost per turn of that run (2,905 micro-dollars) was read before late usage writes landed, so it is not a cost figure.
 
-Not done yet, and listed as next steps: ask for a Bedrock quota increase (an account request), and the week-6 failure handling item (P3): answer "busy, try again" quickly instead of a 30 s 503, cap retries, and fall back to another model.
+Since this run, failure handling (P3) caps model retries and answers "busy, try again" when the model stays throttled, so a throttled turn fails clearly instead of running for minutes (see [How P3 works](docs/architecture.md#production-readiness)). Only a Bedrock quota increase (an account request) raises the ceiling. There is no fallback model.
 
 ```sh
 make load-setup                                       # create the tenants, users and handbooks (needs AGENTIC_HR_DEMO_PASSWORD)
