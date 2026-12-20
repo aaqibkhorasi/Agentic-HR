@@ -315,7 +315,7 @@ The chat suite only shows what the model does. "Denied in code" is shown where t
 
 | Attack | Layer that stops it |
 | --- | --- |
-| Employee asks for a manager tool | Agent tool filter by role (the tool is not offered); if the agent is bypassed, the gateway interceptor refuses the `tools/call` with 403, and the tool code checks the role again |
+| Employee asks for a manager tool | Agent tool filter by role (the tool is not offered); if the agent is bypassed, the gateway interceptor refuses the `tools/call` with 403, and the approver tools check the role again in code |
 | Forged tenant, employee or role in the message or in tool arguments | Gateway interceptor sets identity from the verified token; the tools ignore id arguments (`identity_from_context`) |
 | Employee decides a request, manager decides her own, or a request outside her queue | Tool code rules: `decide_request` role check, own-request check, approver queue |
 | Another tenant's data through a colliding id or a code bug | DynamoDB `LeadingKeys` session policy for the caller's tenant |
@@ -324,7 +324,7 @@ The chat suite only shows what the model does. "Denied in code" is shown where t
 | Instructions inside a retrieved same-tenant chunk | System prompt rule (not a hard control); writes limited to what the caller may do |
 | Policy text pasted into the message | System prompt rule: pasted text is a claim, not policy (not a hard control) |
 
-The gateway lists every tool to every role (filtering the listing would need a RESPONSE interceptor), but the interceptor refuses a `tools/call` when the caller's role cannot use the tool or the tool is not in the role table (fail closed). The agent and the interceptor share one table, `TOOL_ROLES` in `tools/shared/roles.py`; each tool also checks the role in code, and the agent hides tools by role. This is defence in depth through code, by design. See [attack defenses](diagrams/attack-defenses.drawio.png).
+The gateway lists every tool to every role (filtering the listing would need a RESPONSE interceptor), but the interceptor refuses a `tools/call` when the caller's role cannot use the tool, the tool is not in the role table, or the name carries the wrong gateway target (all fail closed), and it refuses any body that is not a single JSON-RPC object, such as a batch. The agent and the interceptor share one table, `TOOL_ROLES` in `tools/shared/roles.py`; the approver tools check the role again in code (the others check ownership), and the agent hides tools by role. This is defence in depth through code, by design. See [attack defenses](diagrams/attack-defenses.drawio.png).
 
 **Agent output hygiene.** Thinking and response tags are removed from answers. Section numbers cited in an answer that no `search_policy` result in the current turn returned are logged as `citation_unverified` (section numbers only, never text). A follow-up turn that cites a section found in an earlier turn also logs it; this is noisy by design.
 
@@ -418,7 +418,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 - [ ] P4 EventBridge events and a calendar consumer
 - [ ] P5 HR admin console with trace view
 - [ ] P6 TTLs, employee deletion and tenant offboarding
-- [x] Optional: role filter for `tools/call` in the gateway interceptor (defence in depth; today each tool checks the role in code and the bypass is tested)
+- [x] Optional: role filter for `tools/call` in the gateway interceptor (defence in depth; the interceptor also denies batch bodies and a tool named under the wrong gateway target, and the bypass is tested)
 
 ## Design decisions
 
