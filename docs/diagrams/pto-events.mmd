@@ -1,0 +1,31 @@
+flowchart TB
+    tbl[("DynamoDB table<br/>REQ# items change")]
+    stream["Table stream<br/>second reader, filter: REQ# keys, INSERT or MODIFY<br/>batch of 10, 3 retries, records up to 1 hour old"]
+    pub["Publisher Lambda<br/>reads the new image only<br/>INSERT + PENDING: PTORequested<br/>MODIFY + APPROVED: PTOApproved<br/>MODIFY + CANCELLED: PTOCancelled<br/>other statuses: ignored"]
+    skip["Unreadable record<br/>logged and skipped"]
+    claim[("Claim item TENANT#t#EVENT<br/>SK request_id#detail-type, 30 day TTL<br/>conditional put")]
+    dup["Claim already taken<br/>skip: published before"]
+    bus["Event bus prefix-pto-events<br/>source agentic-hr.pto<br/>detail: ids, dates, leave type, hours x 100, status<br/>no names, emails or reasons"]
+    fail["Publish failed<br/>delete the claim, report the record by sequence number<br/>stream retries, then the DLQ"]
+    rcal["Rule: PTOApproved, PTOCancelled"]
+    cal["Calendar Lambda<br/>validates the event, assumes the tenant data role"]
+    calitem[("CAL#request_id in the employee partition<br/>approved: put if absent, out_of_office true<br/>cancelled: delete")]
+    rweb["Rule per tenant webhook<br/>filter on detail.tenant_id, 3 events"]
+    api["API destination<br/>API key from the connection"]
+    ext["Tenant system (HTTPS)"]
+    dlq[/"Async DLQ prefix-async-dlq<br/>alarm when not empty"/]
+    p6["P6 employee deletion and tenant offboarding<br/>remove CAL# items and claims with the rest"]
+
+    tbl --> stream --> pub
+    pub -- cannot read --> skip
+    pub --> claim
+    claim -- taken --> dup
+    claim -- new --> bus
+    bus -- put failed --> fail
+    fail --> dlq
+    bus --> rcal --> cal --> calitem
+    bus -.-> rweb -.-> api -.-> ext
+    rcal -- 3 retries failed --> dlq
+    rweb -- 3 retries failed --> dlq
+    calitem -.-> p6
+    claim -.-> p6

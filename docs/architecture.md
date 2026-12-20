@@ -302,6 +302,7 @@ Status: built and tested on dev (2026-12-20). The integration test (`tests/integ
   - Pseudonymized, not deleted: `approver_id` on other employees' requests (GSI1 `TENANT#<t>#APPROVER#<id>`, all statuses) and audit records in the tenant's audit partitions from `max(today - 731 days, tenant created_at)` (the META item's `created_at`, else `onboarded_at`, else 731 days back; never the employee's start date, which is HR data that can change). A run that crosses midnight UTC also sweeps and checks the new day. Any attribute value, at any depth, exactly equal to the id becomes `deleted-<12 hex>`. Keys are never rewritten. Each run draws a random alias with `secrets.token_hex`, so the alias cannot be reversed to the id. Updates are conditional on the old value, so a concurrent change is not overwritten.
   - Audit: one record for the deletion (actor `operator`, role `system`, the alias and counts only). Other audit records are kept and expire by TTL, 2 years after they were written.
   - Verification report (counts, the alias and checks, never the raw id). After the work it re-reads: partition empty, EMP item gone, no CONFIRM or NUDGE items, Cognito user gone, approver queue holds no raw id, no audit record in range with the raw id, no idempotency records left, and `bundle_clean` (the current `employees.json` has no entry with the id and no older version or delete marker of it remains). The approver-queue check reads the index again once after about 2 seconds before it reports false, because a GSI read can lag the rewrite. `verified` is true only when every check passes.
+- **Event data (P4).** Calendar entries (`CAL#<request_id>`) live in the employee's partition, so employee deletion removes them with it. Event claim items (`TENANT#<t>#EVENT`) are removed by tenant offboarding with the rest of the tenant's table data, and expire after 30 days anyway.
 - **Tenant offboarding** (`workflows/offboarding/tenant.py`, input `tenant_id` and `confirm_tenant_id`).
   - Double confirm: refused unless `confirm_tenant_id` equals `tenant_id`, the id matches the tenant id pattern and the tenant is not in `PROTECTED_TENANTS` (dev: acme, globex). The variable is required: a missing or empty list refuses everything.
   - Order: Cognito, vectors, S3, table, verification, report. Cognito users are disabled, signed out and deleted only when `custom:tenant_id` matches the tenant exactly (the list call cannot filter on custom attributes, so every page is read); other group members are skipped and counted, then the group is deleted. Vector keys come from the tenant's `DOC#*` items (`doc_id`, `chunk_count`) and only from a doc_id that starts with `<tenant_id>/`; others are skipped and counted. S3: every object version and delete marker under `tenants/<tenant_id>/` of the bundle bucket (versioned; the trailing slash keeps a tenant with a longer id safe). Table: a paginated, consistent Scan for every item whose PK is `TENANT#<t>` or starts with `TENANT#<t>#`, deleted in batches with backoff on unprocessed items. This is the only Scan in the system, and it runs on its own admin role because `LeadingKeys` cannot scope a Scan. The `DOC#` items stay until the vectors are gone and the `META` item goes last, so a rerun still knows the tenant.
@@ -343,6 +344,31 @@ Status: built and tested on dev (2026-12-20). The fallback model is not built: t
   - There is no fallback model, so a long Bedrock outage still ends in the unavailable reply.
   - A conflict that outlasts 3 tries is raised as an error to the caller.
   - The DLQ is not replayed by code. The alarm fires on the first message and stays on until someone empties the queue.
+
+**How P4 works**
+
+Status: built and tested on dev (2026-12-20). The integration test (`tests/integration/test_pto_events.py`) makes requests through the real tools and checks the events, the calendar entries and the claim items. Flow: [diagrams/pto-events.drawio.png](diagrams/pto-events.drawio.png).
+
+- **Source.** The table stream is the source. A publisher Lambda (`workflows/events/publish.py`) is the second reader of the stream, next to the pipe that starts the approval workflow. The mapping filters on `REQ#` sort keys and INSERT or MODIFY, with batch size 10. The stream view stays `NEW_IMAGE`; changing it would re-create the stream and replace the approval pipe.
+- **Three events** on the bus `<prefix>-pto-events` (source `agentic-hr.pto`). The publisher decides from the new image only.
+  - `PTORequested`: a new request item with status PENDING (INSERT).
+  - `PTOApproved`: a change to status APPROVED (MODIFY).
+  - `PTOCancelled`: a change to status CANCELLED (MODIFY).
+- **Detail.** `event_id` (`<request_id>#<detail-type>`), `tenant_id`, `request_id`, `employee_id`, `leave_type`, `start_date`, `end_date`, `hours`, `status`, `occurred_at` (created, decided or cancelled time). `hours` is an integer, hours x 100, as stored. There are no names, emails or reasons.
+- **Once per transition.** A request item changes again after it is approved (the task token is removed, the briefing is written), and each change is a stream record with the same status. So before publishing, the Lambda claims `PK TENANT#<t>#EVENT`, `SK <request_id>#<detail-type>` with `attribute_not_exists(PK)` and a 30 day TTL. A taken claim means the event was already published, so the record is skipped.
+- **At least once.** The claim and the publish are two steps. If the publish fails, the claim is deleted and the record is retried. If a publish times out after the bus accepted it, the claim is deleted and the retry publishes the event again. If the Lambda dies between the claim and the publish, the claim stays and that event is not sent. So treat delivery as at least once and dedupe on `event_id`. The calendar consumer does.
+- **Failure path.** The handler returns `ReportBatchItemFailures` with the sequence number of each failed record, so only those are retried. The stream retries 3 times, splits a failing batch, and drops records older than 1 hour. Dropped records go to the shared `<prefix>-async-dlq` (the existing alarm covers it; see the README runbook). A record that cannot be read (bad key, missing field) is logged as `pto_event_skipped` and skipped, because a retry cannot fix it.
+- **Calendar consumer.** A rule on the bus sends `PTOApproved` and `PTOCancelled` to `workflows/events/calendar.py` (3 retries, 1 hour, then the DLQ). The consumer validates the event (an invalid event is logged and dropped), assumes a data role for the event's tenant (`LeadingKeys` limit it to that tenant's employee partitions) and writes `PK TENANT#<t>#EMP#<e>`, `SK CAL#<request_id>` with the dates, leave type, hours and `out_of_office` true. The put is conditional on `attribute_not_exists(PK)`, so a duplicate event changes nothing. `PTOCancelled` deletes the item; deleting an absent item is a no-op. No external calendar is called.
+- **Webhooks.** Each tenant can get its three events posted to an HTTPS URL. The module variable `event_webhooks` maps a tenant id to `url` and `api_key_secret_arn`. For each entry Terraform creates an EventBridge connection (API key auth), an API destination and a rule that filters on `detail.tenant_id`, with the same retry policy and DLQ. The operator creates the secret in Secrets Manager; the variable holds only its ARN. The connection needs the plain key, so Terraform reads it and it is stored in the Terraform state; the state bucket must stay encrypted and private. Dev sets no webhooks, so no webhook resources exist.
+- **IAM.** The publisher has its own role (a stream batch spans tenants, so it cannot use a per-tenant data role). It may `PutItem` and `DeleteItem` on the table only with `LeadingKeys` like `TENANT#*#EVENT`, so it cannot touch requests, balances or any other tenant data. It may `events:PutEvents` on this bus only. The bus has no cross-account policy. Both Lambdas have Errors alarms.
+- **Tests.** Unit tests (moto) cover the event choice, the claim, the failure path, the calendar consumer and the Terraform plan with and without webhooks. `tests/integration/test_pto_events.py` passed on dev on 2026-12-20.
+- **Known limits.**
+  - Rejected and expired requests produce no event.
+  - An approved request cannot be cancelled today (cancel needs status PENDING), so a calendar entry is never removed in practice. `PTOCancelled` is handled and ready for when cancelling an approved request is allowed.
+  - Unreadable records are skipped and logged, not retried.
+  - Delivery is at least once; a consumer that does not dedupe on `event_id` can act twice. A crash between the claim and the publish can lose one event.
+  - Claims expire after 30 days, so a record replayed later than that could publish again (the stream keeps records for 24 hours, so this does not happen in normal operation).
+  - Tenant offboarding removes the tenant's claim items and `CAL#` items with the rest of its table data; employee deletion removes `CAL#` items with the employee's partition. Events already delivered to a webhook or to a log cannot be recalled.
 
 ## Evals and tests
 
@@ -472,7 +498,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 
 - [ ] P2 eval gate in CI, agent versioning, canary and rollback
 - [x] P3 retries, DLQs, race tests (fallback model not built)
-- [ ] P4 EventBridge events and a calendar consumer
+- [x] P4 EventBridge events and a calendar consumer
 - [ ] P5 HR admin console with trace view
 - [x] P6 TTLs, employee deletion and tenant offboarding (tested on dev)
 - [x] Optional: role filter for `tools/call` in the gateway interceptor (defence in depth; the interceptor also denies batch bodies and a tool named under the wrong gateway target, and the bypass is tested)

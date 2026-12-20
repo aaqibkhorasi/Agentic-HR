@@ -96,9 +96,44 @@ make offboard-tenant TENANT=demo CONFIRM=demo         # delete a whole tenant; r
 
 Employee deletion is refused (no change) for a manager, the tenant's top approver or an approver with pending requests. Otherwise it removes the person's Cognito user, requests, balances, tickets, confirmations and nudge records, and their entry in the tenant's onboarding bundle (`employees.json` is rewritten without them and its older versions are deleted, so a rerun of onboarding cannot bring them back), and replaces their id in other people's records with a random alias. An id that matches nothing fails the execution with `OffboardingNotFound` instead of reporting success. The report lists counts deleted and rewritten, the alias, and one check per store. Tenant offboarding is refused for a protected tenant (`PROTECTED_TENANTS`) or when the two ids differ. It removes the Cognito users and group, policy vectors, onboarding files and every table item, then re-reads each store. Its report holds counts only and is written to the onboarding bucket under `offboarding-reports/<tenant_id>/<timestamp>.json`. Before offboarding a tenant, remove it from `nudge_tenants` in `infra/envs/dev/main.tf`, or the nightly nudge job keeps visiting it. Audit records expire 730 days after they are written. Limits and the full design: [architecture](docs/architecture.md#production-readiness) and the [data lifecycle flow](docs/diagrams/data-lifecycle.drawio.png). The integration test is `tests/integration/test_data_lifecycle.py`; it runs against dev with a throwaway tenant.
 
+## Events
+
+Request changes are published on a custom EventBridge bus, so other systems can react. The bus name is a Terraform output:
+
+```sh
+terraform -chdir=infra/envs/dev output -raw pto_event_bus_name
+```
+
+Three events, source `agentic-hr.pto`: `PTORequested` (new pending request), `PTOApproved` and `PTOCancelled`. Rejected and expired requests have no event. The detail has ids, dates and hours only, never names, emails or reasons:
+
+```json
+{
+  "event_id": "<request_id>#PTOApproved",
+  "tenant_id": "acme",
+  "request_id": "<request_id>",
+  "employee_id": "<employee_id>",
+  "leave_type": "VACATION",
+  "start_date": "2026-12-28",
+  "end_date": "2026-12-30",
+  "hours": 2400,
+  "status": "APPROVED",
+  "occurred_at": "<iso time>"
+}
+```
+
+`hours` is an integer, hours x 100 (2400 is 24 hours). Delivery is at least once, so a consumer must dedupe on `event_id`. Approved requests also get an out-of-office entry (`CAL#<request_id>`) in the employee's partition. Failed deliveries end in the dead-letter queue (see below).
+
+To post a tenant's events to a webhook:
+
+1. Create a Secrets Manager secret that holds the API key. The key is sent in the `x-api-key` header.
+2. Set `event_webhooks` on the `workflows` module (in `infra/modules/workflows`) in a gitignored tfvars file, for example `event_webhooks = { acme = { url = "https://example.com/hooks/pto", api_key_secret_arn = "<secret arn>" } }`. The URL must be HTTPS and only the secret ARN goes in the file. The dev environment passes no webhooks today, so it needs a variable of that name wired to the module call first.
+3. Run `terraform plan`, then apply.
+
+Terraform reads the key from the secret to build the EventBridge connection, so the key is also in the Terraform state. Keep the state bucket encrypted and private. Details: [architecture](docs/architecture.md#production-readiness) and the [events diagram](docs/diagrams/pto-events.drawio.png).
+
 ## Dead-letter queue
 
-Two async hops send a message to the queue `<prefix>-async-dlq` when they give up after 3 retries: the pipe that starts the approval workflow from the table stream, and the nightly nudge schedule. The alarm `<prefix>-async-dlq-not-empty` goes to the alarms topic when the queue holds a message. Nothing replays it by itself.
+Async hops send a message to the queue `<prefix>-async-dlq` when they give up after 3 retries: the pipe that starts the approval workflow from the table stream, the nightly nudge schedule, the event publisher's stream mapping and the event bus rules (calendar and webhooks). The alarm `<prefix>-async-dlq-not-empty` goes to the alarms topic when the queue holds a message. Nothing replays it by itself.
 
 ```sh
 Q=$(aws sqs get-queue-url --queue-name "$(terraform -chdir=infra/envs/dev output -raw async_dlq_name)" --query QueueUrl --output text)
