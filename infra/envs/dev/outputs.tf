@@ -157,3 +157,8 @@ output "offboard_tenant_state_machine_arn" {
   description = "Operator-run tenant offboarding state machine."
   value       = module.workflows.offboard_tenant_state_machine_arn
 }
+
+output "async_dlq_name" {
+  description = "Dead-letter queue for the approval pipe and the nudge schedule."
+  value       = module.workflows.async_dlq_name
+}
