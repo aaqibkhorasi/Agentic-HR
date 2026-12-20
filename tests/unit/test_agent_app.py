@@ -889,21 +889,27 @@ def _failing(rec: Recorder, error: Exception, ran_write: bool = False) -> None:
 
 
 UNAVAILABLE_ERRORS = [
-    ModelThrottledException("slow down"),
-    _client_error("ServiceUnavailableException"),
-    _client_error("InternalServerException"),
-    _client_error("ModelNotReadyException"),
-    _client_error("ModelTimeoutException"),
-    _client_error("ThrottlingException"),
-    ReadTimeoutError(endpoint_url="https://bedrock"),
-    ConnectTimeoutError(endpoint_url="https://bedrock"),
-    EndpointConnectionError(endpoint_url="https://bedrock"),
+    (ModelThrottledException("slow down"), "ModelThrottledException"),
+    (_client_error("ServiceUnavailableException"), "ServiceUnavailableException"),
+    (_client_error("InternalServerException"), "InternalServerException"),
+    (_client_error("ModelNotReadyException"), "ModelNotReadyException"),
+    (_client_error("ModelTimeoutException"), "ModelTimeoutException"),
+    (_client_error("ThrottlingException"), "ThrottlingException"),
+    (_client_error("ModelStreamErrorException"), "ModelStreamErrorException"),
+    # An error inside the stream carries the lowerCamel event member name.
+    (_client_error("serviceUnavailableException"), "serviceUnavailableException"),
+    (_client_error("internalServerException"), "internalServerException"),
+    (_client_error("modelStreamErrorException"), "modelStreamErrorException"),
+    (_client_error("throttlingException"), "throttlingException"),
+    (ReadTimeoutError(endpoint_url="https://bedrock"), "ReadTimeoutError"),
+    (ConnectTimeoutError(endpoint_url="https://bedrock"), "ConnectTimeoutError"),
+    (EndpointConnectionError(endpoint_url="https://bedrock"), "EndpointConnectionError"),
 ]
 
 
-@pytest.mark.parametrize("error", UNAVAILABLE_ERRORS, ids=lambda e: type(e).__name__)
+@pytest.mark.parametrize("error,reason", UNAVAILABLE_ERRORS, ids=lambda e: str(e)[:40])
 def test_an_unavailable_model_gets_an_honest_reply(
-    monkeypatch: pytest.MonkeyPatch, error: Exception
+    monkeypatch: pytest.MonkeyPatch, error: Exception, reason: str
 ) -> None:
     events: list[tuple[str, dict[str, Any]]] = []
     monkeypatch.setattr(module, "log_event", lambda event, **f: events.append((event, f)))
@@ -919,12 +925,7 @@ def test_an_unavailable_model_gets_an_honest_reply(
     assert name == "agent_unavailable"
     assert fields["unavailable"] == "model"
     assert fields["tenant_id"] == "acme" and fields["role"] == "manager"
-    assert fields["reason"] in {type(error).__name__, "ServiceUnavailableException"} | {
-        "InternalServerException",
-        "ModelNotReadyException",
-        "ModelTimeoutException",
-        "ThrottlingException",
-    }
+    assert fields["reason"] == reason
     assert "secret" not in str(fields)
 
 
@@ -1016,8 +1017,49 @@ def test_make_agent_bounds_model_retries_and_botocore_retries(
     module.make_agent([], [])
 
     config = model_args["boto_client_config"]
-    assert config.retries == {"mode": "standard", "total_max_attempts": 1}
+    assert config.retries == {"mode": "standard", "total_max_attempts": 2}
     assert config.connect_timeout == 5 and config.read_timeout == 25
     strategy = agent_args["retry_strategy"]
     assert isinstance(strategy, ModelRetryStrategy)
     assert (strategy._max_attempts, strategy._initial_delay, strategy._max_delay) == (3, 2, 8)
+
+
+class StatusError(Exception):
+    def __init__(self, status: int) -> None:
+        super().__init__("denied: secret")
+        self.response = type("R", (), {"status_code": status})()
+
+
+@pytest.mark.parametrize("error", [KeyError("GATEWAY_URL"), ValueError("bad"), TypeError("bad")])
+def test_gateway_configuration_errors_are_raised(error: Exception) -> None:
+    rec = Recorder()
+
+    def mcp(authorization: str, role: str, session_id: str | None = None) -> BrokenMCP:
+        raise error
+
+    rec.mcp = mcp  # type: ignore[method-assign]
+
+    with pytest.raises(type(error)):
+        ask(rec, "hello")
+
+    assert rec.agents == [] and module.history == {}
+
+
+def test_the_tools_reason_is_the_type_and_the_http_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(module, "log_event", lambda event, **f: events.append((event, f)))
+    rec = Recorder()
+
+    def mcp(authorization: str, role: str, session_id: str | None = None) -> BrokenMCP:
+        raise StatusError(403)
+
+    rec.mcp = mcp  # type: ignore[method-assign]
+
+    result = ask(rec, "hello")
+
+    assert result == {"answer": module.UNAVAILABLE_MESSAGE, "unavailable": "tools"}
+    ((_, fields),) = events
+    assert fields["reason"] == "StatusError:403"
+    assert "secret" not in str(fields)

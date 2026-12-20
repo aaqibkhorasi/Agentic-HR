@@ -59,18 +59,22 @@ MODEL_RETRY_ATTEMPTS: Final = 3
 MODEL_RETRY_INITIAL_DELAY: Final = 2
 MODEL_RETRY_MAX_DELAY: Final = 8
 MODEL_CLIENT_CONFIG: Final = Config(
-    retries={"mode": "standard", "total_max_attempts": 1},
+    retries={"mode": "standard", "total_max_attempts": 2},
     connect_timeout=5,
     read_timeout=25,
 )
+# Compared in lower case: an error inside a stream carries the code in lowerCamel
+# ("serviceUnavailableException"), an error on the call itself in PascalCase.
 UNAVAILABLE_CODES: Final = frozenset(
-    {
+    code.lower()
+    for code in (
         "ServiceUnavailableException",
         "InternalServerException",
         "ModelNotReadyException",
         "ModelTimeoutException",
+        "ModelStreamErrorException",
         "ThrottlingException",
-    }
+    )
 )
 UNAVAILABLE_ERRORS: Final = (ReadTimeoutError, ConnectTimeoutError, EndpointConnectionError)
 UNAVAILABLE_MESSAGE: Final = (
@@ -225,10 +229,17 @@ def unavailable_reason(exc: Exception) -> str | None:
     """The reason a model failure means "service busy" (an error code or type), else None."""
     if isinstance(exc, ClientError):
         code = str(exc.response.get("Error", {}).get("Code", ""))
-        return code if code in UNAVAILABLE_CODES else None
+        return code if code.lower() in UNAVAILABLE_CODES else None
     if isinstance(exc, (ModelThrottledException, *UNAVAILABLE_ERRORS)):
         return type(exc).__name__
     return None
+
+
+def tools_reason(exc: Exception) -> str:
+    """The exception type, plus the HTTP status when the error carries one (never the message)."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    name = type(exc).__name__
+    return f"{name}:{status}" if isinstance(status, int) else name
 
 
 def strip_thinking(text: str) -> str:
@@ -410,11 +421,12 @@ def answer(
                 (mcp_factory or make_mcp)(authorization, identity.role, session_id or None)
             )
             tools = mcp.list_tools_sync()
-        except InvalidIdentityError:
+        except (InvalidIdentityError, KeyError, ValueError, TypeError):
+            # Identity and configuration errors are defects, not an outage: let them surface.
             raise
         except Exception as exc:
             # The gateway could not be reached: no tool ran, so nothing was changed.
-            return unavailable("tools", type(exc).__name__, UNAVAILABLE_MESSAGE)
+            return unavailable("tools", tools_reason(exc), UNAVAILABLE_MESSAGE)
         agent = (agent_factory or make_agent)(tools, list(history.get(key, [])))
         # make_agent builds a new Agent for every call, so the agent's accumulated usage is this
         # turn's alone. A turn that raises (for example MaxTokensReachedException) has still used
