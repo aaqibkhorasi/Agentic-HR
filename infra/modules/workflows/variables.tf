@@ -114,3 +114,22 @@ variable "protected_tenants" {
     error_message = "Each protected tenant id must match ^[a-z][a-z0-9-]{1,30}$."
   }
 }
+
+variable "event_webhooks" {
+  description = "Tenants that get their PTO events posted to a webhook, by tenant id. Each entry has an HTTPS url and the ARN of a Secrets Manager secret that holds the API key (the operator creates the secret; never put the key here)."
+  type = map(object({
+    url                = string
+    api_key_secret_arn = string
+  }))
+  default = {}
+
+  validation {
+    condition     = alltrue([for t in keys(var.event_webhooks) : can(regex("^[a-z][a-z0-9-]{1,30}$", t))])
+    error_message = "Each webhook tenant id must match ^[a-z][a-z0-9-]{1,30}$."
+  }
+
+  validation {
+    condition     = alltrue([for w in values(var.event_webhooks) : startswith(w.url, "https://")])
+    error_message = "Each webhook url must start with https://."
+  }
+}

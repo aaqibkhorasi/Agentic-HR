@@ -8,7 +8,8 @@ resource "aws_sqs_queue" "async_dlq" {
   message_retention_seconds = 1209600
 }
 
-# Allows the pipe role and the scheduler role to send. This is an Allow only: other principals
+# Allows the pipe role, the scheduler role, the event publisher role (its on-failure
+# destination) and the PTO event rules (their targets) to send. This is an Allow only: other principals
 # in the account with sqs:SendMessage in their own IAM policy can still send.
 resource "aws_sqs_queue_policy" "async_dlq" {
   queue_url = aws_sqs_queue.async_dlq.url
@@ -29,6 +30,23 @@ resource "aws_sqs_queue_policy" "async_dlq" {
         Principal = { AWS = aws_iam_role.nudges_scheduler.arn }
         Action    = "sqs:SendMessage"
         Resource  = aws_sqs_queue.async_dlq.arn
+      },
+      {
+        Sid       = "PublisherSendsFailedBatches"
+        Effect    = "Allow"
+        Principal = { AWS = aws_iam_role.publisher.arn }
+        Action    = "sqs:SendMessage"
+        Resource  = aws_sqs_queue.async_dlq.arn
+      },
+      {
+        Sid       = "EventRulesSendFailedEvents"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = "sqs:SendMessage"
+        Resource  = aws_sqs_queue.async_dlq.arn
+        Condition = {
+          ArnEquals = { "aws:SourceArn" = local.event_rule_arns }
+        }
       },
     ]
   })

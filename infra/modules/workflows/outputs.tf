@@ -72,3 +72,23 @@ output "async_dlq_arn" {
   description = "ARN of the dead-letter queue for the approval pipe and the nightly nudge schedule."
   value       = aws_sqs_queue.async_dlq.arn
 }
+
+output "pto_event_bus_name" {
+  description = "Name of the PTO event bus."
+  value       = aws_cloudwatch_event_bus.pto.name
+}
+
+output "pto_event_bus_arn" {
+  description = "ARN of the PTO event bus."
+  value       = aws_cloudwatch_event_bus.pto.arn
+}
+
+output "event_publisher_function_name" {
+  description = "Name of the stream publisher function."
+  value       = aws_lambda_function.publisher.function_name
+}
+
+output "calendar_function_name" {
+  description = "Name of the calendar consumer function."
+  value       = aws_lambda_function.calendar.function_name
+}

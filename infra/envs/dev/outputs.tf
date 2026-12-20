@@ -162,3 +162,8 @@ output "async_dlq_name" {
   description = "Dead-letter queue for the approval pipe and the nudge schedule."
   value       = module.workflows.async_dlq_name
 }
+
+output "pto_event_bus_name" {
+  description = "Custom event bus the PTO events are published on."
+  value       = module.workflows.pto_event_bus_name
+}

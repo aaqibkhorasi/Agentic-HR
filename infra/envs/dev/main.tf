@@ -139,6 +139,8 @@ module "observability" {
       module.workflows.onboarding_steps_function_name,
       module.workflows.offboard_employee_function_name,
       module.workflows.offboard_tenant_function_name,
+      module.workflows.event_publisher_function_name,
+      module.workflows.calendar_function_name,
     ],
   )
   kms_deletion_window_days = 7

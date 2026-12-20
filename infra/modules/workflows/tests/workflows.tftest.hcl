@@ -1,4 +1,12 @@
 mock_provider "aws" {
+  mock_resource "aws_cloudwatch_event_bus" {
+    defaults = { arn = "arn:aws:events:us-east-1:111111111111:event-bus/agentic-hr-test-pto-events" }
+  }
+
+  mock_resource "aws_cloudwatch_event_rule" {
+    defaults = { arn = "arn:aws:events:us-east-1:111111111111:rule/agentic-hr-test-pto-events/test-rule" }
+  }
+
   mock_resource "aws_sqs_queue" {
     defaults = {
       arn = "arn:aws:sqs:us-east-1:111111111111:agentic-hr-test-async-dlq"
@@ -502,8 +510,8 @@ run "only_the_pipe_and_scheduler_roles_may_send_to_the_queue" {
   }
 
   assert {
-    condition = sort([for s in jsondecode(aws_sqs_queue_policy.async_dlq.policy).Statement : s.Principal.AWS]) == sort([aws_iam_role.pipe.arn, aws_iam_role.nudges_scheduler.arn])
-    error_message = "Only the pipe role and the scheduler role are principals."
+    condition     = sort([for s in jsondecode(aws_sqs_queue_policy.async_dlq.policy).Statement : s.Principal.AWS if try(s.Principal.AWS, null) != null]) == sort([aws_iam_role.pipe.arn, aws_iam_role.nudges_scheduler.arn, aws_iam_role.publisher.arn])
+    error_message = "Only the pipe, scheduler and publisher roles are role principals (the events service is covered in events.tftest.hcl)."
   }
 
   assert {
