@@ -1,0 +1,76 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Tests use moto and mocked clients. This only gives boto3 a region; no credentials exist.
+  AWS_DEFAULT_REGION: us-east-1
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run pytest -q tests/unit
+
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.14.3
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive infra
+      # The environments read dist/*.zip and dist/agent_version.txt.
+      - run: uv run python -m scripts.build
+      - name: Validate environments and bootstrap
+        run: |
+          for root in infra/bootstrap infra/envs/dev infra/envs/prod; do
+            echo "==> $root"
+            terraform -chdir="$root" init -backend=false -input=false
+            terraform -chdir="$root" validate
+          done
+      - name: Module tests
+        run: |
+          for t in infra/bootstrap/tests infra/modules/*/tests; do
+            mod="${t%/tests}"
+            echo "==> $mod"
+            terraform -chdir="$mod" init -backend=false -input=false
+            terraform -chdir="$mod" test
+          done
+
+  eval-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - run: uv run python -m evals.gate
