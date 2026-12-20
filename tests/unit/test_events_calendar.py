@@ -32,6 +32,11 @@ def event(kind: str = "PTOApproved", **detail: Any) -> dict[str, Any]:
     return {"source": "agentic-hr.pto", "detail-type": kind, "detail": {**base, **detail}}
 
 
+@pytest.fixture(autouse=True)
+def employee(table: Any) -> None:
+    table.put_item(Item={"PK": "TENANT#acme", "SK": "EMP#e001", "name": "Synthetic Person"})
+
+
 def entries(table: Any) -> list[dict[str, Any]]:
     got = table.query(
         KeyConditionExpression=K("PK").eq("TENANT#acme#EMP#e001") & K("SK").begins_with("CAL#")
@@ -50,6 +55,15 @@ def test_approved_puts_entry_in_employee_partition(table: Any) -> None:
     assert item["leave_type"] == "vacation"
     assert item["hours"] == 1600
     assert item["source_event_id"] == "ev-1"
+    # end date 2027-01-05 + 400 days = 2028-02-09, in epoch seconds
+    assert item["expires_at"] == int(datetime(2028, 2, 9, tzinfo=UTC).timestamp())
+
+
+def test_missing_employee_drops_the_event_without_a_put(table: Any) -> None:
+    table.delete_item(Key={"PK": "TENANT#acme", "SK": "EMP#e001"})
+    result = cal.apply(table, event(), NOW)
+    assert result == {"status": "dropped", "reason": "employee_missing"}
+    assert entries(table) == []
 
 
 def test_duplicate_event_is_a_no_op(table: Any) -> None:
