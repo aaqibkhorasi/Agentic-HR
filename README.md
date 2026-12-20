@@ -121,7 +121,7 @@ Three events, source `agentic-hr.pto`: `PTORequested` (new pending request), `PT
 }
 ```
 
-`hours` is an integer, hours x 100 (2400 is 24 hours). Delivery is at least once, so a consumer must dedupe on `event_id`. Approved requests also get an out-of-office entry (`CAL#<request_id>`) in the employee's partition. Failed deliveries end in the dead-letter queue (see below).
+`hours` is an integer, hours x 100 (2400 is 24 hours). Delivery is at least once and not ordered, so a consumer must dedupe on `event_id` and use `status` and `occurred_at` to order changes. Webhooks receive the detail only. Approved requests also get an out-of-office entry (`CAL#<request_id>`) in the employee's partition. Failed deliveries end in the dead-letter queue (see below).
 
 To post a tenant's events to a webhook:
 
@@ -149,6 +149,9 @@ aws stepfunctions start-execution \
   --input '{"pk": "<PK>", "sk": "<SK>", "request_id": "<request_id>", "approver_id": "<approver_id>"}'
 ```
 
+- **The event publisher (stream mapping).** The message holds batch metadata only (shard, sequence-number range, reason), and the stream keeps records for 24 hours. To republish, find REQ# items whose status changed around the message time (`APPROVED`, `CANCELLED`, or new `PENDING`) and that have no claim item (`PK TENANT#<t>#EVENT`, `SK <request_id>#<detail-type>`). Build the event from the request item (detail fields as in the Events section, `event_id` `<request_id>#<detail-type>`) and put it by hand with `aws events put-events --entries '[{"Source": "agentic-hr.pto", "DetailType": "<detail-type>", "Detail": "<detail json>", "EventBusName": "<bus name>"}]'`. Consumers dedupe on `event_id`, so a repeat is safe. Do not purge the queue before this is done.
+- **The calendar rule.** The message body is the event. Re-put it on the bus with `aws events put-events` (source `agentic-hr.pto`, the same detail type and detail). The calendar consumer is idempotent, but a webhook rule that matches the event for that tenant will receive it again.
+- **A webhook rule.** The message body is the event for one tenant. Re-put it on the bus the same way; the rules are filtered on `detail.tenant_id`, so only that tenant's webhook (and the calendar rule, which is idempotent) sees it. Check first that the endpoint is back.
 - **A scheduled start (from the nudge schedule).** The nightly run did not start. For a schedule the body is the schedule input (`{"tenants": [...]}`). Start the nudge machine by hand, as in [Nightly nudges](#nightly-nudges), with the tenants from the message.
 
 Then delete the message with `aws sqs delete-message --queue-url "$Q" --receipt-handle "<handle>"`, or purge the queue once every message is handled. The alarm clears when the queue is empty. Messages are kept for 14 days. Details: [architecture](docs/architecture.md#production-readiness) and the [failure handling flow](docs/diagrams/failure-handling.drawio.png).

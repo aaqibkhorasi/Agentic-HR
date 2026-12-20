@@ -2,6 +2,7 @@ flowchart TB
     tbl[("DynamoDB table<br/>REQ# items change")]
     stream["Table stream<br/>second reader, filter: REQ# keys, INSERT or MODIFY<br/>batch of 10, 3 retries, records up to 1 hour old"]
     pub["Publisher Lambda<br/>reads the new image only<br/>INSERT + PENDING: PTORequested<br/>MODIFY + APPROVED: PTOApproved<br/>MODIFY + CANCELLED: PTOCancelled<br/>other statuses: ignored"]
+    stale["Stamp over 1 day older than the stream record<br/>skip: re-publish after claim expiry"]
     skip["Unreadable record<br/>logged and skipped"]
     check{"Claim TENANT#t#EVENT<br/>request_id#detail-type exists?<br/>consistent read"}
     claim[("Write claim after the bus accepts<br/>30 day TTL")]
@@ -9,8 +10,8 @@ flowchart TB
     bus["Event bus prefix-pto-events<br/>source agentic-hr.pto<br/>detail: ids, dates, leave type, hours x 100, status<br/>no names, emails or reasons"]
     fail["Publish failed<br/>nothing claimed, report the record by sequence number<br/>stream retries, then the DLQ"]
     rcal["Rule: PTOApproved, PTOCancelled"]
-    cal["Calendar Lambda<br/>validates the event, assumes the tenant data role"]
-    calitem[("CAL#request_id in the employee partition<br/>approved: put if absent, out_of_office true<br/>cancelled: delete")]
+    cal["Calendar Lambda<br/>validates the event, assumes the tenant data role<br/>approved: drop if the employee item is gone"]
+    calitem[("CAL#request_id in the employee partition<br/>approved: put if absent, out_of_office true, expires 400 days after end<br/>cancelled: delete")]
     rweb["Rule per tenant webhook<br/>filter on detail.tenant_id, 3 events"]
     api["API destination<br/>API key from the connection"]
     ext["Tenant system (HTTPS)"]
@@ -19,6 +20,7 @@ flowchart TB
 
     tbl --> stream --> pub
     pub -- cannot read --> skip
+    pub -- stale --> stale
     pub --> check
     check -- yes --> dup
     check -- no --> bus
