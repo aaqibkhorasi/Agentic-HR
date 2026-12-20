@@ -7,6 +7,8 @@ Routes (dispatched on the event's routeKey, see ROUTES):
 - GET  /admin/tickets                            open HR tickets, newest first
 - GET  /admin/sessions                           one day's agent sessions (?date=YYYY-MM-DD)
 - GET  /admin/sessions/{session_id}              the tool calls of one session that day
+- POST /admin/policy                             upload the handbook and start the re-index
+- GET  /admin/policy                             the latest re-index run and the indexed documents
 
 Every route refuses unless the verified role is hr (403 with a fixed body). Identity comes
 only from the claims the authorizer verified, never from the body, the query or the path; the
@@ -23,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime, timedelta
@@ -30,6 +33,7 @@ from decimal import Decimal
 from functools import partial
 from typing import Any, Final
 
+import boto3
 from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
@@ -64,6 +68,9 @@ MAX_TICKETS: Final = 50
 MAX_SESSIONS: Final = 200
 TRACE_NOTE: Final = "A trace lists tool calls; the conversation text is not stored."
 ADJUST_ATTEMPTS: Final = 3
+UPLOAD_TOOL: Final = "upload_policy"
+MAX_POLICY_BYTES: Final = 200 * 1024
+EXECUTION_PAGES: Final = 5
 
 Response = dict[str, Any]
 Route = Callable[[Identity, Mapping[str, Any], Any, datetime], Response]
@@ -457,13 +464,174 @@ def _write(
     )
 
 
-# Add new admin routes here (policy routes join in a later task).
+def _s3_client() -> Any:
+    return boto3.client("s3")
+
+
+def _sfn_client() -> Any:
+    return boto3.client("stepfunctions")
+
+
+def _execution_prefix(tenant_id: str) -> str:
+    # Tenant ids never contain "_", so one tenant's prefix cannot match another's names.
+    return f"policy_{tenant_id}_"
+
+
+def _execution_name(tenant_id: str, key: str) -> str:
+    digest = hashlib.sha256(f"{tenant_id}|{key}".encode()).hexdigest()[:32]
+    return _execution_prefix(tenant_id) + digest
+
+
+def _start_execution(sfn: Any, machine_arn: str, name: str, tenant_id: str) -> str:
+    """Start the re-index; an execution of this name already running is the retry case."""
+    try:
+        return str(
+            sfn.start_execution(
+                stateMachineArn=machine_arn, name=name, input=json.dumps({"tenant_id": tenant_id})
+            )["executionArn"]
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") != "ExecutionAlreadyExists":
+            raise
+        return re.sub(r":stateMachine:", ":execution:", machine_arn) + ":" + name
+
+
+def upload_policy(
+    identity: Identity, event: Mapping[str, Any], table: Any, now: datetime
+) -> Response:
+    body = _body(event)
+    if body is None:
+        return _invalid("Send a JSON object.")
+    markdown = body.get("markdown")
+    if not isinstance(markdown, str) or not markdown.strip():
+        return _invalid("markdown must be a non-empty string.")
+    try:
+        data = markdown.encode("utf-8")
+    except UnicodeEncodeError:
+        return _invalid("markdown must be valid UTF-8 text.")
+    if len(data) > MAX_POLICY_BYTES:
+        return _invalid(f"markdown must be at most {MAX_POLICY_BYTES // 1024} KB.")
+    try:
+        key = f"policy-{identity.employee_id}-" + valid_idempotency_key(body.get("idempotency_key"))
+    except InvalidAdjustment as exc:
+        return _invalid(str(exc))
+
+    digest = hashlib.sha256(data).hexdigest()
+    previous = _stored(table, identity, key, digest)
+    if previous is not None:
+        return previous
+
+    name = _execution_name(identity.tenant_id, key)
+    _s3_client().put_object(
+        Bucket=os.environ["BUNDLE_BUCKET"],
+        Key=f"tenants/{identity.tenant_id}/handbook.md",
+        Body=data,
+        ContentType="text/markdown; charset=utf-8",
+    )
+    execution_arn = _start_execution(
+        _sfn_client(), os.environ["REINDEX_MACHINE_ARN"], name, identity.tenant_id
+    )
+    result = {
+        "status": "STARTED",
+        "execution_name": name,
+        "execution_arn": execution_arn,
+        "size": len(data),
+        "sha256": digest,
+    }
+    audit = audit_item(
+        identity,
+        UPLOAD_TOOL,
+        {"size": len(data), "sha256": digest},
+        {"status": "STARTED", "execution_name": name},
+        now,
+        new_event_id(),
+    )
+    try:
+        retry_on_conflict(
+            TOOL,
+            identity.tenant_id,
+            lambda: table.meta.client.transact_write_items(
+                TransactItems=[
+                    {
+                        "Put": {
+                            "TableName": table.name,
+                            "Item": {
+                                **idempotency_item(identity, key, result, now),
+                                "fingerprint": digest,
+                            },
+                            "ConditionExpression": "attribute_not_exists(PK)",
+                        }
+                    },
+                    {"Put": {"TableName": table.name, "Item": audit}},
+                ]
+            ),
+        )
+    except ClientError as exc:
+        failed = failed_conditions(exc)
+        if failed and failed[0]:
+            won = _stored(table, identity, key, digest)
+            return won if won is not None else _response(200, result)
+        raise
+    return _response(200, result)
+
+
+def _iso(value: Any) -> str | None:
+    return value.isoformat() if isinstance(value, datetime) else None
+
+
+def _latest_execution(identity: Identity) -> dict[str, Any] | None:
+    sfn = _sfn_client()
+    prefix = _execution_prefix(identity.tenant_id)
+    kwargs: dict[str, Any] = {
+        "stateMachineArn": os.environ["REINDEX_MACHINE_ARN"],
+        "maxResults": 100,
+    }
+    for _ in range(EXECUTION_PAGES):  # newest first, so the first match is the latest
+        page = sfn.list_executions(**kwargs)
+        for run in page.get("executions", []):
+            if str(run["name"]).startswith(prefix):
+                return {
+                    "name": str(run["name"]),
+                    "status": str(run["status"]),
+                    "started_at": _iso(run.get("startDate")),
+                    "stopped_at": _iso(run.get("stopDate")),
+                }
+        token = page.get("nextToken")
+        if not token:
+            return None
+        kwargs["nextToken"] = token
+    return None
+
+
+def policy_status(
+    identity: Identity, event: Mapping[str, Any], table: Any, now: datetime
+) -> Response:
+    documents = [
+        {
+            "doc_id": str(i["doc_id"]),
+            "name": str(i["SK"]).removeprefix("DOC#"),
+            "chunk_count": int(i["chunk_count"]),
+            "indexed_at": str(i["ingested_at"]),
+        }
+        for i in _query_all(
+            table,
+            KeyConditionExpression=Key("PK").eq(tenant_pk(identity))
+            & Key("SK").begins_with("DOC#"),
+            ConsistentRead=True,
+        )
+    ]
+    return _response(200, {"execution": _latest_execution(identity), "documents": documents})
+
+
+# Add new admin routes here.
 ROUTES: Final[dict[str, Route]] = {
     "GET /admin/employees": list_employees,
     "POST /admin/balances/{employee_id}/adjust": adjust_balance,
     "GET /admin/tickets": list_tickets,
     "GET /admin/sessions": list_sessions,
     "GET /admin/sessions/{session_id}": session_trace,
+    "POST /admin/policy": upload_policy,
+    "GET /admin/policy": policy_status,
 }
 
 

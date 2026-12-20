@@ -124,6 +124,8 @@ TOOLS_SOURCES: Final = (
     "workflows/offboarding/tenant.py",
     "workflows/onboarding/__init__.py",
     "workflows/onboarding/steps.py",
+    "workflows/policy/__init__.py",
+    "workflows/policy/reindex.py",
 )
 AGENT_MAIN: Final = b'from agent.app import app\n\nif __name__ == "__main__":\n    app.run()\n'
 
