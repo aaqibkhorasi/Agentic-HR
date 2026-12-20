@@ -10,6 +10,7 @@ from typing import Any
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from auth.pre_token import Identity
@@ -607,6 +608,19 @@ def test_bundle_missing_or_not_configured_counts_zero(table: Any, cognito: Any, 
     none = emp.delete_employee(table, cognito, POOL, "acme", "e006", NOW, s3=s3, bundle_bucket=None)
     assert none["deleted"]["bundle_entries_removed"] == 0
     assert none["checks"]["bundle_clean"] is True
+
+
+def test_missing_bundle_is_never_read(
+    table: Any, cognito: Any, s3: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Without s3:ListBucket, real S3 answers a read of a missing key with AccessDenied.
+    def denied(*_: Any, **__: Any) -> Any:
+        raise ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
+
+    monkeypatch.setattr(s3, "get_object", denied)
+    report = _delete(table, cognito, s3)
+    assert report["verified"] is True and report["checks"]["bundle_clean"] is True
+    assert report["deleted"]["bundle_entries_removed"] == 0
 
 
 def test_bundle_is_cleaned_before_the_emp_item_goes(

@@ -1,4 +1,11 @@
 mock_provider "aws" {
+  mock_resource "aws_sqs_queue" {
+    defaults = {
+      arn = "arn:aws:sqs:us-east-1:111111111111:agentic-hr-test-async-dlq"
+      url = "https://sqs.us-east-1.amazonaws.com/111111111111/agentic-hr-test-async-dlq"
+    }
+  }
+
   mock_data "aws_caller_identity" {
     defaults = { account_id = "111111111111" }
   }
@@ -238,7 +245,7 @@ run "employee_role_reaches_only_the_bundle_employees_file" {
       } if contains(["ListBundleVersions", "ChangeBundleEmployees", "UseBundleKey"], s.Sid)
       }) == jsonencode({
       ListBundleVersions    = { action = ["s3:ListBucketVersions"], resource = "arn:aws:s3:::agentic-hr-test-onboarding" }
-      ChangeBundleEmployees = { action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObjectVersion"], resource = "arn:aws:s3:::agentic-hr-test-onboarding/tenants/*/employees.json" }
+      ChangeBundleEmployees = { action = ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:DeleteObjectVersion"], resource = "arn:aws:s3:::agentic-hr-test-onboarding/tenants/*/employees.json" }
       UseBundleKey          = { action = ["kms:Decrypt", "kms:GenerateDataKey"], resource = var.kms_key_arn }
     })
     error_message = "the employee role may read, write and delete versions of tenants/*/employees.json only"

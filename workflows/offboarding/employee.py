@@ -282,9 +282,12 @@ def _key_versions(s3: Any, bucket: str, key: str) -> list[dict[str, Any]]:
     kwargs: dict[str, Any] = {"Bucket": bucket, "Prefix": key}
     while True:
         page = s3.list_object_versions(**kwargs)
-        for entry in (*page.get("Versions", []), *page.get("DeleteMarkers", [])):
+        for entry in page.get("Versions", []):
             if entry["Key"] == key:
                 found.append(entry)
+        for entry in page.get("DeleteMarkers", []):
+            if entry["Key"] == key:
+                found.append({**entry, "DeleteMarker": True})
         if not page.get("IsTruncated"):
             return found
         kwargs["KeyMarker"] = page["NextKeyMarker"]
@@ -295,11 +298,22 @@ def _key_versions(s3: Any, bucket: str, key: str) -> list[dict[str, Any]]:
 
 
 def _bundle_entries(s3: Any, bucket: str, key: str) -> list[Any] | None:
-    """The current employees.json as a list, or None when the key has no current version."""
-    try:
-        body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
-    except s3.exceptions.NoSuchKey:
+    """The current employees.json as a list, or None when the key has no current version.
+
+    The current version is found by listing versions, not by reading the key: the role has no
+    s3:ListBucket, so S3 answers a read of a missing key with AccessDenied, not NoSuchKey.
+    """
+    current = next(
+        (
+            v
+            for v in _key_versions(s3, bucket, key)
+            if v.get("IsLatest") and not v.get("DeleteMarker")
+        ),
+        None,
+    )
+    if current is None:
         return None
+    body = s3.get_object(Bucket=bucket, Key=key, VersionId=current["VersionId"])["Body"].read()
     entries = json.loads(body)
     if not isinstance(entries, list):
         raise RuntimeError("the bundle employees.json is not a list")
@@ -602,5 +616,5 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         employee_id,
         utc_now(),
         s3=boto3.client("s3"),
-        bundle_bucket=os.environ.get("BUNDLE_BUCKET"),
+        bundle_bucket=os.environ["BUNDLE_BUCKET"],
     )
