@@ -5,6 +5,8 @@ Routes (dispatched on the event's routeKey, see ROUTES):
 - GET  /admin/employees                          the tenant's employees with their balances
 - POST /admin/balances/{employee_id}/adjust      change one balance, with a reason
 - GET  /admin/tickets                            open HR tickets, newest first
+- GET  /admin/sessions                           one day's agent sessions (?date=YYYY-MM-DD)
+- GET  /admin/sessions/{session_id}              the tool calls of one session that day
 
 Every route refuses unless the verified role is hr (403 with a fixed body). Identity comes
 only from the claims the authorizer verified, never from the body, the query or the path; the
@@ -23,7 +25,7 @@ import json
 import os
 import time
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from functools import partial
 from typing import Any, Final
@@ -40,10 +42,10 @@ from rules.adjustments import (
     valid_idempotency_key,
     valid_leave_type,
 )
-from tools.shared.audit import audit_item
+from tools.shared.audit import AUDIT_RETENTION_DAYS, audit_item
 from tools.shared.errors import ERROR_REPLY, error_code, guarded
 from tools.shared.hours import hours
-from tools.shared.identity import identity_from_claims
+from tools.shared.identity import identity_from_claims, valid_session_id
 from tools.shared.logs import elapsed_ms, log_event
 from tools.shared.requests import (
     APPROVED,
@@ -59,6 +61,8 @@ from tools.shared.tenant_data import tenant_table
 TOOL: Final = "admin_api"
 ADJUST_TOOL: Final = "adjust_balance"
 MAX_TICKETS: Final = 50
+MAX_SESSIONS: Final = 200
+TRACE_NOTE: Final = "A trace lists tool calls; the conversation text is not stored."
 ADJUST_ATTEMPTS: Final = 3
 
 Response = dict[str, Any]
@@ -197,6 +201,108 @@ def list_tickets(
             break
         kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
     return _response(200, {"tickets": tickets})
+
+
+def _audit_date(event: Mapping[str, Any], now: datetime) -> date | str:
+    """The day asked for (default today, UTC), or a message saying why it is refused."""
+    query = event.get("queryStringParameters") or {}
+    raw = query.get("date") if isinstance(query, Mapping) else None
+    if raw is None:
+        return now.date()
+    if not isinstance(raw, str) or len(raw) != 10:
+        return "date must be YYYY-MM-DD."
+    try:
+        day = date.fromisoformat(raw)
+    except ValueError:
+        return "date must be a real date in the form YYYY-MM-DD."
+    if day.isoformat() != raw:
+        return "date must be YYYY-MM-DD."
+    if day > now.date():
+        return "date must not be in the future."
+    if day < now.date() - timedelta(days=AUDIT_RETENTION_DAYS):
+        return f"date must be within the last {AUDIT_RETENTION_DAYS} days."
+    return day
+
+
+def _day_records(identity: Identity, table: Any, day: date) -> list[dict[str, Any]]:
+    """The day's audit records in the caller's tenant partition, in time order."""
+    return _query_all(
+        table,
+        KeyConditionExpression=Key("PK").eq(f"{tenant_pk(identity)}#AUDIT#{day.isoformat()}"),
+        ConsistentRead=True,
+    )
+
+
+def list_sessions(
+    identity: Identity, event: Mapping[str, Any], table: Any, now: datetime
+) -> Response:
+    day = _audit_date(event, now)
+    if isinstance(day, str):
+        return _invalid(day)
+    sessions: dict[str, dict[str, Any]] = {}
+    for item in _day_records(identity, table, day):
+        session_id = item.get("session_id")
+        if not session_id:
+            continue
+        created = str(item["created_at"])
+        row = sessions.get(str(session_id))
+        if row is None:
+            sessions[str(session_id)] = {
+                "session_id": str(session_id),
+                "actor_id": str(item.get("actor_id", "")),
+                "role": str(item.get("role", "")),
+                "first_at": created,
+                "last_at": created,
+                "tool_count": 1,
+            }
+        else:
+            row["first_at"] = min(row["first_at"], created)
+            row["last_at"] = max(row["last_at"], created)
+            row["tool_count"] += 1
+    rows = sorted(sessions.values(), key=lambda r: r["first_at"], reverse=True)
+    return _response(200, {"date": day.isoformat(), "sessions": rows[:MAX_SESSIONS]})
+
+
+def session_trace(
+    identity: Identity, event: Mapping[str, Any], table: Any, now: datetime
+) -> Response:
+    day = _audit_date(event, now)
+    if isinstance(day, str):
+        return _invalid(day)
+    path = event.get("pathParameters") or {}
+    session_id = valid_session_id(path.get("session_id"))
+    if session_id is None:
+        return _invalid("session_id is not valid.")
+    records = sorted(
+        (i for i in _day_records(identity, table, day) if i.get("session_id") == session_id),
+        key=lambda i: (str(i["created_at"]), str(i["SK"])),
+    )
+    if not records:
+        return _response(404, {"status": "NOT_FOUND", "message": "No such session on that day."})
+    calls = []
+    for item in records:
+        result = item.get("result") or {}
+        call: dict[str, Any] = {
+            "tool": str(item["tool"]),
+            "status": result.get("status") if isinstance(result, Mapping) else None,
+            "inputs": item.get("inputs") or {},
+            "result": result,
+            "created_at": str(item["created_at"]),
+        }
+        if item["tool"] == "search_policy" and isinstance(result, Mapping):
+            call["sections"] = result.get("sections") or []
+        calls.append(call)
+    return _response(
+        200,
+        {
+            "session_id": session_id,
+            "date": day.isoformat(),
+            "actor_id": str(records[0].get("actor_id", "")),
+            "role": str(records[0].get("role", "")),
+            "note": TRACE_NOTE,
+            "calls": calls,
+        },
+    )
 
 
 def _stored(table: Any, identity: Identity, key: str, fingerprint: str) -> Response | None:
@@ -351,11 +457,13 @@ def _write(
     )
 
 
-# Add new admin routes here (trace and policy routes join in later tasks).
+# Add new admin routes here (policy routes join in a later task).
 ROUTES: Final[dict[str, Route]] = {
     "GET /admin/employees": list_employees,
     "POST /admin/balances/{employee_id}/adjust": adjust_balance,
     "GET /admin/tickets": list_tickets,
+    "GET /admin/sessions": list_sessions,
+    "GET /admin/sessions/{session_id}": session_trace,
 }
 
 

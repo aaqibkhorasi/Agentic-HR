@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -58,6 +59,8 @@ def event(
     }
     if employee_id:
         ev["pathParameters"] = {"employee_id": employee_id}
+    if "{session_id}" in route:
+        ev["pathParameters"] = {"session_id": employee_id or "s-1"}
     return ev
 
 
@@ -94,6 +97,8 @@ ROUTES = [
         {"leave_type": "VACATION", "hours": "1", "reason": "x" * 12, "idempotency_key": "k" * 8},
     ),  # noqa: E501
     ("GET /admin/tickets", None),
+    ("GET /admin/sessions", None),
+    ("GET /admin/sessions/{session_id}", None),
 ]
 
 
@@ -454,3 +459,138 @@ def test_an_always_changing_balance_gives_up_with_409(
     assert response["statusCode"] == 409 and payload(response)["status"] == "CONFLICT"
     assert len(calls) == 3
     assert balance(table, LIAM) == (24000, 0)
+
+
+SESSIONS = "GET /admin/sessions"
+TRACE = "GET /admin/sessions/{session_id}"
+DAY = (datetime.now(UTC).date() - timedelta(days=1)).isoformat()  # yesterday, always valid
+
+
+def _audit(
+    table: Any,
+    tenant: str,
+    day: str,
+    time: str,
+    tool: str,
+    session: str | None,
+    result: dict[str, Any] | None = None,
+    actor: str = "e005",
+) -> None:
+    stamp = f"{day}T{time}.000+00:00"
+    item: dict[str, Any] = {
+        "PK": f"TENANT#{tenant}#AUDIT#{day}",
+        "SK": f"TS#{stamp}#{tool}{time}",
+        "actor_id": actor,
+        "role": "employee",
+        "tool": tool,
+        "inputs": {"query": "carry over"},
+        "result": result or {"status": "OK"},
+        "created_at": stamp,
+    }
+    if session:
+        item["session_id"] = session
+    table.put_item(Item=item)
+
+
+def _seed_day(table: Any) -> None:
+    _audit(table, "acme", DAY, "09:00:00", "get_balance", "sess-a")
+    _audit(
+        table,
+        "acme",
+        DAY,
+        "09:05:00",
+        "search_policy",
+        "sess-a",
+        {"status": "OK", "sections": ["Vacation > Carry-over"]},
+    )
+    _audit(table, "acme", DAY, "10:00:00", "get_balance", "sess-b", actor="e006")
+    _audit(table, "acme", DAY, "08:00:00", "get_balance", None)
+    _audit(table, "globex", DAY, "09:01:00", "get_balance", "sess-a")
+    _audit(table, "globex", DAY, "11:00:00", "get_balance", "sess-g")
+
+
+def test_sessions_group_by_session_newest_first_and_skip_unsessioned(table: Any) -> None:
+    _seed_day(table)
+    response = handler(event(SESSIONS, PRIYA, query={"date": DAY}), None)
+
+    body = payload(response)
+    assert response["statusCode"] == 200
+    assert body["date"] == DAY
+    assert [s["session_id"] for s in body["sessions"]] == ["sess-b", "sess-a"]
+    a = body["sessions"][1]
+    assert a["actor_id"] == "e005"
+    assert a["role"] == "employee"
+    assert a["tool_count"] == 2
+    assert a["first_at"] < a["last_at"]
+    assert body["sessions"][0]["actor_id"] == "e006"
+
+
+def test_sessions_default_to_today_utc(table: Any) -> None:
+    today = datetime.now(UTC).date().isoformat()
+    _audit(table, "acme", today, "00:00:01", "get_balance", "sess-t")
+    body = payload(handler(event(SESSIONS, PRIYA), None))
+    assert body["date"] == today
+    assert [s["session_id"] for s in body["sessions"]] == ["sess-t"]
+
+
+def test_sessions_never_show_another_tenant(table: Any) -> None:
+    _seed_day(table)
+    body = payload(handler(event(SESSIONS, GLOBEX_HR, query={"date": DAY}), None))
+    assert [s["session_id"] for s in body["sessions"]] == ["sess-g", "sess-a"]
+    assert all(s["actor_id"] == "e005" for s in body["sessions"] if s["session_id"] == "sess-a")
+    assert next(s for s in body["sessions"] if s["session_id"] == "sess-a")["tool_count"] == 1
+
+
+@pytest.mark.parametrize("route", [SESSIONS, TRACE])
+@pytest.mark.parametrize(
+    "day",
+    ["2027-3-1", "20270301", "2027-02-30", "tomorrow", "", "2999-01-01", "2000-01-01"],
+)
+def test_bad_future_or_too_old_date_is_400(table: Any, route: str, day: str) -> None:
+    response = handler(event(route, PRIYA, query={"date": day}), None)
+    assert response["statusCode"] == 400
+    assert payload(response)["status"] == "INVALID_INPUT"
+
+
+def test_trace_lists_calls_in_order_with_sections_and_note(table: Any) -> None:
+    _seed_day(table)
+    # written out of order on purpose
+    _audit(table, "acme", DAY, "09:02:00", "request_time_off", "sess-a", {"status": "PENDING"})
+    response = handler(event(TRACE, PRIYA, employee_id="sess-a", query={"date": DAY}), None)
+
+    body = payload(response)
+    assert response["statusCode"] == 200
+    assert body["note"] == "A trace lists tool calls; the conversation text is not stored."
+    assert body["session_id"] == "sess-a"
+    assert body["actor_id"] == "e005"
+    calls = body["calls"]
+    assert [c["tool"] for c in calls] == ["get_balance", "request_time_off", "search_policy"]
+    assert calls[1]["status"] == "PENDING"
+    assert calls[0]["inputs"] == {"query": "carry over"}
+    assert calls[0]["result"] == {"status": "OK"}
+    assert calls[2]["sections"] == ["Vacation > Carry-over"]
+    assert "sections" not in calls[0]
+    assert [c["created_at"] for c in calls] == sorted(c["created_at"] for c in calls)
+
+
+def test_trace_never_returns_another_tenants_records(table: Any) -> None:
+    _seed_day(table)
+    response = handler(event(TRACE, GLOBEX_HR, employee_id="sess-a", query={"date": DAY}), None)
+    body = payload(response)
+    assert len(body["calls"]) == 1
+    assert body["calls"][0]["created_at"].startswith(f"{DAY}T09:01")
+    missing = handler(event(TRACE, GLOBEX_HR, employee_id="sess-b", query={"date": DAY}), None)
+    assert missing["statusCode"] == 404
+
+
+@pytest.mark.parametrize("session", ["a b", "x/y", "a" * 129, "s;drop", "s*"])
+def test_bad_session_id_is_400(table: Any, session: str) -> None:
+    response = handler(event(TRACE, PRIYA, employee_id=session, query={"date": DAY}), None)
+    assert response["statusCode"] == 400
+
+
+def test_unknown_session_is_404(table: Any) -> None:
+    _seed_day(table)
+    response = handler(event(TRACE, PRIYA, employee_id="nope", query={"date": DAY}), None)
+    assert response["statusCode"] == 404
+    assert payload(response)["status"] == "NOT_FOUND"
