@@ -89,6 +89,7 @@ TOOLS_SOURCES: Final = (
     "tools/confirm_action/__init__.py",
     "tools/confirm_action/handler.py",
     "tools/shared/audit.py",
+    "tools/shared/aws_config.py",
     "tools/shared/confirm.py",
     "tools/shared/errors.py",
     "tools/shared/hours.py",
