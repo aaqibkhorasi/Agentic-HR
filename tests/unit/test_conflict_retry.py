@@ -193,3 +193,36 @@ def test_other_client_errors_are_not_retried(table: Any, monkeypatch: pytest.Mon
     with pytest.raises(ClientError):
         cancel_module.cancel(LIAM, {"request_id": request_id}, table, NOW, "s1")
     assert calls == [1]
+
+
+def test_submit_retries_a_conflict_and_books_once(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.unit.request_helpers import submit_confirmed
+    from tests.unit.test_submit_pto_request import WEEK
+
+    client = table.meta.client
+    real = client.transact_write_items
+    conflicts: list[int] = []
+    sleeps: list[float] = []
+
+    def transact(**kwargs: Any) -> Any:
+        # Only the booking transaction (it puts the request item) loses, once.
+        books = any(
+            str(t.get("Put", {}).get("Item", {}).get("SK", "")).startswith("REQ#")
+            for t in kwargs["TransactItems"]
+        )
+        if books and not conflicts:
+            conflicts.append(1)
+            raise cancelled(CONFLICT)
+        return real(**kwargs)
+
+    monkeypatch.setattr(client, "transact_write_items", transact)
+    monkeypatch.setattr(requests_module, "sleep", sleeps.append)
+
+    result = submit_confirmed(LIAM, WEEK, table, NOW)
+
+    assert result["status"] == "PENDING"
+    assert conflicts == [1] and len(sleeps) == 1
+    assert len(requests_of(table, LIAM)) == 1
+    assert balance_of(table) == (20000, 4000)
