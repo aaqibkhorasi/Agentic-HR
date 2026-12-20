@@ -8,7 +8,8 @@ resource "aws_sqs_queue" "async_dlq" {
   message_retention_seconds = 1209600
 }
 
-# Only the pipe role and the scheduler role may send, and only from their own resources.
+# Allows the pipe role and the scheduler role to send. This is an Allow only: other principals
+# in the account with sqs:SendMessage in their own IAM policy can still send.
 resource "aws_sqs_queue_policy" "async_dlq" {
   queue_url = aws_sqs_queue.async_dlq.url
 

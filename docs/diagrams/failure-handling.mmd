@@ -3,7 +3,7 @@ flowchart TB
         direction TB
         gw{"Gateway reachable?"}
         tools_down["Reply: unavailable = tools<br/>Nothing was changed"]
-        model["Model call<br/>3 attempts, waits 2 s then 4 s<br/>no botocore retries, 25 s read timeout"]
+        model["Model call<br/>3 attempts, waits 2 s then 4 s<br/>one botocore retry, 25 s read timeout"]
         ok["Normal answer"]
         wr{"Did a write tool run<br/>in this turn?"}
         m1["Reply: unavailable = model<br/>Nothing was changed"]
@@ -28,13 +28,13 @@ flowchart TB
         conflict -- yes --> rerun --> txn
         conflict -- no --> cond
     end
-    subgraph async["Async steps (3 retries, records and events older than 1 hour dropped)"]
+    subgraph async["Async steps (3 retries, records and events older than 1 hour go to the DLQ)"]
         direction TB
         pipe["Pipe: table stream to approval machine"]
         sched["Scheduler: nightly nudges"]
         dlq[("async-dlq<br/>SQS, 14 days")]
         alarm["Alarm: async-dlq-not-empty<br/>to the alarms topic"]
-        runbook["Operator reads the message<br/>and starts the machine by hand"]
+        runbook["Operator finds the request in the table<br/>and starts the machine by hand"]
         pipe -- gives up --> dlq
         sched -- gives up --> dlq
         dlq --> alarm --> runbook

@@ -106,7 +106,7 @@ aws sqs get-queue-attributes --queue-url "$Q" --attribute-names ApproximateNumbe
 aws sqs receive-message --queue-url "$Q" --max-number-of-messages 10 --message-attribute-names All --attribute-names All
 ```
 
-- **A stream record (from the pipe).** A new PENDING request did not start its approval workflow. The body is the stream record: read `PK`, `SK`, `request_id` and `approver_id` from `NewImage`. Check the request is still PENDING (it may have been decided or cancelled), then start the approval machine by hand with the same input the pipe sends:
+- **A stream record (from the pipe).** A new PENDING request did not start its approval workflow. For a stream source the message holds batch metadata (the shard and the sequence-number range, and the failure reason), not the record itself, and the stream keeps records for only 24 hours, so do not rely on reading the record back. Replay from the request item in the table: find the PENDING requests from around the message time that have no approval execution (list the machine's executions and compare their input `request_id` values), and check each is still PENDING. Then start the approval machine by hand with the input shape the pipe sends:
 
 ```sh
 aws stepfunctions start-execution \
@@ -114,7 +114,7 @@ aws stepfunctions start-execution \
   --input '{"pk": "<PK>", "sk": "<SK>", "request_id": "<request_id>", "approver_id": "<approver_id>"}'
 ```
 
-- **A scheduled start (from the nudge schedule).** The nightly run did not start. The body is the schedule input (`{"tenants": [...]}`). Start the nudge machine by hand, as in [Nightly nudges](#nightly-nudges), with the tenants from the message.
+- **A scheduled start (from the nudge schedule).** The nightly run did not start. For a schedule the body is the schedule input (`{"tenants": [...]}`). Start the nudge machine by hand, as in [Nightly nudges](#nightly-nudges), with the tenants from the message.
 
 Then delete the message with `aws sqs delete-message --queue-url "$Q" --receipt-handle "<handle>"`, or purge the queue once every message is handled. The alarm clears when the queue is empty. Messages are kept for 14 days. Details: [architecture](docs/architecture.md#production-readiness) and the [failure handling flow](docs/diagrams/failure-handling.drawio.png).
 
