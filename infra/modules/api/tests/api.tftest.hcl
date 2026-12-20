@@ -19,6 +19,10 @@ mock_provider "aws" {
     defaults = { arn = "arn:aws:logs:us-east-1:111111111111:log-group:/aws/apigateway/agentic-hr-test-api" }
   }
 
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+
   mock_resource "aws_iam_role" {
     defaults = { arn = "arn:aws:iam::111111111111:role/agentic-hr-test-inbox-api" }
   }
@@ -41,6 +45,9 @@ variables {
   table_arn      = "arn:aws:dynamodb:us-east-1:111111111111:table/agentic-hr-test"
   kms_key_arn    = "arn:aws:kms:us-east-1:111111111111:key/test"
   tools_zip_path = "versions.tf"
+
+  bundle_bucket_name        = "agentic-hr-test-onboarding"
+  reindex_state_machine_arn = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-reindex-policy"
 }
 
 run "chat_route_requires_the_jwt_authorizer" {
@@ -366,5 +373,141 @@ run "confirm_data_role_is_narrow_and_tenant_scoped" {
   assert {
     condition     = aws_iam_role.confirm_data.name == "agentic-hr-test-data-confirm" && aws_lambda_function.confirm.environment[0].variables["DATA_ROLE_ARN"] == aws_iam_role.confirm_data.arn
     error_message = "The confirm function gets its own data role."
+  }
+}
+
+run "admin_routes_use_the_jwt_authorizer" {
+  command = apply
+
+  assert {
+    condition = sort([for r in aws_apigatewayv2_route.admin : r.route_key]) == sort([
+      "GET /admin/employees",
+      "POST /admin/balances/{employee_id}/adjust",
+      "GET /admin/tickets",
+      "GET /admin/sessions",
+      "GET /admin/sessions/{session_id}",
+      "POST /admin/policy",
+      "GET /admin/policy",
+    ])
+    error_message = "The API must expose exactly the seven admin routes."
+  }
+
+  assert {
+    condition = alltrue([
+      for r in aws_apigatewayv2_route.admin :
+      r.authorization_type == "JWT" && r.authorizer_id == aws_apigatewayv2_authorizer.jwt.id
+    ])
+    error_message = "Every admin route must use the Cognito JWT authorizer."
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_integration.admin.integration_type == "AWS_PROXY" && aws_apigatewayv2_integration.admin.payload_format_version == "2.0"
+    error_message = "The admin integration must be Lambda proxy with payload format 2.0."
+  }
+
+  assert {
+    condition     = aws_lambda_permission.admin.principal == "apigateway.amazonaws.com" && startswith(aws_lambda_permission.admin.source_arn, "arn:aws:execute-api:us-east-1:111111111111:abc123/")
+    error_message = "Only this API may invoke the admin function."
+  }
+
+  assert {
+    condition     = aws_lambda_function.admin.handler == "tools.admin_api.handler.handler"
+    error_message = "The admin function must run tools.admin_api.handler.handler."
+  }
+}
+
+run "admin_data_role_is_tenant_scoped_and_minimal" {
+  command = apply
+
+  assert {
+    condition = jsondecode(aws_iam_role.admin_data.assume_role_policy).Statement == [{
+      Effect    = "Allow"
+      Principal = { AWS = aws_iam_role.admin.arn }
+      Action    = ["sts:AssumeRole", "sts:TagSession"]
+      Condition = {
+        StringLike                  = { "aws:RequestTag/tenant_id" = "?*" }
+        "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tenant_id"] }
+      }
+    }]
+    error_message = "The admin data role must trust only the admin execution role, with a tenant_id session tag."
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_iam_role_policy.admin_data.policy).Statement : s.Condition if s.Sid == "UseTable"] == [{
+      Null = { "dynamodb:LeadingKeys" = "false" }
+      "ForAllValues:StringLike" = {
+        "dynamodb:LeadingKeys" = ["TENANT#$${aws:PrincipalTag/tenant_id}", "TENANT#$${aws:PrincipalTag/tenant_id}#*"]
+      }
+    }]
+    error_message = "The admin table statement must be limited to the session tag's tenant keys (this covers TENANT#<t>#HRQUEUE and the audit partitions)."
+  }
+
+  assert {
+    condition = join(",", sort(flatten([
+      for s in jsondecode(aws_iam_role_policy.admin_data.policy).Statement : s.Action if s.Sid == "UseTable"
+    ]))) == "dynamodb:ConditionCheckItem,dynamodb:GetItem,dynamodb:PutItem,dynamodb:Query,dynamodb:UpdateItem"
+    error_message = "The admin data role needs only get, query, put, update and condition check (transaction parts); no delete, scan or batch."
+  }
+
+  assert {
+    condition = flatten([
+      for s in jsondecode(aws_iam_role_policy.admin_data.policy).Statement : s.Resource if s.Sid == "UseTable"
+    ]) == [var.table_arn, "${var.table_arn}/index/GSI1"]
+    error_message = "The admin data role covers the table and GSI1 (the HR queue) only."
+  }
+
+  assert {
+    condition     = aws_iam_role.admin_data.name == "agentic-hr-test-data-admin-api"
+    error_message = "The data role must be named <prefix>-data-admin-api."
+  }
+}
+
+run "admin_execution_role_extras_are_narrow" {
+  command = apply
+
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.admin.policy, "dynamodb:")
+    error_message = "The admin execution role must not hold any dynamodb action."
+  }
+
+  assert {
+    condition     = flatten([for s in jsondecode(aws_iam_role_policy.admin.policy).Statement : [s.Action, s.Resource] if s.Sid == "AssumeDataRole"]) == ["sts:AssumeRole", "sts:TagSession", aws_iam_role.admin_data.arn]
+    error_message = "The admin function may assume only its own data role."
+  }
+
+  assert {
+    condition = (
+      [for s in jsondecode(aws_iam_role_policy.admin.policy).Statement : s.Action if s.Sid == "PutHandbook"][0] == "s3:PutObject"
+      && [for s in jsondecode(aws_iam_role_policy.admin.policy).Statement : s.Resource if s.Sid == "PutHandbook"][0] == "arn:aws:s3:::agentic-hr-test-onboarding/tenants/*/handbook.md"
+    )
+    error_message = "The S3 put must be limited to tenants/*/handbook.md of the bundle bucket."
+  }
+
+  assert {
+    condition = (
+      join(",", sort([for s in jsondecode(aws_iam_role_policy.admin.policy).Statement : s.Action if s.Sid == "StartAndListReindex"][0])) == "states:ListExecutions,states:StartExecution"
+      && [for s in jsondecode(aws_iam_role_policy.admin.policy).Statement : s.Resource if s.Sid == "StartAndListReindex"][0] == var.reindex_state_machine_arn
+    )
+    error_message = "The states actions must be limited to the re-index machine."
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_iam_role_policy.admin.policy).Statement : s.Resource != "*"])
+    error_message = "No wildcard resource on the admin execution role."
+  }
+}
+
+run "admin_function_environment" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_lambda_function.admin.environment[0].variables["DATA_ROLE_ARN"] == aws_iam_role.admin_data.arn
+      && aws_lambda_function.admin.environment[0].variables["TABLE_ARN"] == var.table_arn
+      && aws_lambda_function.admin.environment[0].variables["TABLE_NAME"] == var.table_name
+      && aws_lambda_function.admin.environment[0].variables["BUNDLE_BUCKET"] == "agentic-hr-test-onboarding"
+      && aws_lambda_function.admin.environment[0].variables["REINDEX_MACHINE_ARN"] == var.reindex_state_machine_arn
+    )
+    error_message = "The admin function needs the table, data role, bundle bucket and re-index machine."
   }
 }

@@ -35,3 +35,8 @@ output "api_log_groups" {
     confirm = aws_cloudwatch_log_group.confirm.name
   }
 }
+
+output "admin_function_name" {
+  description = "Name of the HR admin API function."
+  value       = aws_lambda_function.admin.function_name
+}

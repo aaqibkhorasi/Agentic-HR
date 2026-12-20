@@ -107,6 +107,9 @@ module "api" {
   table_arn          = module.data.table_arn
   kms_key_arn        = module.data.kms_key_arn
 
+  bundle_bucket_name        = module.workflows.onboarding_bucket_name
+  reindex_state_machine_arn = module.workflows.reindex_policy_state_machine_arn
+
   # Built by make build.
   tools_zip_path = "${path.root}/../../../dist/tools.zip"
 }
@@ -125,6 +128,7 @@ module "observability" {
 
   offboard_employee_state_machine_arn = module.workflows.offboard_employee_state_machine_arn
   offboard_tenant_state_machine_arn   = module.workflows.offboard_tenant_state_machine_arn
+  reindex_state_machine_arn           = module.workflows.reindex_policy_state_machine_arn
   price_in_micro_usd_per_1k           = var.price_in_micro_usd_per_1k
   price_out_micro_usd_per_1k          = var.price_out_micro_usd_per_1k
   alarm_email                         = var.alarm_email
@@ -132,6 +136,7 @@ module "observability" {
     values(module.agent.function_names),
     [
       module.api.inbox_function_name,
+      module.api.admin_function_name,
       module.api.confirm_function_name,
       module.auth.pre_token_function_name,
       module.workflows.hold_function_name,
@@ -140,6 +145,7 @@ module "observability" {
       module.workflows.onboarding_steps_function_name,
       module.workflows.offboard_employee_function_name,
       module.workflows.offboard_tenant_function_name,
+      module.workflows.reindex_policy_function_name,
       module.workflows.event_publisher_function_name,
       module.workflows.calendar_function_name,
     ],

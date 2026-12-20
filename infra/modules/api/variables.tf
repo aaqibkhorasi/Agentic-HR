@@ -61,3 +61,13 @@ variable "tools_zip_path" {
   description = "Path to dist/tools.zip (built by make build); the inbox handler is in it."
   type        = string
 }
+
+variable "bundle_bucket_name" {
+  description = "Onboarding bundle bucket; the admin API puts tenants/<tenant>/handbook.md there."
+  type        = string
+}
+
+variable "reindex_state_machine_arn" {
+  description = "ARN of the policy re-index state machine the admin API starts and lists."
+  type        = string
+}

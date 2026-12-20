@@ -44,6 +44,11 @@ variable "offboard_tenant_state_machine_arn" {
   type        = string
 }
 
+variable "reindex_state_machine_arn" {
+  description = "ARN of the policy re-index state machine."
+  type        = string
+}
+
 variable "price_in_micro_usd_per_1k" {
   description = "Price of 1,000 input tokens in micro-dollars, for the dashboard's cost estimate. Keep equal to the agent module's value."
   type        = number

@@ -92,3 +92,13 @@ output "calendar_function_name" {
   description = "Name of the calendar consumer function."
   value       = aws_lambda_function.calendar.function_name
 }
+
+output "reindex_policy_function_name" {
+  description = "Name of the policy re-index function."
+  value       = aws_lambda_function.reindex.function_name
+}
+
+output "reindex_policy_state_machine_arn" {
+  description = "ARN of the policy re-index state machine."
+  value       = aws_sfn_state_machine.reindex.arn
+}

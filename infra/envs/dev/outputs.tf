@@ -167,3 +167,8 @@ output "pto_event_bus_name" {
   description = "Custom event bus the PTO events are published on."
   value       = module.workflows.pto_event_bus_name
 }
+
+output "reindex_policy_state_machine_arn" {
+  description = "Policy re-index state machine (started by the HR admin API)."
+  value       = module.workflows.reindex_policy_state_machine_arn
+}

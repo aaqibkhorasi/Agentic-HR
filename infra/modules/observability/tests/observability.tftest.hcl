@@ -28,6 +28,7 @@ variables {
   nudge_state_machine_arn             = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-nightly-nudges"
   offboard_employee_state_machine_arn = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-offboard-employee"
   offboard_tenant_state_machine_arn   = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-offboard-tenant"
+  reindex_state_machine_arn           = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-reindex-policy"
   dlq_name                            = "agentic-hr-test-async-dlq"
   price_in_micro_usd_per_1k           = 800
   price_out_micro_usd_per_1k          = 3200
@@ -159,6 +160,11 @@ run "alarms_notify_the_topic_and_ignore_missing_data" {
   assert {
     condition     = aws_cloudwatch_metric_alarm.offboard_employee_failed.dimensions["StateMachineArn"] == var.offboard_employee_state_machine_arn && aws_cloudwatch_metric_alarm.offboard_tenant_failed.dimensions["StateMachineArn"] == var.offboard_tenant_state_machine_arn && aws_cloudwatch_metric_alarm.offboard_tenant_failed.metric_name == "ExecutionsFailed"
     error_message = "offboarding alarms must watch their own machines"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.reindex_failed.metric_name == "ExecutionsFailed" && aws_cloudwatch_metric_alarm.reindex_failed.dimensions["StateMachineArn"] == var.reindex_state_machine_arn && aws_cloudwatch_metric_alarm.reindex_failed.threshold == 0
+    error_message = "the re-index alarm must watch the re-index machine for failed executions"
   }
 
   assert {
