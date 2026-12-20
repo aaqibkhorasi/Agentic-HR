@@ -219,6 +219,19 @@ Since 2026-12-17 `make eval` goes through the chat API instead of calling the ru
 
 With the guardrail on, policy Q&A latency rose from p50 4.5 s / p95 6.3 s to 6.9 s / 10.7 s: each model call in a tool loop is checked on output, and the newest user message on input.
 
+## Releases
+
+The agent version is a short hash of the prompt, the tool roles, the model id and the guardrail (`python -m scripts.agent_version`). It is stamped on every audit record and in the `agent_turn` log. Pull requests run checks and the eval gate in CI; the design is in [How P2 works](docs/architecture.md).
+
+```
+make eval SUITE=policy_qa REPEAT=1   # run a suite on the deployed agent; writes evals/scores/<suite>.json
+python -m evals.gate                 # offline: committed scores match this agent version and meet evals/baseline.json
+make agent-versions                  # stored agent zips: S3 version id, upload time, agent version
+make rollback-agent VERSION=<id>     # run the runtime from an older zip (VERSION=latest clears the pin)
+```
+
+Change the prompt, tool roles, model or guardrail, then run the suites and commit the new score files, or the gate fails. Rollback applies the whole dev stack and leaves the tool Lambdas as they are.
+
 ## Cost
 
 Model cost only, estimated from the tokens each turn used at the Nova Pro on-demand prices the agent is configured with: 800 micro-dollars per 1,000 input tokens and 3,200 per 1,000 output tokens (1 USD = 1,000,000 micro-dollars). The agent adds every turn to the tenant's Usage item (`TENANT#<t>#USAGE#<yyyy-mm>` / `DAY#<dd>`, UTC), so cost per tenant per day is a table read. Design: [usage and budget diagram](docs/diagrams/usage-and-budget.drawio.png).
