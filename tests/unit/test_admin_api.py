@@ -195,6 +195,17 @@ def test_below_zero_is_refused_with_no_write(table: Any) -> None:
     )
 
 
+def test_hr_cannot_adjust_their_own_balance(table: Any) -> None:
+    response = adjust(employee_id="e002")
+
+    assert response["statusCode"] == 403
+    assert payload(response)["status"] == "SELF_ADJUST"
+    assert adjustments(table) == []
+    items = table.scan()["Items"]
+    assert not [i for i in items if "IDEM" in i["PK"]]
+    assert adjust(employee_id="e005")["statusCode"] == 200  # someone else's is still fine
+
+
 def test_exactly_to_zero_is_allowed(table: Any) -> None:
     start = balance(table, LIAM, "PERSONAL")[0]
     response = adjust(leave_type="PERSONAL", hours=f"-{start // 100}.{start % 100:02d}")
