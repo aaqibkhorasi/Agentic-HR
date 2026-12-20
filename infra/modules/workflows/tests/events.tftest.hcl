@@ -151,6 +151,17 @@ run "publisher_role_is_limited_to_event_claims_and_one_bus" {
   }
 }
 
+run "publisher_role_denies_every_employee_partition" {
+  assert {
+    condition = (
+      [for s in jsondecode(aws_iam_role_policy.publisher.policy).Statement : s.Effect if s.Sid == "NeverTouchEmployeePartitions"][0] == "Deny"
+      && [for s in jsondecode(aws_iam_role_policy.publisher.policy).Statement : s.Action if s.Sid == "NeverTouchEmployeePartitions"][0] == "dynamodb:*"
+      && [for s in jsondecode(aws_iam_role_policy.publisher.policy).Statement : s.Condition["ForAnyValue:StringLike"]["dynamodb:LeadingKeys"] if s.Sid == "NeverTouchEmployeePartitions"][0] == ["TENANT#*#EMP#*"]
+    )
+    error_message = "An explicit Deny on TENANT#*#EMP#* keys for the publisher."
+  }
+}
+
 run "calendar_function_and_data_role_cover_tenant_keys_only" {
   assert {
     condition = (
@@ -171,7 +182,15 @@ run "calendar_function_and_data_role_cover_tenant_keys_only" {
   }
 
   assert {
-    condition     = length([for s in jsondecode(aws_iam_role_policy.calendar_data.policy).Statement : s if try(s.Action[0], "") != "kms:Decrypt" && s.Sid != "KeepCalendarEntries"]) == 0
+    condition = (
+      [for s in jsondecode(aws_iam_role_policy.calendar_data.policy).Statement : s.Action if s.Sid == "CheckEmployeeExists"][0] == ["dynamodb:GetItem"]
+      && [for s in jsondecode(aws_iam_role_policy.calendar_data.policy).Statement : s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] if s.Sid == "CheckEmployeeExists"][0] == ["TENANT#$${aws:PrincipalTag/tenant_id}"]
+    )
+    error_message = "Read the employee item only under the session tenant's own key."
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_role_policy.calendar_data.policy).Statement : s if try(s.Action[0], "") != "kms:Decrypt" && !contains(["KeepCalendarEntries", "CheckEmployeeExists"], s.Sid)]) == 0
     error_message = "The data role has no other table statements."
   }
 
@@ -277,6 +296,14 @@ run "one_webhook_builds_connection_destination_rule_and_target" {
   }
 
   assert {
+    condition = (
+      aws_cloudwatch_event_target.webhook["acme"].input_transformer[0].input_paths["detail"] == "$.detail"
+      && aws_cloudwatch_event_target.webhook["acme"].input_transformer[0].input_template == "<detail>"
+    )
+    error_message = "The webhook body is the event detail only, with no account id."
+  }
+
+  assert {
     condition     = [for s in jsondecode(aws_iam_role_policy.webhook[0].policy).Statement : s.Action] == ["events:InvokeApiDestination"]
     error_message = "The webhook role may only invoke API destinations."
   }
@@ -293,6 +320,20 @@ run "webhook_url_must_be_https" {
     event_webhooks = {
       acme = {
         url                = "http://hooks.example.com/pto"
+        api_key_secret_arn = "arn:aws:secretsmanager:us-east-1:111111111111:secret:acme-hook-key"
+      }
+    }
+  }
+
+  expect_failures = [var.event_webhooks]
+}
+
+run "webhook_tenant_key_must_be_a_valid_tenant_id" {
+  command = plan
+  variables {
+    event_webhooks = {
+      "Bad Tenant" = {
+        url                = "https://hooks.example.com/pto"
         api_key_secret_arn = "arn:aws:secretsmanager:us-east-1:111111111111:secret:acme-hook-key"
       }
     }

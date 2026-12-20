@@ -19,8 +19,15 @@ locals {
     }
   }
 
-  # The calendar consumer writes and deletes calendar entries in employee partitions.
+  # The calendar consumer writes and deletes calendar entries in employee partitions, and
+  # reads the employee item (PK TENANT#<t>) to check the employee still exists. IAM cannot
+  # limit by sort key, so the Python code is the only guard that it touches CAL# items.
   calendar_table_statements = [
+    {
+      Sid      = "CheckEmployeeExists"
+      Action   = ["dynamodb:GetItem"]
+      LeadKeys = ["TENANT#$${aws:PrincipalTag/tenant_id}"]
+    },
     {
       Sid      = "KeepCalendarEntries"
       Action   = ["dynamodb:PutItem", "dynamodb:DeleteItem"]
@@ -54,7 +61,8 @@ resource "aws_iam_role" "publisher" {
 }
 
 # A stream batch spans tenants, so the publisher uses its own role on the table. It can
-# write and delete only the event claim items (TENANT#<t>#EVENT).
+# read and write only the event claim items (TENANT#<t>#EVENT). The wildcard also matches an
+# employee partition whose id is EVENT, so an explicit Deny covers every employee partition.
 resource "aws_iam_role_policy" "publisher" {
   name = "least-privilege"
   role = aws_iam_role.publisher.id
@@ -76,6 +84,15 @@ resource "aws_iam_role_policy" "publisher" {
         Condition = {
           Null                      = { "dynamodb:LeadingKeys" = "false" }
           "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["TENANT#*#EVENT"] }
+        }
+      },
+      {
+        Sid      = "NeverTouchEmployeePartitions"
+        Effect   = "Deny"
+        Action   = "dynamodb:*"
+        Resource = var.table_arn
+        Condition = {
+          "ForAnyValue:StringLike" = { "dynamodb:LeadingKeys" = ["TENANT#*#EMP#*"] }
         }
       },
       {
@@ -388,6 +405,12 @@ resource "aws_cloudwatch_event_target" "webhook" {
   target_id      = "webhook"
   arn            = aws_cloudwatch_event_api_destination.webhook[each.key].arn
   role_arn       = aws_iam_role.webhook[0].arn
+
+  # Send only the event detail: no account id, region or bus internals.
+  input_transformer {
+    input_paths    = { detail = "$.detail" }
+    input_template = "<detail>"
+  }
 
   retry_policy {
     maximum_retry_attempts       = 3

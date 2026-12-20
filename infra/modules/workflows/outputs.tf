@@ -64,12 +64,12 @@ output "offboard_tenant_state_machine_arn" {
 }
 
 output "async_dlq_name" {
-  description = "Name of the dead-letter queue for the approval pipe and the nightly nudge schedule."
+  description = "Name of the dead-letter queue for the approval pipe, the nightly nudge schedule and the PTO events."
   value       = aws_sqs_queue.async_dlq.name
 }
 
 output "async_dlq_arn" {
-  description = "ARN of the dead-letter queue for the approval pipe and the nightly nudge schedule."
+  description = "ARN of the dead-letter queue for the approval pipe, the nightly nudge schedule and the PTO events."
   value       = aws_sqs_queue.async_dlq.arn
 }
 

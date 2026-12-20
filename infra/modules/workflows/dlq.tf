@@ -1,6 +1,7 @@
 # One dead-letter queue for the async hops that can drop work silently: the pipe from
-# the table stream to the approval machine, and the nightly nudge schedule. A message
-# here means a record or a start was given up on after its retries. Replay is manual.
+# the table stream to the approval machine, the nightly nudge schedule, the event publisher's
+# stream mapping, and the PTO event rules (calendar and webhooks). A message here means a
+# record, a start or an event was given up on after its retries. Replay is manual (README).
 
 resource "aws_sqs_queue" "async_dlq" {
   name                      = "${var.name_prefix}-async-dlq"
