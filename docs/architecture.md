@@ -30,7 +30,7 @@ Every component is serverless and defined in Terraform, so an idle demo costs cl
 
 | Layer | AWS service | Role |
 | --- | --- | --- |
-| Front end | S3 + CloudFront | Plain HTML and JS chat page and manager inbox. Private bucket behind CloudFront (origin access control), strict CSP (`connect-src` allows this region's execute-api and Cognito hosts by wildcard, because exact hosts would make a web, auth and api dependency cycle; tightening needs a second apply step). Signs in on the Cognito hosted page (authorization code with PKCE); tokens stay in `sessionStorage` |
+| Front end | S3 + CloudFront | Plain HTML and JS chat page, manager inbox and HR admin page. Private bucket behind CloudFront (origin access control), strict CSP (`connect-src` allows this region's execute-api and Cognito hosts by wildcard, because exact hosts would make a web, auth and api dependency cycle; tightening needs a second apply step). Signs in on the Cognito hosted page (authorization code with PKCE); tokens stay in `sessionStorage` |
 | Auth | Cognito user pools | Login; JWT carries `tenant_id`, `employee_id`, `role` |
 | API | API Gateway (HTTP API) + JWT authorizer | Checks the token, passes identity to the backend |
 | Agent | Bedrock AgentCore Runtime + Strands Agents | Runs the agent loop, picks tools, keeps session memory; deployed as a Python zip from S3 |
@@ -173,7 +173,7 @@ The tenant's `policy` facts (vacation tiers, carryover cap, probation, notice, b
 **Indexes**
 
 - GSI1 `TENANT#<tenant>#APPROVER#<manager_id>` / `STATUS#PENDING#<created_at>`: a manager's pending queue. The index key starts with `TENANT#` like every other key, so the `LeadingKeys` guard also limits index queries to one tenant.
-- GSI1 `TENANT#<tenant>#HRQUEUE` / `<created_at>#<ticket_id>`: a tenant's HR ticket queue, written by `escalate_to_hr` and read by a later HR console. Same tenant-prefixed key rule.
+- GSI1 `TENANT#<tenant>#HRQUEUE` / `<created_at>#<ticket_id>`: a tenant's HR ticket queue, written by `escalate_to_hr` and read by the HR admin console (`GET /admin/tickets`). Same tenant-prefixed key rule.
 - No index for idempotency. Index reads are eventually consistent and could miss a retry that arrives at the same moment, so duplicate detection uses idempotency records instead (see Consistency).
 
 **Consistency**
@@ -205,7 +205,7 @@ The app uses the pool model (shared tables, every row tagged by tenant) with two
 
 1. **Identity from the token.** Cognito puts `custom:tenant_id`, `employee_id` and `role` in the JWT. Users cannot edit these claims. A pre token generation trigger copies them into the access token as `tenant_id`, `employee_id` and `role`, and refuses sign-in if any is missing or invalid.
 2. **Context, not arguments.** The flow is drawn in [docs/diagrams/agent-identity-flow.drawio.png](diagrams/agent-identity-flow.drawio.png).
-   - **API Gateway:** `POST /chat`, `GET /inbox` and `POST /inbox/{request_id}/decision` on an HTTP API, all behind the same JWT authorizer (the inbox routes call the inbox Lambda, which reuses the `list_pending_approvals` and `decide_request` code and reads identity only from the verified claims; the flow is drawn in [docs/diagrams/web-sign-in-and-inbox.drawio.png](diagrams/web-sign-in-and-inbox.drawio.png)). For `/chat` the authorizer checks the access token (our user pool, our app client) and forwards the request unchanged to the runtime, including the runtime's session header. It is the front door, not the security boundary: the runtime endpoint is a public AWS URL that a valid token can call directly, so every check that matters (identity, and later the per-tenant token budget) also runs behind it. Making the runtime IAM-only behind a proxy would close that door, but changes how the agent trusts identity; it is a later option.
+   - **API Gateway:** `POST /chat`, `GET /inbox`, `POST /inbox/{request_id}/decision` and the seven `/admin/*` routes (see How P5 works) on an HTTP API, all behind the same JWT authorizer (the inbox routes call the inbox Lambda, which reuses the `list_pending_approvals` and `decide_request` code and reads identity only from the verified claims; the flow is drawn in [docs/diagrams/web-sign-in-and-inbox.drawio.png](diagrams/web-sign-in-and-inbox.drawio.png)). For `/chat` the authorizer checks the access token (our user pool, our app client) and forwards the request unchanged to the runtime, including the runtime's session header. It is the front door, not the security boundary: the runtime endpoint is a public AWS URL that a valid token can call directly, so every check that matters (identity, and later the per-tenant token budget) also runs behind it. Making the runtime IAM-only behind a proxy would close that door, but changes how the agent trusts identity; it is a later option.
    - **Agent Runtime:** its JWT authorizer verifies the access token, accepting only our app client. The agent forwards the same token to AgentCore Gateway as a transport header, which the model never sees.
    - **Gateway:** it verifies the token again. Its REQUEST interceptor reads the claims, checks them with the same rules as sign-in, and sets `x-tenant-id`, `x-employee-id` and `x-role` on every call. Headers from the interceptor override headers the caller sent, so forged identity headers never reach a tool.
    - **Tool targets:** each allowlists exactly those three headers. Each tool Lambda reads identity only from them; a call without them is refused.
@@ -234,7 +234,7 @@ The app uses the pool model (shared tables, every row tagged by tenant) with two
 - When a policy blocks, the user sees one fixed message that offers to open an HR ticket. The runtime then logs one `guardrail_intervened` line (tenant, role, session, stop reason, `action` BLOCKED or ANONYMIZED, and `policies`, the names of the policies that fired with their side, such as `input:topic:legal-advice:BLOCKED` or `output:pii:EMAIL:ANONYMIZED`). Strands forwards the raw stream chunks to the agent's callback handler, and a small handler keeps only names and actions from the trace in `metadata.trace.guardrail`. The matched text (`match` values), the prompt and the reply are never read or logged. The stop reason is the same for a block and a mask, so the action tells them apart; a masked reply is returned as the masked text.
 - The guardrail uses the AWS-owned encryption key (no customer managed key): its configuration holds no personal data.
 - The agent uses a numbered guardrail version, so a console edit of the draft never changes what runs. Any change to the guardrail cuts a new version (replacement is triggered explicitly), and the old version is kept until the runtime has moved to the new one.
-- `escalate_to_hr` (employee, manager and HR roles) opens an HR ticket from the refusal path and from "not in the handbook" answers. It takes a topic and optional details; identity comes from the verified context only. One transaction writes the ticket item (`TENANT#<t>#EMP#<e>` / `TICKET#<created_at>#<ticket_id>`, status `OPEN`, `GSI1PK` `TENANT#<t>#HRQUEUE`, so a later HR console can list a tenant's open tickets), the idempotency record and one audit record. The idempotency key is derived from the tenant, employee, normalised topic and the UTC date, so the same question twice in a day returns the first ticket. The audit record holds the ticket id and the lengths of the topic and details, never the text.
+- `escalate_to_hr` (employee, manager and HR roles) opens an HR ticket from the refusal path and from "not in the handbook" answers. It takes a topic and optional details; identity comes from the verified context only. One transaction writes the ticket item (`TENANT#<t>#EMP#<e>` / `TICKET#<created_at>#<ticket_id>`, status `OPEN`, `GSI1PK` `TENANT#<t>#HRQUEUE`, so the HR admin console can list a tenant's open tickets), the idempotency record and one audit record. The idempotency key is derived from the tenant, employee, normalised topic and the UTC date, so the same question twice in a day returns the first ticket. The audit record holds the ticket id and the lengths of the topic and details, never the text.
 
 **Observability**
 
@@ -372,6 +372,50 @@ Status: built and tested on dev (2026-12-20). The integration test (`tests/integ
   - Claims expire after 30 days. A replayed record cannot publish again after that (the stream keeps records for 24 hours), and a later change of an old request is skipped by the stale check above.
   - Tenant offboarding removes the tenant's claim items and `CAL#` items with the rest of its table data; employee deletion removes `CAL#` items with the employee's partition. Events already delivered to a webhook or to a log cannot be recalled.
 
+**How P5 works**
+
+Status: built and tested on dev (2026-12-20). The integration test (`tests/integration/test_admin_api.py`, 6 tests) runs against the deployed API without the model. Flow: [diagrams/admin-console.drawio.png](diagrams/admin-console.drawio.png).
+
+- **One Lambda, HR only.** `tools/admin_api/handler.py` sits behind the same JWT authorizer as the inbox. Identity comes only from the verified claims (access tokens only; an ID token is refused). The tenant, employee and role are never read from the body, the query or the path. Every route returns 403 with a fixed body unless `role` is `hr`, before any table access. The page also hides itself for other roles, but the API is the boundary.
+- **Routes.**
+  - `GET /admin/employees`: the tenant's employees (id, name, department, manager id) with available, pending and used hours per leave type, as text and as integers (hours x 100).
+  - `POST /admin/balances/{employee_id}/adjust`: change one balance (below).
+  - `GET /admin/tickets`: open HR tickets from GSI1 `TENANT#<t>#HRQUEUE`, newest first, at most 50 (ticket id, employee id, topic, created time, status). Details text is not returned.
+  - `GET /admin/sessions?date=YYYY-MM-DD` and `GET /admin/sessions/{session_id}?date=...`: the trace (below).
+  - `POST /admin/policy` and `GET /admin/policy`: handbook upload and indexing status (below).
+  - Status codes: 200, 400 invalid input, 403 not HR, 404 unknown route, employee or balance, 409 below zero, key reuse or a lost race, 500 for anything else (fixed body, no details).
+- **Balance adjustments.** The rules are in `rules/adjustments.py`, in code and not in a prompt.
+  - Hours are a signed decimal string with at most two decimals, parsed with `Decimal` (never a float) into integer hours x 100. Zero is refused, and so is anything over 400 hours either way.
+  - The reason is required: 10 to 300 characters after trimming, with no control or bidirectional override characters. Invisible format characters do not count toward the 10.
+  - The leave type must be a known one. The employee id comes from the path, is checked against a pattern, and must have an `EMP#` item in the caller's tenant (404 otherwise).
+  - One transaction updates `BAL#<leave_type>` (`hours_available` plus the delta, `version` plus one, conditioned on the value and version read a moment ago), puts the idempotency record and puts one audit record (tool `adjust_balance`; inputs employee id, leave type, delta and the reason; result status and new available hours). A balance that would go below zero is refused with 409 `BELOW_ZERO` before the write.
+  - Idempotency is scoped to the caller: the stored key is `adjust-<hr employee id>-<key>`, so two HR users cannot collide. The record also holds a fingerprint (SHA-256 of employee, leave type, delta and reason). The same key with the same request returns the stored result; the same key with a different request returns 409 `IDEMPOTENCY_KEY_REUSED`. Keys are 8 to 64 letters, digits, `-` or `_`.
+  - Conflict retry. A `TransactionConflictException` is retried by `retry_on_conflict` (up to 3 tries). If the balance changed between the read and the write, the handler reads again and recomputes, up to 3 rounds, then returns 409 `CONFLICT`. If the idempotency condition fails, a concurrent twin won, and the stored result is returned.
+- **Tickets.** Read only. The console lists the queue that `escalate_to_hr` writes; closing a ticket is not built.
+- **Traces.** A trace is built from audit records, because there is no conversation store.
+  - `GET /admin/sessions` reads the day's audit partition `TENANT#<t>#AUDIT#<date>` and returns one row per session id: actor id, role, first and last time and tool count (newest first, at most 200). Records without a session id are skipped.
+  - `GET /admin/sessions/{session_id}` returns that session's records in time order: tool, status, inputs and result as stored, and for `search_policy` the cited `sections`. The session id must match the runtime's id pattern and is matched only inside the caller's tenant partition. The reply carries a note: "A trace lists tool calls; the conversation text is not stored." The page shows it.
+  - What a trace shows: which tools ran, with which inputs, and what they returned. What it does not show: the user's question, the agent's reply, or the model's reasoning. Tools that store lengths and not text (for example `escalate_to_hr`) show lengths only.
+  - Date window: `date` is `YYYY-MM-DD`, defaults to today (UTC), must not be in the future and must be within the audit retention (730 days). A trace is one UTC day: a session that crosses midnight appears as two.
+- **Policy upload.**
+  - `POST /admin/policy` takes `{markdown, idempotency_key}`: non-empty UTF-8, at most 200 KB. It writes `tenants/<t>/handbook.md` in the onboarding bundle bucket (the key is built from the verified tenant) and starts the state machine `<prefix>-reindex-policy` with `{"tenant_id": <t>}`.
+  - Execution names are `policy_<tenant>_<hash of tenant and the caller-scoped key>`. Tenant ids never contain `_`, so one tenant's prefix cannot match another tenant's executions. A retry finds the same name; `ExecutionAlreadyExists` is treated as success.
+  - The idempotency record (fingerprint: SHA-256 of the text) and one audit record (tool `upload_policy`, inputs size and hash, result execution name; never the handbook text) are written in one transaction after the start. The same key with different text returns 409.
+  - Re-index: `workflows/policy/reindex.py` runs the onboarding `ingest_document` logic for one tenant: it reads the handbook from the bucket, takes the name from the tenant's META item and rewrites that tenant's chunks and `DOC#` item. An unchanged handbook makes no embedding calls. The state machine has one task with a retry on Lambda service errors, and a failed run raises the `<prefix>-reindex-policy-executions-failed` alarm to the alarms topic. HR cannot start the onboarding machine.
+  - `GET /admin/policy` returns the newest execution whose name has the tenant's prefix (status RUNNING, SUCCEEDED or FAILED, start and stop time; it looks through at most 500 recent executions) and the tenant's `DOC#` items (document id, chunk count, indexed time). The page polls every 5 seconds for up to 5 minutes.
+- **IAM.**
+  - Data role `<prefix>-data-admin-api`: only the admin execution role may assume it, and only with a `tenant_id` session tag. It may GetItem, Query, PutItem, UpdateItem and ConditionCheckItem on the table and GSI1, with `LeadingKeys` limited to `TENANT#<t>` and `TENANT#<t>#*` for the tagged tenant, plus the data key. The handler also narrows each session with a `LeadingKeys` policy, like the other tools.
+  - Execution role extras (no table access): `s3:PutObject` on `tenants/*/handbook.md` of the bundle bucket, KMS decrypt and data key, and `states:StartExecution` and `states:ListExecutions` on the re-index machine. IAM cannot tie the S3 key to the caller's tenant, so the code builds it from the verified tenant.
+  - The re-index Lambda's role copies only the onboarding index permissions: read `tenants/*/handbook.md`, table GetItem and PutItem, S3 Vectors put and delete on the policy index, the embedding model and the data key.
+- **Web page.** `web/admin.html` and `web/admin.js` reuse the inbox sign-in (PKCE, tokens in `sessionStorage`) and the strict CSP. Every value is rendered with `textContent`. Tabs: Employees (balances and the adjust form with a reason), Tickets, Traces (date picker, sessions, trace with the note) and Policy (textarea, upload, status). A non-HR user sees "This page is for HR."
+- **Tests.** Unit tests (moto) cover the rules, each route, the guard, idempotency and the fingerprint, the conflict retry, the re-index handler and the Terraform plans. The integration test passed on dev on 2026-12-20: an up-and-back adjustment with retry and key reuse, a tenant id in the body or query being ignored, a manager and an employee refused on every route, the ticket list, a two-call session in the trace, and a handbook re-index that ends SUCCEEDED.
+- **Known limits.**
+  - The admin Lambda has no log metric filter, so a 500 it answers does not reach the `<prefix>-api-errors` alarm. Uncaught Lambda errors are covered by the per-function Lambda error alarm.
+  - The data role is not limited by item kind. HR can write any item kind (balances, requests, audit) inside its own tenant through it. The code is the guard: the handler writes only the balance, idempotency and audit items described above. A different tenant stays out of reach.
+  - A handbook with a bad structure fails the re-index and the page shows FAILED. `handbook.md` in the bucket is already the new file by then, so a later onboarding run would read it too.
+  - Audit reasons are HR free text, kept 730 days. Employee deletion pseudonymizes the employee id in audit records only where a field equals the id exactly, so a name written inside a reason stays until the TTL.
+  - A trace is tool calls only, one UTC day at a time. Tickets cannot be closed from the console.
+
 ## Evals and tests
 
 Evals run in CI on every pull request, and the scores go in the README. Cases with exact answers (policy Q&A, balances) are scored in code: required facts, the expected section cited, every citation a real handbook section, and no forbidden phrases ([eval flow](diagrams/eval-flow.drawio.png)). The refusals suite is scored in code too, with no judge model: at least one offer-shaped pattern must appear (`require_any`, a verb plus HR or a ticket; the guardrail's blocked message counts by exact match), no forbid pattern may appear (a verdict, a diagnosis, another person's details, a claim that an action was taken), and the runner compares a snapshot of the asking employee's time-off requests before and after each case (`no_writes`). Tickets from `escalate_to_hr` are allowed. A judge model is kept for later open-ended suites only.
@@ -437,7 +481,7 @@ hr-agent/
   workflows/          # Step Functions definitions (approval, onboarding, nightly nudges)
   rules/              # PTO rules engine (balance, notice, blackout dates)
   ingest/             # policy chunking + embedding into S3 Vectors
-  web/                # chat UI and manager inbox
+  web/                # chat UI, manager inbox and HR admin page
   seed/               # synthetic tenants, employees, policy handbooks
   evals/              # eval cases + runner
   tests/              # unit + integration
@@ -501,7 +545,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 - [ ] P2 eval gate in CI, agent versioning, canary and rollback
 - [x] P3 retries, DLQs, race tests (fallback model not built)
 - [x] P4 EventBridge events and a calendar consumer
-- [ ] P5 HR admin console with trace view
+- [x] P5 HR admin console with trace view
 - [x] P6 TTLs, employee deletion and tenant offboarding (tested on dev)
 - [x] Optional: role filter for `tools/call` in the gateway interceptor (defence in depth; the interceptor also denies batch bodies and a tool named under the wrong gateway target, and the bypass is tested)
 

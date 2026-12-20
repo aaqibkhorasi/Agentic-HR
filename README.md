@@ -61,6 +61,17 @@ make tf-backend ENV=dev                  # write infra/envs/dev/backend.hcl
 make tf-init ENV=dev                     # connect dev to the bucket
 ```
 
+## HR admin console
+
+Open `admin.html` on the site (the nav bar has an "HR admin" link) and sign in as an HR user. In the demo tenant that is `priya.raman@acme.example` (same demo password as above); other roles see "This page is for HR." and the API refuses them anyway.
+
+- **Employees.** Each person's available, pending and used hours per leave type. The form changes one balance by a signed number of hours (up to 400, two decimals) and needs a reason of 10 to 300 characters. The change and the reason are written to the audit log. A balance cannot go below zero.
+- **Tickets.** Open HR tickets from the agent's refusals and "not in the handbook" answers, newest first.
+- **Traces.** Pick a day (UTC), pick a session, and see the tools the HR agent called, their inputs and results, and the policy sections it cited. A trace shows tool calls only. The conversation text is not stored.
+- **Policy.** Paste a handbook in Markdown (up to 200 KB) and upload it. A re-index starts and the page shows RUNNING, SUCCEEDED or FAILED and the indexed documents.
+
+How it works: [HR admin console flow](docs/diagrams/admin-console.drawio.png) and "How P5 works" in [docs/architecture.md](docs/architecture.md).
+
 ## Onboard a tenant
 
 A tenant bundle lives in `seed/tenants/<tenant>/` (`tenant.json`, `employees.json`, `handbook.md`). The onboarding workflow validates it, writes the records, creates the Cognito users and group, indexes the handbook, sets the budget and activates the tenant. It is safe to run again: employee and tenant records are updated from the bundle, but balances are created once and never overwritten, so live leave hours survive a rerun.

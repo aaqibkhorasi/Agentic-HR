@@ -1,0 +1,31 @@
+flowchart TB
+    page["Admin page admin.html<br/>sign in with PKCE, access token in sessionStorage<br/>tabs: Employees, Tickets, Traces, Policy"]
+    authz["API Gateway JWT authorizer<br/>access token only"]
+    lam["Admin Lambda<br/>identity from claims only<br/>role is not hr: 403, fixed body"]
+    data["Tenant data role<br/>LeadingKeys: TENANT#t and TENANT#t#*"]
+    tbl[("DynamoDB table")]
+    adj["Adjust balance<br/>hours: decimal, 2 places, not 0, at most 400<br/>reason: 10 to 300 characters<br/>key scoped to the HR user, fingerprint, 409 on reuse"]
+    tx["One transaction<br/>update BAL# (not below zero, version + 1)<br/>idempotency record<br/>audit record with the reason<br/>retry on conflict, 3 tries"]
+    read["Employees and tickets<br/>EMP# and BAL# items, GSI1 HRQUEUE"]
+    trace["Traces<br/>read the day's audit partition AUDIT#date<br/>group by session id, show tool, inputs, result, sections<br/>no conversation text is stored"]
+    up["Upload handbook<br/>markdown, at most 200 KB"]
+    s3[("Bundle bucket<br/>tenants/t/handbook.md")]
+    sm["State machine prefix-reindex-policy<br/>execution name policy_tenant_hash"]
+    idx["Re-index Lambda<br/>same ingest as onboarding, one tenant"]
+    vec[("S3 Vectors policy index<br/>DOC# items")]
+    status["GET /admin/policy<br/>latest execution of this tenant, DOC# items<br/>page polls every 5 seconds"]
+    alarm[/"Alarm reindex-policy-executions-failed"/]
+
+    page --> authz --> lam
+    lam --> data --> tbl
+    lam --> read
+    lam --> adj --> tx --> tbl
+    lam --> trace
+    lam --> up
+    up --> s3
+    up -- start --> sm --> idx
+    idx --> vec
+    idx --> tbl
+    sm -- failed --> alarm
+    lam --> status
+    status -.-> sm
