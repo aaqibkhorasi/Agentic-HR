@@ -50,7 +50,11 @@ def request_item(status: str, pk: str = "TENANT#acme#EMP#e001", **extra: Any) ->
 
 def record(kind: str, item: dict[str, Any], rid: str = "1") -> dict[str, Any]:
     image = {k: SER.serialize(v) for k, v in item.items()}
-    return {"eventID": rid, "eventName": kind, "dynamodb": {"NewImage": image}}
+    return {
+        "eventID": f"event-{rid}",
+        "eventName": kind,
+        "dynamodb": {"NewImage": image, "SequenceNumber": rid},
+    }
 
 
 @pytest.mark.parametrize(

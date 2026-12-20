@@ -132,7 +132,8 @@ def process(
 ) -> dict[str, Any]:
     failures: list[dict[str, str]] = []
     for record in records:
-        record_id = str(record.get("eventID", ""))
+        # A stream batch reports a failed record by its sequence number, not its event id.
+        record_id = str((record.get("dynamodb") or {}).get("SequenceNumber", ""))
         try:
             found = event_for(record)
             if found is None:
