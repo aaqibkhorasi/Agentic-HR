@@ -11,6 +11,10 @@ comes from the new image only:
 Everything else is ignored. To publish once per transition the Lambda records a claim
 PK TENANT#<t>#EVENT, SK <request_id>#<detail-type> with a conditional put (expires_at 30
 days) after the bus accepts the event. An existing claim means the event is already published.
+The claim expires, so a later change of an old request (for example a rewrite when a manager is
+deleted) would look like a new transition. A transition whose stamp is more than a day older than
+the stream record is stale and is skipped (pto_event_stale); a first publication is never that old
+because the stream drops records after an hour.
 If the publish fails nothing is claimed and the record is reported as failed, so the stream
 retries it and finally sends it to the dead-letter queue. A crash after the publish and
 before the claim repeats the event on retry: delivery is at least once, so consumers must be
@@ -25,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from datetime import UTC, datetime
 from typing import Any, Final
 
 import boto3
@@ -36,6 +41,7 @@ from tools.shared.tenant_data import valid_tenant_id
 
 SOURCE: Final = "agentic-hr.pto"
 CLAIM_TTL_SECONDS: Final = 30 * 24 * 3600
+STALE_AFTER_SECONDS: Final = 24 * 3600
 
 _DESERIALIZER: Final = TypeDeserializer()
 _TRANSITIONS: Final = {
@@ -87,6 +93,21 @@ def event_for(record: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
         "occurred_at": str(item[stamp]),
     }
     return detail_type, detail
+
+
+def is_stale(record: dict[str, Any], occurred_at: str) -> bool:
+    """True when the transition stamp is over a day older than the stream record.
+
+    If either time is missing or unreadable the record is not stale (publish as usual).
+    """
+    try:
+        created = float(record["dynamodb"]["ApproximateCreationDateTime"])
+        stamp = datetime.fromisoformat(occurred_at)
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=UTC)
+        return created - stamp.timestamp() > STALE_AFTER_SECONDS
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
 
 
 def _claim_key(detail_type: str, detail: dict[str, Any]) -> dict[str, str]:
@@ -143,6 +164,9 @@ def process(
             if found is None:
                 continue
             detail_type, detail = found
+            if is_stale(record, detail["occurred_at"]):
+                log_event("pto_event_stale", tenant_id=detail["tenant_id"], detail_type=detail_type)
+                continue
             published = publish_record(table, events, bus_name, detail_type, detail, now)
             log_event(
                 "pto_event_published" if published else "pto_event_duplicate",

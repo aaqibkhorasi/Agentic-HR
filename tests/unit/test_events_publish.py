@@ -58,6 +58,11 @@ def record(kind: str, item: dict[str, Any], rid: str = "1") -> dict[str, Any]:
     }
 
 
+def with_time(rec: dict[str, Any], value: Any) -> dict[str, Any]:
+    rec["dynamodb"]["ApproximateCreationDateTime"] = value
+    return rec
+
+
 @pytest.mark.parametrize(
     ("kind", "status", "detail_type", "stamp"),
     [
@@ -117,7 +122,7 @@ def test_repeated_modify_publishes_once(table: Any) -> None:
     assert claims[0]["expires_at"] == NOW + 30 * 24 * 3600
 
 
-def test_publish_failure_frees_claim_and_reports(table: Any) -> None:
+def test_publish_failure_claims_nothing_and_reports(table: Any) -> None:
     rec = record("MODIFY", request_item("APPROVED"), rid="seq-9")
     out = process(table, FakeEvents(fail=True), "bus", [rec], NOW)
     assert out == {"batchItemFailures": [{"itemIdentifier": "seq-9"}]}
@@ -154,3 +159,75 @@ def test_claim_write_failure_after_publish_repeats_never_loses(
     assert len(events.entries) == 2  # at least once: the retry publishes again
     assert process(table, events, "bus", [rec], NOW) == {"batchItemFailures": []}
     assert len(events.entries) == 2  # claimed now: no third publish
+
+
+class RejectingEvents(FakeEvents):
+    def put_events(self, Entries: list[dict[str, Any]]) -> dict[str, Any]:  # noqa: N803
+        return {"FailedEntryCount": 1, "Entries": [{"ErrorCode": "ThrottlingException"}]}
+
+
+class FailOnceEvents(FakeEvents):
+    """Rejects the first call only."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls = 0
+
+    def put_events(self, Entries: list[dict[str, Any]]) -> dict[str, Any]:  # noqa: N803
+        self.calls += 1
+        if self.calls == 1:
+            raise RuntimeError("bus down")
+        return super().put_events(Entries)
+
+
+def test_rejected_entry_is_a_failure_and_not_claimed(table: Any) -> None:
+    rec = record("MODIFY", request_item("APPROVED"), rid="seq-5")
+    out = process(table, RejectingEvents(), "bus", [rec], NOW)
+    assert out == {"batchItemFailures": [{"itemIdentifier": "seq-5"}]}
+    assert items_with_prefix(table, "TENANT#acme#EVENT") == []
+
+
+def test_mixed_batch_reports_only_the_failing_record(table: Any) -> None:
+    events = FailOnceEvents()
+    first = record("MODIFY", request_item("APPROVED"), rid="seq-1")
+    other = request_item("CANCELLED", pk="TENANT#acme#EMP#e002", request_id="r2")
+    second = record("MODIFY", other, rid="seq-2")
+    out = process(table, events, "bus", [first, second], NOW)
+    assert out == {"batchItemFailures": [{"itemIdentifier": "seq-1"}]}
+    assert [e["DetailType"] for e in events.entries] == ["PTOCancelled"]
+
+
+# The stamps in request_item are 2026-12-02 (decided) and 2026-12-03 (cancelled).
+DECIDED = 1_796_205_600  # 2026-12-02T10:00:00Z
+
+
+def test_stale_transition_is_skipped(table: Any) -> None:
+    events = FakeEvents()
+    rec = with_time(record("MODIFY", request_item("APPROVED")), DECIDED + 40 * 24 * 3600)
+    assert process(table, events, "bus", [rec], NOW) == {"batchItemFailures": []}
+    assert events.entries == []
+    assert items_with_prefix(table, "TENANT#acme#EVENT") == []
+
+
+def test_fresh_transition_is_published(table: Any) -> None:
+    events = FakeEvents()
+    rec = with_time(record("MODIFY", request_item("APPROVED")), DECIDED + 3600)
+    process(table, events, "bus", [rec], NOW)
+    assert len(events.entries) == 1
+
+
+@pytest.mark.parametrize("value", [None, "not-a-number", "missing"])
+def test_missing_or_unreadable_record_time_publishes(table: Any, value: Any) -> None:
+    events = FakeEvents()
+    rec = record("MODIFY", request_item("APPROVED"))
+    if value != "missing":
+        with_time(rec, value)
+    process(table, events, "bus", [rec], NOW)
+    assert len(events.entries) == 1
+
+
+def test_unreadable_stamp_publishes(table: Any) -> None:
+    events = FakeEvents()
+    rec = with_time(record("MODIFY", request_item("APPROVED", decided_at="garbage")), DECIDED)
+    process(table, events, "bus", [rec], NOW)
+    assert len(events.entries) == 1
