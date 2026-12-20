@@ -48,7 +48,7 @@
     "Refused": {
       "Type": "Fail",
       "Error": "OffboardingRefused",
-      "Cause": "The request was refused; nothing was changed."
+      "CausePath": "$.reason"
     },
     "NotVerified": {
       "Type": "Fail",

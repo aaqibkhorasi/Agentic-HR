@@ -93,15 +93,17 @@ build:
 # the execution fails when the report is not verified or the request is refused.
 #   make offboard-employee TENANT=acme EMPLOYEE=e0007
 #   make offboard-tenant TENANT=demo CONFIRM=demo
+# The ids reach the script as environment variables and arguments, never inside a shell or
+# JSON string; the script validates them before it calls AWS.
+export TENANT EMPLOYEE CONFIRM
+
 offboard-employee:
-	@test -n "$(TENANT)" -a -n "$(EMPLOYEE)" || (echo 'usage: make offboard-employee TENANT=<tenant_id> EMPLOYEE=<employee_id>' && exit 2)
-	@machine=$$(terraform -chdir=infra/envs/dev output -raw offboard_employee_state_machine_arn) && \
-	scripts/run_machine.sh "$$machine" '{"tenant_id": "$(TENANT)", "employee_id": "$(EMPLOYEE)"}'
+	@test -n "$$TENANT" -a -n "$$EMPLOYEE" || (echo 'usage: make offboard-employee TENANT=<tenant_id> EMPLOYEE=<employee_id>' && exit 2)
+	@scripts/run_machine.sh "$$(terraform -chdir=infra/envs/dev output -raw offboard_employee_state_machine_arn)" employee "$$TENANT" "$$EMPLOYEE"
 
 offboard-tenant:
-	@test -n "$(TENANT)" -a -n "$(CONFIRM)" || (echo 'usage: make offboard-tenant TENANT=<tenant_id> CONFIRM=<tenant_id again>' && exit 2)
-	@machine=$$(terraform -chdir=infra/envs/dev output -raw offboard_tenant_state_machine_arn) && \
-	scripts/run_machine.sh "$$machine" '{"tenant_id": "$(TENANT)", "confirm_tenant_id": "$(CONFIRM)"}'
+	@test -n "$$TENANT" -a -n "$$CONFIRM" || (echo 'usage: make offboard-tenant TENANT=<tenant_id> CONFIRM=<tenant_id again>' && exit 2)
+	@scripts/run_machine.sh "$$(terraform -chdir=infra/envs/dev output -raw offboard_tenant_state_machine_arn)" tenant "$$TENANT" "$$CONFIRM"
 
 # Asks the deployed agent a question as a seeded user, through the chat API, for example:
 #   make chat EMAIL=sofia.marquez@acme.example Q="How much vacation can I carry over?"

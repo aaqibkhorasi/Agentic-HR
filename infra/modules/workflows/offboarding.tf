@@ -182,7 +182,7 @@ resource "aws_iam_role_policy" "offboard_tenant" {
       {
         Sid      = "ScanAndDeleteTenantItems"
         Effect   = "Allow"
-        Action   = ["dynamodb:Scan", "dynamodb:BatchWriteItem", "dynamodb:DeleteItem"]
+        Action   = ["dynamodb:Scan", "dynamodb:BatchWriteItem"]
         Resource = var.table_arn
       },
       {
@@ -198,13 +198,17 @@ resource "aws_iam_role_policy" "offboard_tenant" {
       {
         Sid      = "ListBundleBucket"
         Effect   = "Allow"
-        Action   = ["s3:ListBucket", "s3:ListBucketVersions"]
+        Action   = "s3:ListBucketVersions"
         Resource = aws_s3_bucket.onboarding.arn
+        Condition = {
+          StringLike = { "s3:prefix" = ["tenants/*"] }
+        }
       },
       {
-        Sid      = "DeleteTenantBundles"
-        Effect   = "Allow"
-        Action   = ["s3:DeleteObject", "s3:DeleteObjectVersion"]
+        Sid    = "DeleteTenantBundles"
+        Effect = "Allow"
+        # Every delete names a version id, so DeleteObject is not needed.
+        Action   = "s3:DeleteObjectVersion"
         Resource = "${aws_s3_bucket.onboarding.arn}/tenants/*"
       },
       {

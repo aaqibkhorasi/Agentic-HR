@@ -106,7 +106,7 @@ variable "nudge_tenants" {
 }
 
 variable "protected_tenants" {
-  description = "Tenants that tenant offboarding refuses to delete. Required, no default: an empty list is allowed only on purpose."
+  description = "Tenants that tenant offboarding refuses to delete. Required, no default. An empty list makes tenant offboarding refuse every tenant."
   type        = list(string)
 
   validation {

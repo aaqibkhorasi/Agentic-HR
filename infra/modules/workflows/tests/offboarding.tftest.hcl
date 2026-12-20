@@ -109,7 +109,7 @@ run "tenant_role_scans_only_the_table_and_narrows_s3_by_prefix" {
   assert {
     condition = (
       [for s in jsondecode(aws_iam_role_policy.offboard_tenant.policy).Statement : s.Resource if s.Sid == "DeleteTenantBundles"][0] == "arn:aws:s3:::agentic-hr-test-onboarding/tenants/*"
-      && [for s in jsondecode(aws_iam_role_policy.offboard_tenant.policy).Statement : s.Action if s.Sid == "DeleteTenantBundles"][0] == ["s3:DeleteObject", "s3:DeleteObjectVersion"]
+      && [for s in jsondecode(aws_iam_role_policy.offboard_tenant.policy).Statement : s.Action if s.Sid == "DeleteTenantBundles"][0] == "s3:DeleteObjectVersion"
       && [for s in jsondecode(aws_iam_role_policy.offboard_tenant.policy).Statement : s.Resource if s.Sid == "WriteReports"][0] == "arn:aws:s3:::agentic-hr-test-onboarding/offboarding-reports/*"
       && [for s in jsondecode(aws_iam_role_policy.offboard_tenant.policy).Statement : s.Action if s.Sid == "WriteReports"][0] == "s3:PutObject"
       && [for s in jsondecode(aws_iam_role_policy.offboard_tenant.policy).Statement : s.Resource if s.Sid == "ListBundleBucket"][0] == "arn:aws:s3:::agentic-hr-test-onboarding"
@@ -167,9 +167,95 @@ run "both_machines_fail_when_not_verified" {
   }
 }
 
-run "no_schedule_pipe_or_rule_starts_them" {
+run "no_trigger_exists_for_the_machines_or_functions" {
+  # Checked on the module's own source files. A trigger declared in an environment
+  # root (infra/envs) is outside this module and cannot be seen here.
   assert {
-    condition     = !can(regex("aws_scheduler_schedule|aws_pipes_pipe|aws_cloudwatch_event_rule|aws_apigatewayv2|aws_lambda_permission", file("${path.module}/offboarding.tf")))
-    error_message = "offboarding.tf declares no schedule, pipe, event rule, API route or invoke permission: operator start only"
+    condition = alltrue([
+      for f in fileset(path.module, "*.tf") :
+      !can(regex("aws_scheduler_schedule|aws_pipes_pipe|aws_cloudwatch_event_rule|aws_cloudwatch_event_target|aws_apigatewayv2|aws_lambda_permission|aws_lambda_event_source_mapping", file("${path.module}/${f}"))) || !can(regex("offboard", file("${path.module}/${f}")))
+    ])
+    error_message = "no file with a trigger resource may mention the offboarding machines or functions"
+  }
+
+  assert {
+    condition = alltrue([
+      for f in fileset(path.module, "*.tf") :
+      contains(["offboarding.tf", "outputs.tf"], f) || !can(regex("(aws_sfn_state_machine|aws_lambda_function)\\.offboard_", file("${path.module}/${f}")))
+    ])
+    error_message = "only offboarding.tf and outputs.tf may reference the offboarding machines and functions"
+  }
+
+  assert {
+    condition     = !can(regex("states:StartExecution|lambda:InvokeFunction.*offboard", file("${path.module}/offboarding.tf"))) || length(regexall("states:StartExecution", file("${path.module}/offboarding.tf"))) == 0
+    error_message = "offboarding.tf grants no StartExecution"
+  }
+}
+
+run "employee_data_role_trusts_only_its_function_with_a_tenant_tag" {
+  assert {
+    condition = (
+      jsondecode(aws_iam_role.offboard_employee_data.assume_role_policy).Statement[0].Principal.AWS == aws_iam_role.offboard_employee.arn
+      && jsondecode(aws_iam_role.offboard_employee_data.assume_role_policy).Statement[0].Action == ["sts:AssumeRole", "sts:TagSession"]
+      && jsondecode(aws_iam_role.offboard_employee_data.assume_role_policy).Statement[0].Condition.StringLike["aws:RequestTag/tenant_id"] == "?*"
+      && jsondecode(aws_iam_role.offboard_employee_data.assume_role_policy).Statement[0].Condition["ForAllValues:StringEquals"]["aws:TagKeys"] == ["tenant_id"]
+      && length(jsondecode(aws_iam_role.offboard_employee_data.assume_role_policy).Statement) == 1
+    )
+    error_message = "trust: the employee function only, tenant_id tag required, only that tag key"
+  }
+
+  assert {
+    condition = (
+      [for s in jsondecode(aws_iam_role_policy.offboard_employee_data.policy).Statement : s.Resource if s.Sid == "UseDataKey"][0] == var.kms_key_arn
+      && [for s in jsondecode(aws_iam_role_policy.offboard_employee_data.policy).Statement : s.Action if s.Sid == "UseDataKey"][0] == ["kms:Decrypt", "kms:GenerateDataKey"]
+      && [for s in jsondecode(aws_iam_role_policy.offboard_employee_data.policy).Statement : s.Resource if s.Sid == "ReadAndEditTenantData"][0] == var.table_arn
+      && length(jsondecode(aws_iam_role_policy.offboard_employee_data.policy).Statement) == 3
+    )
+    error_message = "employee data role: exactly the table, GSI1 and data key statements, on exact resources"
+  }
+}
+
+run "cognito_is_scoped_to_the_user_pool_on_both_roles" {
+  assert {
+    condition = (
+      [for s in jsondecode(aws_iam_role_policy.offboard_employee.policy).Statement : s.Resource if s.Sid == "ManageEmployeeUser"][0] == var.user_pool_arn
+      && [for s in jsondecode(aws_iam_role_policy.offboard_tenant.policy).Statement : s.Resource if s.Sid == "RemoveTenantUsersAndGroup"][0] == var.user_pool_arn
+      && [for s in jsondecode(aws_iam_role_policy.offboard_employee.policy).Statement : s.Resource if s.Sid == "AssumeDataRole"][0] == aws_iam_role.offboard_employee_data.arn
+      && length(jsondecode(aws_iam_role_policy.offboard_employee.policy).Statement) == 3
+    )
+    error_message = "Cognito actions only on the user pool; the employee role has logs, the data role assume and Cognito only"
+  }
+}
+
+run "tenant_role_has_exactly_these_statements" {
+  assert {
+    condition = jsonencode({
+      for s in jsondecode(aws_iam_role_policy.offboard_tenant.policy).Statement : s.Sid => {
+        action   = flatten([s.Action])
+        resource = s.Resource
+      }
+      }) == jsonencode({
+      WriteOwnLogs             = { action = ["logs:CreateLogStream", "logs:PutLogEvents"], resource = "${aws_cloudwatch_log_group.offboard_tenant.arn}:*" }
+      ScanAndDeleteTenantItems = { action = ["dynamodb:Scan", "dynamodb:BatchWriteItem"], resource = var.table_arn }
+      RemoveTenantUsersAndGroup = {
+        action = [
+          "cognito-idp:ListUsers", "cognito-idp:ListUsersInGroup", "cognito-idp:GetGroup",
+          "cognito-idp:DeleteGroup", "cognito-idp:AdminDisableUser",
+          "cognito-idp:AdminUserGlobalSignOut", "cognito-idp:AdminDeleteUser",
+        ]
+        resource = var.user_pool_arn
+      }
+      ListBundleBucket    = { action = ["s3:ListBucketVersions"], resource = "arn:aws:s3:::agentic-hr-test-onboarding" }
+      DeleteTenantBundles = { action = ["s3:DeleteObjectVersion"], resource = "arn:aws:s3:::agentic-hr-test-onboarding/tenants/*" }
+      WriteReports        = { action = ["s3:PutObject"], resource = "arn:aws:s3:::agentic-hr-test-onboarding/offboarding-reports/*" }
+      RemovePolicyVectors = { action = ["s3vectors:GetVectors", "s3vectors:DeleteVectors"], resource = var.policy_index_arn }
+      UseDataKey          = { action = ["kms:Decrypt", "kms:GenerateDataKey"], resource = var.kms_key_arn }
+    })
+    error_message = "the tenant role holds exactly these statements; any added or widened statement fails"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_iam_role_policy.offboard_tenant.policy).Statement : s.Condition.StringLike["s3:prefix"] if s.Sid == "ListBundleBucket"][0] == ["tenants/*"]
+    error_message = "listing versions is limited to the tenants/ prefix"
   }
 }
