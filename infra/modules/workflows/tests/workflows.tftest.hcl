@@ -1,4 +1,11 @@
 mock_provider "aws" {
+  mock_resource "aws_sqs_queue" {
+    defaults = {
+      arn = "arn:aws:sqs:us-east-1:111111111111:agentic-hr-test-async-dlq"
+      url = "https://sqs.us-east-1.amazonaws.com/111111111111/agentic-hr-test-async-dlq"
+    }
+  }
+
   mock_data "aws_caller_identity" {
     defaults = { account_id = "111111111111" }
   }
@@ -277,8 +284,8 @@ run "machine_and_pipe_roles_are_narrow" {
   assert {
     condition = join(",", sort(flatten([
       for s in jsondecode(aws_iam_role_policy.pipe.policy).Statement : s.Action
-    ]))) == "dynamodb:DescribeStream,dynamodb:GetRecords,dynamodb:GetShardIterator,kms:Decrypt,states:StartExecution"
-    error_message = "The pipe reads the stream, decrypts and starts executions."
+    ]))) == "dynamodb:DescribeStream,dynamodb:GetRecords,dynamodb:GetShardIterator,kms:Decrypt,sqs:SendMessage,states:StartExecution"
+    error_message = "The pipe reads the stream, decrypts, starts executions and sends to the dead-letter queue."
   }
 }
 
@@ -438,5 +445,69 @@ run "brief_function_environment" {
       aws_lambda_function.brief.environment[0].variables.PRICE_OUT_MICRO_USD_PER_1K == "3200"
     )
     error_message = "The brief function needs the table, data role, model and prices."
+  }
+}
+
+run "async_dlq_is_encrypted_and_kept_two_weeks" {
+  assert {
+    condition     = aws_sqs_queue.async_dlq.name == "agentic-hr-test-async-dlq" && aws_sqs_queue.async_dlq.sqs_managed_sse_enabled == true && aws_sqs_queue.async_dlq.message_retention_seconds == 1209600
+    error_message = "The queue is <prefix>-async-dlq, SSE-SQS encrypted, 14-day retention."
+  }
+
+  assert {
+    condition     = output.async_dlq_name == "agentic-hr-test-async-dlq" && output.async_dlq_arn == aws_sqs_queue.async_dlq.arn
+    error_message = "The queue name and ARN are outputs."
+  }
+}
+
+run "pipe_retries_three_times_within_an_hour_then_dead_letters" {
+  assert {
+    condition     = aws_pipes_pipe.approval_start.source_parameters[0].dynamodb_stream_parameters[0].maximum_retry_attempts == 3 && aws_pipes_pipe.approval_start.source_parameters[0].dynamodb_stream_parameters[0].maximum_record_age_in_seconds == 3600
+    error_message = "The pipe retries 3 times and drops records older than an hour."
+  }
+
+  assert {
+    condition     = aws_pipes_pipe.approval_start.source_parameters[0].dynamodb_stream_parameters[0].dead_letter_config[0].arn == aws_sqs_queue.async_dlq.arn
+    error_message = "Failed records go to the dead-letter queue."
+  }
+}
+
+run "scheduler_retries_three_times_within_an_hour_then_dead_letters" {
+  assert {
+    condition     = aws_scheduler_schedule.nudges.target[0].retry_policy[0].maximum_retry_attempts == 3 && aws_scheduler_schedule.nudges.target[0].retry_policy[0].maximum_event_age_in_seconds == 3600
+    error_message = "The schedule retries 3 times within an hour."
+  }
+
+  assert {
+    condition     = aws_scheduler_schedule.nudges.target[0].dead_letter_config[0].arn == aws_sqs_queue.async_dlq.arn
+    error_message = "Failed starts go to the dead-letter queue."
+  }
+}
+
+run "only_the_pipe_and_scheduler_roles_may_send_to_the_queue" {
+  assert {
+    condition = alltrue([
+      for p in [aws_iam_role_policy.pipe.policy, aws_iam_role_policy.nudges_scheduler.policy] :
+      [for s in jsondecode(p).Statement : s.Resource if s.Action == "sqs:SendMessage"] == [aws_sqs_queue.async_dlq.arn]
+    ])
+    error_message = "Each role may send only to this queue."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_sqs_queue_policy.async_dlq.policy).Statement :
+      s.Action == "sqs:SendMessage" && s.Effect == "Allow" && s.Resource == aws_sqs_queue.async_dlq.arn
+    ])
+    error_message = "The queue policy allows only sqs:SendMessage on this queue."
+  }
+
+  assert {
+    condition = sort([for s in jsondecode(aws_sqs_queue_policy.async_dlq.policy).Statement : s.Principal.AWS]) == sort([aws_iam_role.pipe.arn, aws_iam_role.nudges_scheduler.arn])
+    error_message = "Only the pipe role and the scheduler role are principals."
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_iam_role_policy.nudges_scheduler.policy).Statement : s.Action if s.Sid == "StartNudges"] == ["states:StartExecution"]
+    error_message = "The scheduler role still starts only the nudge machine."
   }
 }

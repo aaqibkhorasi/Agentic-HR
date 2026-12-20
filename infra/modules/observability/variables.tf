@@ -77,3 +77,8 @@ variable "lambda_function_names" {
   type        = list(string)
   default     = []
 }
+
+variable "dlq_name" {
+  description = "Name of the async dead-letter queue. An alarm fires when it holds a message."
+  type        = string
+}

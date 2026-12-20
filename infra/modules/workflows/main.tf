@@ -249,6 +249,12 @@ resource "aws_iam_role_policy" "pipe" {
         Action   = "states:StartExecution"
         Resource = aws_sfn_state_machine.approval.arn
       },
+      {
+        Sid      = "SendToDeadLetterQueue"
+        Effect   = "Allow"
+        Action   = "sqs:SendMessage"
+        Resource = aws_sqs_queue.async_dlq.arn
+      },
     ]
   })
 }
@@ -269,6 +275,13 @@ resource "aws_pipes_pipe" "approval_start" {
     dynamodb_stream_parameters {
       starting_position = "LATEST"
       batch_size        = 1
+
+      maximum_retry_attempts        = 3
+      maximum_record_age_in_seconds = 3600
+
+      dead_letter_config {
+        arn = aws_sqs_queue.async_dlq.arn
+      }
     }
   }
 

@@ -302,6 +302,22 @@ resource "aws_cloudwatch_metric_alarm" "approval_failed" {
   ok_actions          = [aws_sns_topic.alarms.arn]
 }
 
+resource "aws_cloudwatch_metric_alarm" "async_dlq_not_empty" {
+  alarm_name          = "${var.name_prefix}-async-dlq-not-empty"
+  alarm_description   = "The async dead-letter queue holds a message: a stream record or a scheduled start was given up on."
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  dimensions          = { QueueName = var.dlq_name }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  ok_actions          = [aws_sns_topic.alarms.arn]
+}
+
 resource "aws_cloudwatch_metric_alarm" "onboarding_failed" {
   alarm_name          = "${var.name_prefix}-onboarding-executions-failed"
   alarm_description   = "A tenant onboarding execution failed."

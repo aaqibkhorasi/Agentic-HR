@@ -28,6 +28,7 @@ variables {
   nudge_state_machine_arn             = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-nightly-nudges"
   offboard_employee_state_machine_arn = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-offboard-employee"
   offboard_tenant_state_machine_arn   = "arn:aws:states:us-east-1:111111111111:stateMachine:agentic-hr-test-offboard-tenant"
+  dlq_name                            = "agentic-hr-test-async-dlq"
   price_in_micro_usd_per_1k           = 800
   price_out_micro_usd_per_1k          = 3200
   tool_log_groups = {
@@ -228,5 +229,29 @@ run "api_lambdas_that_catch_their_errors_get_a_log_filter_and_alarm" {
   assert {
     condition     = aws_cloudwatch_metric_alarm.api_errors[0].metric_name == "ApiErrors" && aws_cloudwatch_metric_alarm.api_errors[0].threshold == 0 && length(aws_cloudwatch_metric_alarm.api_errors[0].alarm_actions) == 1
     error_message = "one ApiErrors alarm to the topic"
+  }
+}
+
+run "async_dlq_alarm_fires_on_any_visible_message" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.async_dlq_not_empty.alarm_name == "agentic-hr-test-async-dlq-not-empty" && aws_cloudwatch_metric_alarm.async_dlq_not_empty.namespace == "AWS/SQS" && aws_cloudwatch_metric_alarm.async_dlq_not_empty.metric_name == "ApproximateNumberOfMessagesVisible"
+    error_message = "the alarm watches the visible message count of the queue in AWS/SQS"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.async_dlq_not_empty.dimensions["QueueName"] == "agentic-hr-test-async-dlq"
+    error_message = "the alarm must watch the queue named by dlq_name"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.async_dlq_not_empty.statistic == "Maximum" && aws_cloudwatch_metric_alarm.async_dlq_not_empty.period == 300 && aws_cloudwatch_metric_alarm.async_dlq_not_empty.evaluation_periods == 1 && aws_cloudwatch_metric_alarm.async_dlq_not_empty.threshold == 0 && aws_cloudwatch_metric_alarm.async_dlq_not_empty.comparison_operator == "GreaterThanThreshold"
+    error_message = "maximum over 5 minutes, one period, greater than zero"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.async_dlq_not_empty.treat_missing_data == "notBreaching" && contains(aws_cloudwatch_metric_alarm.async_dlq_not_empty.alarm_actions, aws_sns_topic.alarms.arn) && length(aws_cloudwatch_metric_alarm.async_dlq_not_empty.alarm_actions) == 1
+    error_message = "missing data is fine and the alarm goes to the alarms topic"
   }
 }

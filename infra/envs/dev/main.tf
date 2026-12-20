@@ -120,6 +120,7 @@ module "observability" {
   approval_state_machine_arn   = module.workflows.state_machine_arn
   onboarding_state_machine_arn = module.workflows.onboarding_state_machine_arn
   nudge_state_machine_arn      = module.workflows.nudge_state_machine_arn
+  dlq_name                     = module.workflows.async_dlq_name
 
   offboard_employee_state_machine_arn = module.workflows.offboard_employee_state_machine_arn
   offboard_tenant_state_machine_arn   = module.workflows.offboard_tenant_state_machine_arn

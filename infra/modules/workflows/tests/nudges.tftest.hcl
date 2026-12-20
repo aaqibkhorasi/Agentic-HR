@@ -1,4 +1,11 @@
 mock_provider "aws" {
+  mock_resource "aws_sqs_queue" {
+    defaults = {
+      arn = "arn:aws:sqs:us-east-1:111111111111:agentic-hr-test-async-dlq"
+      url = "https://sqs.us-east-1.amazonaws.com/111111111111/agentic-hr-test-async-dlq"
+    }
+  }
+
   mock_data "aws_caller_identity" {
     defaults = { account_id = "111111111111" }
   }

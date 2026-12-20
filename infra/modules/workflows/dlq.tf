@@ -1,0 +1,34 @@
+# One dead-letter queue for the async hops that can drop work silently: the pipe from
+# the table stream to the approval machine, and the nightly nudge schedule. A message
+# here means a record or a start was given up on after its retries. Replay is manual.
+
+resource "aws_sqs_queue" "async_dlq" {
+  name                      = "${var.name_prefix}-async-dlq"
+  sqs_managed_sse_enabled   = true
+  message_retention_seconds = 1209600
+}
+
+# Only the pipe role and the scheduler role may send, and only from their own resources.
+resource "aws_sqs_queue_policy" "async_dlq" {
+  queue_url = aws_sqs_queue.async_dlq.url
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "PipeSendsFailedRecords"
+        Effect    = "Allow"
+        Principal = { AWS = aws_iam_role.pipe.arn }
+        Action    = "sqs:SendMessage"
+        Resource  = aws_sqs_queue.async_dlq.arn
+      },
+      {
+        Sid       = "SchedulerSendsFailedStarts"
+        Effect    = "Allow"
+        Principal = { AWS = aws_iam_role.nudges_scheduler.arn }
+        Action    = "sqs:SendMessage"
+        Resource  = aws_sqs_queue.async_dlq.arn
+      },
+    ]
+  })
+}

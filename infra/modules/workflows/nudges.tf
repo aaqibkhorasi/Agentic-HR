@@ -243,6 +243,12 @@ resource "aws_iam_role_policy" "nudges_scheduler" {
         Action   = "states:StartExecution"
         Resource = aws_sfn_state_machine.nudges.arn
       },
+      {
+        Sid      = "SendToDeadLetterQueue"
+        Effect   = "Allow"
+        Action   = "sqs:SendMessage"
+        Resource = aws_sqs_queue.async_dlq.arn
+      },
     ]
   })
 }
@@ -261,6 +267,15 @@ resource "aws_scheduler_schedule" "nudges" {
     arn      = aws_sfn_state_machine.nudges.arn
     role_arn = aws_iam_role.nudges_scheduler.arn
     input    = jsonencode({ tenants = var.nudge_tenants })
+
+    retry_policy {
+      maximum_retry_attempts       = 3
+      maximum_event_age_in_seconds = 3600
+    }
+
+    dead_letter_config {
+      arn = aws_sqs_queue.async_dlq.arn
+    }
   }
 
   depends_on = [aws_iam_role_policy.nudges_scheduler]

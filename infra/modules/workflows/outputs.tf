@@ -62,3 +62,13 @@ output "offboard_tenant_state_machine_arn" {
   description = "ARN of the operator-run tenant offboarding state machine."
   value       = aws_sfn_state_machine.offboard_tenant.arn
 }
+
+output "async_dlq_name" {
+  description = "Name of the dead-letter queue for the approval pipe and the nightly nudge schedule."
+  value       = aws_sqs_queue.async_dlq.name
+}
+
+output "async_dlq_arn" {
+  description = "ARN of the dead-letter queue for the approval pipe and the nightly nudge schedule."
+  value       = aws_sqs_queue.async_dlq.arn
+}
