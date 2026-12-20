@@ -7,7 +7,9 @@ from typing import Any
 
 import pytest
 from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
 
+import tools.admin_api.handler as admin_module
 from auth.pre_token import Identity
 from seed.load import seed_table
 from seed.model import load_seed
@@ -283,15 +285,41 @@ def test_a_tenant_in_the_body_or_query_is_ignored(table: Any) -> None:
     assert record["PK"].startswith("TENANT#globex#AUDIT#")
 
 
-def test_retry_with_the_same_key_returns_the_stored_result(table: Any) -> None:
+def test_retry_with_the_same_request_returns_the_stored_result(table: Any) -> None:
     first = adjust(hours="8")
     again = adjust(hours="8")
-    different_body = adjust(hours="3", reason="a different reason")
 
     assert first["statusCode"] == again["statusCode"] == 200
-    assert payload(again) == payload(first) == payload(different_body)
+    assert payload(again) == payload(first)
     assert balance(table, LIAM) == (24800, 0)
     assert len(adjustments(table)) == 1
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [{"hours": "3"}, {"reason": "a different reason"}, {"leave_type": "SICK"}],
+)
+def test_same_key_with_a_different_request_is_409_and_writes_nothing(
+    table: Any, changed: dict[str, Any]
+) -> None:
+    adjust(hours="8")
+    response = adjust(**changed)
+
+    assert response["statusCode"] == 409
+    assert payload(response)["status"] == "IDEMPOTENCY_KEY_REUSED"
+    assert balance(table, LIAM) == (24800, 0)
+    assert len(adjustments(table)) == 1
+    assert adjust("e006")["statusCode"] == 409  # another employee, same key
+
+
+def test_two_hr_users_with_the_same_key_are_independent(table: Any) -> None:
+    daniel = claims_of("acme", "e003", "hr")
+    first = adjust(hours="8")
+    second = adjust(hours="-2", claims=daniel)
+
+    assert first["statusCode"] == second["statusCode"] == 200
+    assert balance(table, LIAM) == (24600, 0)
+    assert {r["actor_id"] for r in adjustments(table)} == {"e002", "e003"}
 
 
 def test_a_new_key_applies_again(table: Any) -> None:
@@ -354,3 +382,75 @@ def _open_ticket(table: Any, args: dict[str, Any], when: Any, who: Identity = LI
 
     result = act_confirmed(escalate, who, args, table, when)
     assert result["status"] == "OPENED"
+
+
+def _conflict(index: int, count: int = 3) -> ClientError:
+    reasons = [{"Code": "None"} for _ in range(count)]
+    reasons[index] = {"Code": "ConditionalCheckFailed"}
+    return ClientError(
+        {"Error": {"Code": "TransactionCanceledException"}, "CancellationReasons": reasons},
+        "TransactWriteItems",
+    )
+
+
+def test_a_balance_changed_between_read_and_write_is_read_again(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = admin_module._write
+    calls: list[int] = []
+
+    def racing(*args: Any) -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            table.update_item(  # another writer moves the balance first
+                Key={"PK": "TENANT#acme#EMP#e005", "SK": "BAL#VACATION"},
+                UpdateExpression="SET hours_available = hours_available - :d, version = version + :o",  # noqa: E501
+                ExpressionAttributeValues={":d": 100, ":o": 1},
+            )
+        real(*args)
+
+    monkeypatch.setattr(admin_module, "_write", racing)
+    response = adjust(hours="8")
+
+    assert response["statusCode"] == 200 and len(calls) == 2
+    assert balance(table, LIAM) == (24000 - 100 + 800, 0)
+    assert len(adjustments(table)) == 1
+
+
+def test_a_same_key_race_returns_the_winner_and_a_different_request_gets_409(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = admin_module._write
+
+    def lost(*args: Any) -> None:
+        real(*args)  # the other request commits first ...
+        raise _conflict(1)  # ... and this one finds the key taken
+
+    monkeypatch.setattr(admin_module, "_write", lost)
+    response = adjust(hours="8")
+    assert response["statusCode"] == 200
+    assert balance(table, LIAM) == (24800, 0)
+    assert len(adjustments(table)) == 1
+
+    other = adjust(hours="9", idempotency_key="adj-0002-abcd")  # real write, then "lost"
+    monkeypatch.setattr(admin_module, "_write", lambda *a: (_ for _ in ()).throw(_conflict(1)))
+    clash = adjust(hours="1", idempotency_key="adj-0002-abcd")
+    assert other["statusCode"] == 200
+    assert clash["statusCode"] == 409  # stored by the first request, different fingerprint
+
+
+def test_an_always_changing_balance_gives_up_with_409(
+    table: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[int] = []
+
+    def always(*args: Any) -> None:
+        calls.append(1)
+        raise _conflict(0)
+
+    monkeypatch.setattr(admin_module, "_write", always)
+    response = adjust(hours="8")
+
+    assert response["statusCode"] == 409 and payload(response)["status"] == "CONFLICT"
+    assert len(calls) == 3
+    assert balance(table, LIAM) == (24000, 0)

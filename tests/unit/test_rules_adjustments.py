@@ -25,7 +25,25 @@ def test_parse_delta_accepts(text: str, cents: int) -> None:
 
 @pytest.mark.parametrize(
     "bad",
-    ["0", "0.00", "-0", "1.234", "400.01", "-401", "abc", "", "1e2", "1,5", ".5", 8, 8.5, None],
+    [
+        "٨",
+        "８",
+        "\xa08",
+        "0",
+        "0.00",
+        "-0",
+        "1.234",
+        "400.01",
+        "-401",
+        "abc",
+        "",
+        "1e2",
+        "1,5",
+        ".5",
+        8,
+        8.5,
+        None,
+    ],
 )
 def test_parse_delta_refuses(bad: object) -> None:
     with pytest.raises(InvalidAdjustment):
@@ -34,7 +52,19 @@ def test_parse_delta_refuses(bad: object) -> None:
 
 def test_reason_is_stripped_and_bounded() -> None:
     assert clean_reason("  carry-over correction  ") == "carry-over correction"
-    for bad in (None, "", "short", " " * 20, "x" * 301, "line\nbreak here ok", 5):
+    zero_width = "\u200b" * 12
+    for bad in (
+        None,
+        "",
+        "short",
+        " " * 20,
+        "x" * 301,
+        "line\nbreak here ok",
+        5,
+        zero_width,
+        "short\u200b\u200b\u200b\u200b\u200b\u200b",
+        "fine reason \u202e text",
+    ):
         with pytest.raises(InvalidAdjustment):
             clean_reason(bad)
     assert clean_reason("x" * 300) == "x" * 300

@@ -11,12 +11,15 @@ import unicodedata
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final
 
-LEAVE_TYPES: Final = ("VACATION", "SICK", "PERSONAL")
+from rules.policy import LEAVE_TYPES
+
 MAX_ADJUSTMENT: Final = 40000  # 400 hours, as hours x 100
 MIN_REASON: Final = 10
 MAX_REASON: Final = 300
 
-_HOURS: Final = re.compile(r"[+-]?\d{1,4}(\.\d{1,2})?")
+_HOURS: Final = re.compile(r"[+-]?\d{1,4}(\.\d{1,2})?", re.ASCII)
+# Bidirectional embeddings, overrides and isolates: they change how stored text displays.
+_BIDI: Final = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 _KEY: Final = re.compile(r"[A-Za-z0-9_-]{8,64}")
 _EMPLOYEE_ID: Final = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -27,10 +30,11 @@ class InvalidAdjustment(ValueError):
 
 def parse_delta(value: Any) -> int:
     """A signed decimal string with at most two decimals, as non-zero hours x 100."""
-    if not isinstance(value, str) or not _HOURS.fullmatch(value.strip()):
+    text = value.strip(" \t\r\n") if isinstance(value, str) else ""
+    if not _HOURS.fullmatch(text):
         raise InvalidAdjustment("hours must be a decimal number with at most two decimals")
     try:
-        cents = int(Decimal(value.strip()) * 100)
+        cents = int(Decimal(text) * 100)
     except InvalidOperation as exc:  # pragma: no cover - the pattern already ruled it out
         raise InvalidAdjustment("hours must be a decimal number") from exc
     if cents == 0:
@@ -44,9 +48,10 @@ def clean_reason(value: Any) -> str:
     if not isinstance(value, str):
         raise InvalidAdjustment("reason is required")
     text = value.strip()
-    if any(unicodedata.category(ch) == "Cc" for ch in text):
+    if any(unicodedata.category(ch) == "Cc" or ch in _BIDI for ch in text):
         raise InvalidAdjustment("reason must not contain control characters")
-    if len(text) < MIN_REASON:
+    visible = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    if len(visible.strip()) < MIN_REASON:
         raise InvalidAdjustment(f"reason must be at least {MIN_REASON} characters")
     if len(text) > MAX_REASON:
         raise InvalidAdjustment(f"reason must be at most {MAX_REASON} characters")

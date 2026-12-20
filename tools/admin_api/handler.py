@@ -18,6 +18,7 @@ Status codes: 200 with the JSON result, 400 for invalid input, 403 when the call
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -48,9 +49,9 @@ from tools.shared.requests import (
     APPROVED,
     failed_conditions,
     idempotency_item,
+    idempotency_key_item,
     new_event_id,
     retry_on_conflict,
-    stored_result,
     tenant_pk,
 )
 from tools.shared.tenant_data import tenant_table
@@ -198,6 +199,22 @@ def list_tickets(
     return _response(200, {"tickets": tickets})
 
 
+def _stored(table: Any, identity: Identity, key: str, fingerprint: str) -> Response | None:
+    """The reply of an earlier call with this key: its result if it was the same request."""
+    item = table.get_item(Key=idempotency_key_item(identity, key), ConsistentRead=True).get("Item")
+    if item is None:
+        return None
+    if item.get("fingerprint") != fingerprint:
+        return _response(
+            409,
+            {
+                "status": "IDEMPOTENCY_KEY_REUSED",
+                "message": "This idempotency key was used for a different request.",
+            },
+        )
+    return _response(200, item["result"])
+
+
 def _adjust_result(
     employee_id: str, leave_type: str, delta: int, new_available: int
 ) -> dict[str, Any]:
@@ -224,13 +241,16 @@ def adjust_balance(
         leave_type = valid_leave_type(body.get("leave_type"))
         delta = parse_delta(body.get("hours"))
         reason = clean_reason(body.get("reason"))
-        key = "adjust-" + valid_idempotency_key(body.get("idempotency_key"))
+        key = f"adjust-{identity.employee_id}-" + valid_idempotency_key(body.get("idempotency_key"))
     except InvalidAdjustment as exc:
         return _invalid(str(exc))
 
-    previous = stored_result(table, identity, key)
+    fingerprint = hashlib.sha256(
+        "|".join((employee_id, leave_type, str(delta), reason)).encode()
+    ).hexdigest()
+    previous = _stored(table, identity, key, fingerprint)
     if previous is not None:
-        return _response(200, previous)
+        return previous
 
     employee = table.get_item(
         Key={"PK": tenant_pk(identity), "SK": f"EMP#{employee_id}"}, ConsistentRead=True
@@ -258,13 +278,13 @@ def adjust_balance(
             retry_on_conflict(
                 TOOL,
                 identity.tenant_id,
-                partial(_write, table, identity, balance, result, key, reason, now),
+                partial(_write, table, identity, balance, result, key, reason, fingerprint, now),
             )
         except ClientError as exc:
             failed = failed_conditions(exc)
             if len(failed) > 1 and failed[1]:
-                won = stored_result(table, identity, key)
-                return _response(200, won if won is not None else result)
+                won = _stored(table, identity, key, fingerprint)
+                return won if won is not None else _response(200, result)
             if failed and failed[0]:
                 continue  # the balance changed since it was read: look again
             raise
@@ -281,6 +301,7 @@ def _write(
     result: Mapping[str, Any],
     key: str,
     reason: str,
+    fingerprint: str,
     now: datetime,
 ) -> None:
     name = table.name
@@ -318,7 +339,10 @@ def _write(
             {
                 "Put": {
                     "TableName": name,
-                    "Item": idempotency_item(identity, key, result, now),
+                    "Item": {
+                        **idempotency_item(identity, key, result, now),
+                        "fingerprint": fingerprint,
+                    },
                     "ConditionExpression": "attribute_not_exists(PK)",
                 }
             },
