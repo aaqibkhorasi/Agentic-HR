@@ -1,0 +1,384 @@
+"""Admin API: the HR console's routes, behind the HTTP API's JWT authorizer.
+
+Routes (dispatched on the event's routeKey, see ROUTES):
+
+- GET  /admin/employees                          the tenant's employees with their balances
+- POST /admin/balances/{employee_id}/adjust      change one balance, with a reason
+- GET  /admin/tickets                            open HR tickets, newest first
+
+Every route refuses unless the verified role is hr (403 with a fixed body). Identity comes
+only from the claims the authorizer verified, never from the body, the query or the path; the
+path only names the employee being adjusted, who must belong to the caller's tenant (the
+tenant data role cannot read another tenant's keys either). To add a route, write a function
+`(identity, event, table, now) -> response` and add it to ROUTES.
+
+Status codes: 200 with the JSON result, 400 for invalid input, 403 when the caller is not HR,
+404 for an unknown route or employee, 409 when an adjustment would take a balance below zero.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from decimal import Decimal
+from functools import partial
+from typing import Any, Final
+
+from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
+
+from auth.pre_token import Identity, InvalidIdentityError
+from rules.adjustments import (
+    InvalidAdjustment,
+    clean_reason,
+    parse_delta,
+    valid_employee_id,
+    valid_idempotency_key,
+    valid_leave_type,
+)
+from tools.shared.audit import audit_item
+from tools.shared.errors import ERROR_REPLY, error_code, guarded
+from tools.shared.hours import hours
+from tools.shared.identity import identity_from_claims
+from tools.shared.logs import elapsed_ms, log_event
+from tools.shared.requests import (
+    APPROVED,
+    failed_conditions,
+    idempotency_item,
+    new_event_id,
+    retry_on_conflict,
+    stored_result,
+    tenant_pk,
+)
+from tools.shared.tenant_data import tenant_table
+
+TOOL: Final = "admin_api"
+ADJUST_TOOL: Final = "adjust_balance"
+MAX_TICKETS: Final = 50
+ADJUST_ATTEMPTS: Final = 3
+
+Response = dict[str, Any]
+Route = Callable[[Identity, Mapping[str, Any], Any, datetime], Response]
+
+
+def _number(value: Any) -> int:
+    """DynamoDB returns numbers as Decimal; every stored number here is an integer."""
+    if isinstance(value, Decimal) and value == value.to_integral_value():
+        return int(value)
+    raise TypeError("value is not JSON serializable")
+
+
+def _response(status: int, body: Mapping[str, Any]) -> Response:
+    return {
+        "statusCode": status,
+        "headers": {"Content-Type": "application/json"},
+        "body": json.dumps(body, default=_number),
+    }
+
+
+NOT_HR: Final = {"status": "NOT_ALLOWED", "message": "This is for HR only."}
+
+
+def _claims(event: Mapping[str, Any]) -> Mapping[str, Any]:
+    authorizer = (event.get("requestContext") or {}).get("authorizer") or {}
+    claims = (authorizer.get("jwt") or {}).get("claims")
+    return claims if isinstance(claims, Mapping) else {}
+
+
+def _body(event: Mapping[str, Any]) -> dict[str, Any] | None:
+    raw = event.get("body")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _invalid(message: str) -> Response:
+    return _response(400, {"status": "INVALID_INPUT", "message": message})
+
+
+def _query_all(table: Any, **kwargs: Any) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    while True:
+        page = table.query(**kwargs)
+        items.extend(page["Items"])
+        if "LastEvaluatedKey" not in page:
+            return items
+        kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+
+def _balances(table: Any, identity: Identity, employee_id: str) -> list[dict[str, Any]]:
+    items = _query_all(
+        table,
+        KeyConditionExpression=Key("PK").eq(f"{tenant_pk(identity)}#EMP#{employee_id}")
+        & Key("SK").begins_with("BAL#"),
+        ConsistentRead=True,
+    )
+    used: dict[str, int] = {}
+    for request in _query_all(
+        table,
+        KeyConditionExpression=Key("PK").eq(f"{tenant_pk(identity)}#EMP#{employee_id}")
+        & Key("SK").begins_with("REQ#"),
+        ConsistentRead=True,
+    ):
+        if request.get("status") == APPROVED:
+            leave = str(request["leave_type"])
+            used[leave] = used.get(leave, 0) + int(request["hours"])
+    return [
+        {
+            "leave_type": str(i["leave_type"]),
+            "available": int(i["hours_available"]),
+            "available_hours": hours(int(i["hours_available"])),
+            "pending": int(i["hours_pending"]),
+            "pending_hours": hours(int(i["hours_pending"])),
+            "used": used.get(str(i["leave_type"]), 0),
+            "used_hours": hours(used.get(str(i["leave_type"]), 0)),
+        }
+        for i in sorted(items, key=lambda i: str(i["leave_type"]))
+    ]
+
+
+def list_employees(
+    identity: Identity, event: Mapping[str, Any], table: Any, now: datetime
+) -> Response:
+    items = _query_all(
+        table,
+        KeyConditionExpression=Key("PK").eq(tenant_pk(identity)) & Key("SK").begins_with("EMP#"),
+        ConsistentRead=True,
+    )
+    employees = []
+    for item in sorted(items, key=lambda i: str(i["SK"])):
+        employee_id = str(item["SK"]).removeprefix("EMP#")
+        employees.append(
+            {
+                "employee_id": employee_id,
+                "name": str(item.get("name", "")),
+                "department": str(item.get("department", "")),
+                "manager_id": item.get("manager_id"),
+                "balances": _balances(table, identity, employee_id),
+            }
+        )
+    return _response(200, {"employees": employees})
+
+
+def list_tickets(
+    identity: Identity, event: Mapping[str, Any], table: Any, now: datetime
+) -> Response:
+    tickets: list[dict[str, Any]] = []
+    kwargs: dict[str, Any] = {
+        "IndexName": "GSI1",
+        "KeyConditionExpression": Key("GSI1PK").eq(f"{tenant_pk(identity)}#HRQUEUE"),
+        "ScanIndexForward": False,
+    }
+    while len(tickets) < MAX_TICKETS:
+        page = table.query(**kwargs)
+        for item in page["Items"]:
+            if item.get("status") != "OPEN":
+                continue
+            tickets.append(
+                {
+                    "ticket_id": str(item["ticket_id"]),
+                    "employee_id": str(item["PK"]).rsplit("#EMP#", 1)[-1],
+                    "topic": str(item["topic"]),
+                    "created_at": str(item["created_at"]),
+                    "status": str(item["status"]),
+                }
+            )
+            if len(tickets) == MAX_TICKETS:
+                break
+        if "LastEvaluatedKey" not in page:
+            break
+        kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+    return _response(200, {"tickets": tickets})
+
+
+def _adjust_result(
+    employee_id: str, leave_type: str, delta: int, new_available: int
+) -> dict[str, Any]:
+    return {
+        "status": "ADJUSTED",
+        "employee_id": employee_id,
+        "leave_type": leave_type,
+        "delta": delta,
+        "delta_hours": hours(delta),
+        "available": new_available,
+        "available_hours": hours(new_available),
+    }
+
+
+def adjust_balance(
+    identity: Identity, event: Mapping[str, Any], table: Any, now: datetime
+) -> Response:
+    body = _body(event)
+    if body is None:
+        return _invalid("Send a JSON object.")
+    path = event.get("pathParameters") or {}
+    try:
+        employee_id = valid_employee_id(path.get("employee_id"))
+        leave_type = valid_leave_type(body.get("leave_type"))
+        delta = parse_delta(body.get("hours"))
+        reason = clean_reason(body.get("reason"))
+        key = "adjust-" + valid_idempotency_key(body.get("idempotency_key"))
+    except InvalidAdjustment as exc:
+        return _invalid(str(exc))
+
+    previous = stored_result(table, identity, key)
+    if previous is not None:
+        return _response(200, previous)
+
+    employee = table.get_item(
+        Key={"PK": tenant_pk(identity), "SK": f"EMP#{employee_id}"}, ConsistentRead=True
+    ).get("Item")
+    if employee is None:
+        return _response(404, {"status": "NOT_FOUND", "message": "No such employee."})
+    balance_key = {"PK": f"{tenant_pk(identity)}#EMP#{employee_id}", "SK": f"BAL#{leave_type}"}
+
+    for _ in range(ADJUST_ATTEMPTS):
+        balance = table.get_item(Key=balance_key, ConsistentRead=True).get("Item")
+        if balance is None:
+            return _response(404, {"status": "NOT_FOUND", "message": "No such balance."})
+        current = int(balance["hours_available"])
+        if current + delta < 0:
+            return _response(
+                409,
+                {
+                    "status": "BELOW_ZERO",
+                    "message": "The balance would go below zero.",
+                    "available_hours": hours(current),
+                },
+            )
+        result = _adjust_result(employee_id, leave_type, delta, current + delta)
+        try:
+            retry_on_conflict(
+                TOOL,
+                identity.tenant_id,
+                partial(_write, table, identity, balance, result, key, reason, now),
+            )
+        except ClientError as exc:
+            failed = failed_conditions(exc)
+            if len(failed) > 1 and failed[1]:
+                won = stored_result(table, identity, key)
+                return _response(200, won if won is not None else result)
+            if failed and failed[0]:
+                continue  # the balance changed since it was read: look again
+            raise
+        return _response(200, result)
+    return _response(
+        409, {"status": "CONFLICT", "message": "The balance changed. Please try again."}
+    )
+
+
+def _write(
+    table: Any,
+    identity: Identity,
+    balance: Mapping[str, Any],
+    result: Mapping[str, Any],
+    key: str,
+    reason: str,
+    now: datetime,
+) -> None:
+    name = table.name
+    audit = audit_item(
+        identity,
+        ADJUST_TOOL,
+        {
+            "employee_id": result["employee_id"],
+            "leave_type": result["leave_type"],
+            "delta": result["delta"],
+            "reason": reason,
+        },
+        {"status": "ADJUSTED", "available": result["available"]},
+        now,
+        new_event_id(),
+    )
+    table.meta.client.transact_write_items(
+        TransactItems=[
+            {
+                "Update": {
+                    "TableName": name,
+                    "Key": {"PK": balance["PK"], "SK": balance["SK"]},
+                    "UpdateExpression": "SET hours_available = :new, version = version + :one",
+                    "ConditionExpression": (
+                        "attribute_exists(PK) AND hours_available = :old AND version = :v"
+                    ),
+                    "ExpressionAttributeValues": {
+                        ":new": result["available"],
+                        ":old": int(balance["hours_available"]),
+                        ":v": balance["version"],
+                        ":one": 1,
+                    },
+                }
+            },
+            {
+                "Put": {
+                    "TableName": name,
+                    "Item": idempotency_item(identity, key, result, now),
+                    "ConditionExpression": "attribute_not_exists(PK)",
+                }
+            },
+            {"Put": {"TableName": name, "Item": audit}},
+        ]
+    )
+
+
+# Add new admin routes here (trace and policy routes join in later tasks).
+ROUTES: Final[dict[str, Route]] = {
+    "GET /admin/employees": list_employees,
+    "POST /admin/balances/{employee_id}/adjust": adjust_balance,
+    "GET /admin/tickets": list_tickets,
+}
+
+
+def _route(identity: Identity, event: Mapping[str, Any], table: Any) -> Response:
+    route = ROUTES.get(str(event.get("routeKey", "")))
+    if route is None:
+        return _response(404, {"status": "NOT_FOUND", "message": "Unknown route."})
+    return route(identity, event, table, datetime.now(UTC))
+
+
+def handler(event: dict[str, Any], context: Any) -> Response:
+    started = time.monotonic()
+    try:
+        claims = _claims(event)
+        # The authorizer also accepts ID tokens; only access tokens are API credentials.
+        if claims.get("token_use") != "access":
+            raise InvalidIdentityError("token is not an access token")
+        identity = identity_from_claims(claims)
+    except InvalidIdentityError:
+        log_event("admin_call", status=403, reason="identity")
+        return _response(403, {"status": "NOT_ALLOWED", "message": "Your sign-in is not valid."})
+    if identity.role != "hr":
+        log_event("admin_call", tenant_id=identity.tenant_id, status=403, reason="role")
+        return _response(403, NOT_HR)
+    try:
+        response = guarded(
+            identity,
+            TOOL,
+            None,
+            started,
+            lambda: tenant_table(identity, os.environ["TABLE_NAME"], tool=TOOL),
+            lambda table: _route(identity, event, table),
+        )
+        if "statusCode" not in response:
+            return _response(500, ERROR_REPLY)
+    except Exception as exc:
+        log_event(
+            "admin_error",
+            tenant_id=identity.tenant_id,
+            error=error_code(exc),
+            latency_ms=elapsed_ms(started),
+        )
+        return _response(500, {"status": "ERROR", "message": "Something went wrong."})
+    log_event(
+        "admin_call",
+        tenant_id=identity.tenant_id,
+        status=response["statusCode"],
+        latency_ms=elapsed_ms(started),
+    )
+    return response

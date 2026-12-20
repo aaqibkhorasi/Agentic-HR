@@ -31,6 +31,7 @@ def test_handlers_and_their_imports_are_packaged() -> None:
         "get_team_calendar",
         "find_candidate_dates",
         "confirm_action",
+        "admin_api",
     ):
         assert f"tools/{handler}/handler.py" in TOOLS_SOURCES
     for shared in (
@@ -48,6 +49,7 @@ def test_handlers_and_their_imports_are_packaged() -> None:
         "rules/candidates.py",
         "rules/events.py",
         "rules/briefing.py",
+        "rules/adjustments.py",
     ):
         assert module in TOOLS_SOURCES
     for module in ("workflows/__init__.py", "workflows/approval/__init__.py"):
