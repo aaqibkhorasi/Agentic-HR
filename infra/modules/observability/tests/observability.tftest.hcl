@@ -275,7 +275,7 @@ run "agent_unavailable_has_a_filter_and_an_alarm" {
   }
 
   assert {
-    condition     = aws_cloudwatch_metric_alarm.agent_unavailable.treat_missing_data == "notBreaching" && aws_cloudwatch_metric_alarm.agent_unavailable.alarm_actions == tolist([aws_sns_topic.alarms.arn])
+    condition     = aws_cloudwatch_metric_alarm.agent_unavailable.treat_missing_data == "notBreaching" && contains(aws_cloudwatch_metric_alarm.agent_unavailable.alarm_actions, aws_sns_topic.alarms.arn) && length(aws_cloudwatch_metric_alarm.agent_unavailable.alarm_actions) == 1
     error_message = "missing data is fine and the alarm goes to the alarms topic"
   }
 }
