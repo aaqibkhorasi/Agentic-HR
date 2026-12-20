@@ -6,13 +6,15 @@ flowchart TB
         erefuse["Refused, no change<br/>reason in the report"]
         e1["Disable the Cognito user<br/>and sign out globally"]
         e2["Delete the Cognito user"]
+        e2b["Rewrite tenants/t/employees.json without the person,<br/>delete its older versions"]
         e3[("Delete table data: requests, balances,<br/>tickets, CONFIRM, NUDGE, idempotency")]
         e4[("Replace the id with a random alias<br/>in others' requests and audit records")]
         e5[("One audit record: alias and counts")]
         e6[("Delete the EMP item last")]
-        e7["Verification checks<br/>partition, EMP, CONFIRM, NUDGE, Cognito,<br/>approver queue, audit, idempotency"]
+        e7["Verification checks<br/>partition, EMP, CONFIRM, NUDGE, Cognito,<br/>approver queue, audit, idempotency, bundle"]
+        enf["Not found: no record, data or user<br/>fails with OffboardingNotFound"]
         e0 -- yes --> erefuse
-        e0 -- no --> e1 --> e2 --> e3 --> e4 --> e5 --> e6 --> e7
+        e0 -- no --> e1 --> e2 --> e2b --> e3 --> e4 --> e5 --> e6 --> e7
     end
     subgraph ten["Tenant offboarding (offboard-tenant)"]
         direction TB
@@ -29,12 +31,13 @@ flowchart TB
     end
     check{"Choice on the report"}
     ok["Succeed: verified"]
-    fail["Fail: OffboardingRefused<br/>or OffboardingNotVerified<br/>alarm to the alarms topic"]
+    fail["Fail: OffboardingRefused, OffboardingNotFound<br/>or OffboardingNotVerified<br/>alarm to the alarms topic"]
     op --> e0
     op --> t0
     erefuse --> check
     trefuse --> check
     e7 --> check
+    e7 -. nothing found .-> enf --> check
     t6 --> check
     check -- verified --> ok
-    check -- refused or not verified --> fail
+    check -- refused, not found or not verified --> fail
