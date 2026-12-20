@@ -83,6 +83,7 @@ variables {
   policy_index_name  = "policy-chunks"
   policy_index_arn   = "arn:aws:s3vectors:us-east-1:111111111111:bucket/agentic-hr-test-policy-vectors/index/policy-chunks"
   # Any existing file works: the tests only need a hash.
+  agent_version  = "abc123def456"
   agent_zip_path = "versions.tf"
   tools_zip_path = "versions.tf"
 }
@@ -852,5 +853,47 @@ run "agent_meters_usage_through_its_own_data_role" {
   assert {
     condition     = jsondecode(aws_iam_role_policy.runtime_assume_data.policy).Statement[0].Resource == aws_iam_role.data_agent.arn && join(",", sort(jsondecode(aws_iam_role_policy.runtime_assume_data.policy).Statement[0].Action)) == "sts:AssumeRole,sts:TagSession"
     error_message = "The runtime role may only assume and tag the agent data role."
+  }
+}
+
+run "agent_version_reaches_the_runtime_and_every_tool_lambda" {
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.environment_variables["AGENT_VERSION"] == "abc123def456"
+    error_message = "The runtime must carry the agent version."
+  }
+
+  assert {
+    condition     = alltrue([for f in aws_lambda_function.function : f.environment[0].variables["AGENT_VERSION"] == "abc123def456"])
+    error_message = "Every tool Lambda must carry the agent version."
+  }
+}
+
+run "zip_upload_records_the_agent_version_as_metadata" {
+  assert {
+    condition     = aws_s3_object.agent.metadata["agent-version"] == "abc123def456"
+    error_message = "The agent zip object must carry the agent-version metadata."
+  }
+}
+
+run "default_runs_the_uploaded_zip_version" {
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_artifact[0].code_configuration[0].code[0].s3[0].version_id == "v-123"
+    error_message = "Without a pin the runtime runs the zip just uploaded."
+  }
+}
+
+run "pin_overrides_the_uploaded_zip_version" {
+  variables {
+    agent_artifact_version_id = "pinned-version-1"
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.agent_runtime_artifact[0].code_configuration[0].code[0].s3[0].version_id == "pinned-version-1"
+    error_message = "A pinned version id must replace the uploaded one."
+  }
+
+  assert {
+    condition     = aws_s3_object.agent.key == "agent/agent.zip"
+    error_message = "The upload stays when the runtime is pinned."
   }
 }

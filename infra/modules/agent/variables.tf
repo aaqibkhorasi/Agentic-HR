@@ -93,3 +93,15 @@ variable "price_out_micro_usd_per_1k" {
   type        = number
   default     = 3200
 }
+
+variable "agent_version" {
+  description = "Agent build id (dist/agent_version.txt, written by make build); stamped on audit records through the AGENT_VERSION environment variable."
+  type        = string
+  default     = "unknown"
+}
+
+variable "agent_artifact_version_id" {
+  description = "S3 version id of an earlier agent zip to run (rollback). Null runs the zip uploaded by this apply. Tool Lambdas are not rolled back by this."
+  type        = string
+  default     = null
+}

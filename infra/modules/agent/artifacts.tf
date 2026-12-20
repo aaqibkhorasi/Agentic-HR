@@ -69,6 +69,9 @@ resource "aws_s3_object" "agent" {
   source      = var.agent_zip_path
   source_hash = filebase64sha256(var.agent_zip_path)
 
+  # Read back by make agent-versions to tell the stored zips apart.
+  metadata = { "agent-version" = var.agent_version }
+
   depends_on = [
     aws_s3_bucket_versioning.artifacts,
     aws_s3_bucket_server_side_encryption_configuration.artifacts,

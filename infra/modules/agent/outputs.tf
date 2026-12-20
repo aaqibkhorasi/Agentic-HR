@@ -42,3 +42,13 @@ output "tool_log_groups" {
   description = "Log group name of each tool Lambda, keyed by tool name (the interceptor is left out)."
   value       = { for k, g in aws_cloudwatch_log_group.function : k => g.name if k != "interceptor" }
 }
+
+output "artifact_bucket" {
+  description = "Bucket holding the versioned agent zip."
+  value       = aws_s3_bucket.artifacts.id
+}
+
+output "artifact_key" {
+  description = "Object key of the agent zip."
+  value       = aws_s3_object.agent.key
+}

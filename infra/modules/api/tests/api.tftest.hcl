@@ -44,6 +44,7 @@ variables {
   table_name     = "agentic-hr-test"
   table_arn      = "arn:aws:dynamodb:us-east-1:111111111111:table/agentic-hr-test"
   kms_key_arn    = "arn:aws:kms:us-east-1:111111111111:key/test"
+  agent_version  = "abc123def456"
   tools_zip_path = "versions.tf"
 
   bundle_bucket_name        = "agentic-hr-test-onboarding"
@@ -509,5 +510,12 @@ run "admin_function_environment" {
       && aws_lambda_function.admin.environment[0].variables["REINDEX_MACHINE_ARN"] == var.reindex_state_machine_arn
     )
     error_message = "The admin function needs the table, data role, bundle bucket and re-index machine."
+  }
+}
+
+run "audit_writing_lambdas_carry_the_agent_version" {
+  assert {
+    condition     = alltrue([for f in [aws_lambda_function.confirm, aws_lambda_function.admin] : f.environment[0].variables["AGENT_VERSION"] == "abc123def456"])
+    error_message = "Lambdas that write audit records must carry the agent version."
   }
 }

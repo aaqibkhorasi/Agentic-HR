@@ -114,8 +114,9 @@ resource "aws_lambda_function" "hold" {
 
   environment {
     variables = {
-      TABLE_NAME = var.table_name
-      TOPIC_ARN  = aws_sns_topic.notices.arn
+      TABLE_NAME    = var.table_name
+      TOPIC_ARN     = aws_sns_topic.notices.arn
+      AGENT_VERSION = var.agent_version
     }
   }
 

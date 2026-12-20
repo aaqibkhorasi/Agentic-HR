@@ -322,6 +322,7 @@ resource "aws_lambda_function" "function" {
   environment {
     variables = merge(
       each.value.env,
+      { AGENT_VERSION = var.agent_version },
       contains(keys(local.data_role_permissions), each.key) ? {
         DATA_ROLE_ARN = aws_iam_role.data[each.key].arn
         TABLE_ARN     = var.table_arn

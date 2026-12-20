@@ -71,3 +71,9 @@ variable "reindex_state_machine_arn" {
   description = "ARN of the policy re-index state machine the admin API starts and lists."
   type        = string
 }
+
+variable "agent_version" {
+  description = "Agent build id (dist/agent_version.txt, written by make build); stamped on audit records through the AGENT_VERSION environment variable."
+  type        = string
+  default     = "unknown"
+}

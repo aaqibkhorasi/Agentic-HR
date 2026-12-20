@@ -165,6 +165,7 @@ resource "aws_lambda_function" "offboard_employee" {
       TABLE_NAME    = var.table_name
       TABLE_ARN     = var.table_arn
       DATA_ROLE_ARN = aws_iam_role.offboard_employee_data.arn
+      AGENT_VERSION = var.agent_version
       USER_POOL_ID  = var.user_pool_id
       BUNDLE_BUCKET = aws_s3_bucket.onboarding.id
     }

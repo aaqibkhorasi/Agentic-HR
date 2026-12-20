@@ -71,6 +71,7 @@ variables {
   model_id           = "us.amazon.nova-pro-v1:0"
   policy_index_arn   = "arn:aws:s3vectors:us-east-1:111111111111:bucket/agentic-hr-test-policy-vectors/index/policy-chunks"
   # Any existing file works: the tests only need a hash.
+  agent_version  = "abc123def456"
   tools_zip_path = "versions.tf"
 }
 
@@ -517,5 +518,12 @@ run "only_the_pipe_and_scheduler_roles_may_send_to_the_queue" {
   assert {
     condition     = [for s in jsondecode(aws_iam_role_policy.nudges_scheduler.policy).Statement : s.Action if s.Sid == "StartNudges"] == ["states:StartExecution"]
     error_message = "The scheduler role still starts only the nudge machine."
+  }
+}
+
+run "audit_writing_hold_lambda_carries_the_agent_version" {
+  assert {
+    condition     = alltrue([for f in [aws_lambda_function.hold, aws_lambda_function.brief] : f.environment[0].variables["AGENT_VERSION"] == "abc123def456"])
+    error_message = "Lambdas that write audit records must carry the agent version."
   }
 }

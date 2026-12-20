@@ -1,4 +1,4 @@
-.PHONY: offboard-employee offboard-tenant test test-integration eval-briefing seed ingest onboard demo-passwords load-setup load-test load-clean build chat eval diagrams lint format tf-fmt tf-validate tf-test tf-backend tf-init
+.PHONY: offboard-employee offboard-tenant test test-integration eval-briefing seed ingest onboard demo-passwords load-setup load-test load-clean build chat eval diagrams lint format tf-fmt tf-validate tf-test tf-backend tf-init agent-versions rollback-agent
 
 TF_ENVS := infra/envs/dev infra/envs/prod
 TF_ROOTS := infra/bootstrap $(TF_ENVS)
@@ -92,13 +92,41 @@ eval-briefing:
 build:
 	uv run python -m scripts.build
 
+# Lists the stored versions of the agent zip (newest first, at most 20): S3 version id, upload
+# time and the agent version recorded in the object metadata.
+agent-versions:
+	@bucket=$$(terraform -chdir=infra/envs/dev output -raw agent_artifact_bucket) && \
+	key=$$(terraform -chdir=infra/envs/dev output -raw agent_artifact_key) && \
+	aws s3api list-object-versions --bucket "$$bucket" --prefix "$$key" --max-items 20 \
+		--query 'Versions[?Key==`'"$$key"'`].[VersionId,LastModified,IsLatest]' --output text | \
+	while read -r vid modified latest; do \
+		[ "$$vid" = None ] && continue; \
+		av=$$(aws s3api head-object --bucket "$$bucket" --key "$$key" --version-id "$$vid" \
+			--query 'Metadata."agent-version"' --output text 2>/dev/null); \
+		printf '%s\t%s\tagent-version=%s%s\n' "$$vid" "$$modified" "$${av:-none}" "$$([ "$$latest" = True ] && echo ' (latest)')"; \
+	done
+
+# Pins the dev runtime to an earlier agent zip, for example:
+#   make agent-versions
+#   make rollback-agent VERSION=<s3 version id>
+#   make rollback-agent VERSION=latest     clears the pin (runs the zip built from the working tree)
+# The tool Lambdas are not rolled back: they ship with the code release.
+rollback-agent:
+	@test -n "$$VERSION" || { echo 'usage: make rollback-agent VERSION=<s3 version id | latest>  (list ids with: make agent-versions)'; exit 2; }
+	@printf '%s' "$$VERSION" | grep -Eq '^[A-Za-z0-9._-]{1,128}$$' || { echo 'VERSION must be an S3 version id (letters, digits, . _ -) or latest'; exit 2; }
+	@if [ "$$VERSION" = latest ]; then \
+		terraform -chdir=infra/envs/dev apply; \
+	else \
+		terraform -chdir=infra/envs/dev apply -var "agent_artifact_version_id=$$VERSION"; \
+	fi
+
 # Operator-run offboarding. Each target starts the state machine and waits for the result;
 # the execution fails when the report is not verified or the request is refused.
 #   make offboard-employee TENANT=acme EMPLOYEE=e0007
 #   make offboard-tenant TENANT=demo CONFIRM=demo
 # The ids reach the script as environment variables and arguments, never inside a shell or
 # JSON string; the script validates them before it calls AWS.
-export TENANT EMPLOYEE CONFIRM
+export TENANT EMPLOYEE CONFIRM VERSION
 
 offboard-employee:
 	@test -n "$$TENANT" -a -n "$$EMPLOYEE" || (echo 'usage: make offboard-employee TENANT=<tenant_id> EMPLOYEE=<employee_id>' && exit 2)

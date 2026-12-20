@@ -163,6 +163,7 @@ resource "aws_lambda_function" "brief" {
       TABLE_ARN                  = var.table_arn
       DATA_ROLE_ARN              = aws_iam_role.brief_data.arn
       MODEL_ID                   = var.model_id
+      AGENT_VERSION              = var.agent_version
       PRICE_IN_MICRO_USD_PER_1K  = tostring(var.price_in_micro_usd_per_1k)
       PRICE_OUT_MICRO_USD_PER_1K = tostring(var.price_out_micro_usd_per_1k)
     }

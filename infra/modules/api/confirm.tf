@@ -132,6 +132,7 @@ resource "aws_lambda_function" "confirm" {
       TABLE_NAME    = var.table_name
       TABLE_ARN     = var.table_arn
       DATA_ROLE_ARN = aws_iam_role.confirm_data.arn
+      AGENT_VERSION = var.agent_version
     }
   }
 

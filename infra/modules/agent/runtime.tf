@@ -116,7 +116,7 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
         s3 {
           bucket     = aws_s3_bucket.artifacts.id
           prefix     = aws_s3_object.agent.key
-          version_id = aws_s3_object.agent.version_id
+          version_id = coalesce(var.agent_artifact_version_id, aws_s3_object.agent.version_id)
         }
       }
     }
@@ -144,6 +144,8 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
   environment_variables = {
     GATEWAY_URL = aws_bedrockagentcore_gateway.tools.gateway_url
     MODEL_ID    = var.model_id
+
+    AGENT_VERSION = var.agent_version
 
     GUARDRAIL_ID      = aws_bedrock_guardrail.agent.guardrail_id
     GUARDRAIL_VERSION = aws_bedrock_guardrail_version.agent.version

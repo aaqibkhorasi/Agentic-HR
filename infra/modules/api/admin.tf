@@ -162,6 +162,7 @@ resource "aws_lambda_function" "admin" {
       TABLE_NAME          = var.table_name
       TABLE_ARN           = var.table_arn
       DATA_ROLE_ARN       = aws_iam_role.admin_data.arn
+      AGENT_VERSION       = var.agent_version
       BUNDLE_BUCKET       = var.bundle_bucket_name
       REINDEX_MACHINE_ARN = var.reindex_state_machine_arn
     }

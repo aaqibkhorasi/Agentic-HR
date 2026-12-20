@@ -172,3 +172,13 @@ output "reindex_policy_state_machine_arn" {
   description = "Policy re-index state machine (started by the HR admin API)."
   value       = module.workflows.reindex_policy_state_machine_arn
 }
+
+output "agent_artifact_bucket" {
+  description = "Bucket holding the versioned agent zip."
+  value       = module.agent.artifact_bucket
+}
+
+output "agent_artifact_key" {
+  description = "Object key of the agent zip."
+  value       = module.agent.artifact_key
+}

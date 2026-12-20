@@ -69,6 +69,7 @@ variables {
   policy_index_name  = "policy-chunks"
   model_id           = "us.amazon.nova-pro-v1:0"
   policy_index_arn   = "arn:aws:s3vectors:us-east-1:111111111111:bucket/agentic-hr-test-policy-vectors/index/policy-chunks"
+  agent_version      = "abc123def456"
   tools_zip_path     = "versions.tf"
   nudge_tenants      = ["acme", "globex"]
 }
@@ -229,5 +230,12 @@ run "empty_tenant_list_gives_empty_input" {
   assert {
     condition     = jsondecode(aws_scheduler_schedule.nudges.target[0].input).tenants == []
     error_message = "An empty list is valid and is passed through."
+  }
+}
+
+run "nudge_lambda_carries_the_agent_version" {
+  assert {
+    condition     = alltrue([aws_lambda_function.nudges.environment[0].variables["AGENT_VERSION"] == "abc123def456"])
+    error_message = "Lambdas that write audit records must carry the agent version."
   }
 }

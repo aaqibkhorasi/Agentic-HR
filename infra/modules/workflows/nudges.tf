@@ -143,6 +143,7 @@ resource "aws_lambda_function" "nudges" {
       TABLE_ARN     = var.table_arn
       DATA_ROLE_ARN = aws_iam_role.nudges_data.arn
       TOPIC_ARN     = aws_sns_topic.notices.arn
+      AGENT_VERSION = var.agent_version
     }
   }
 

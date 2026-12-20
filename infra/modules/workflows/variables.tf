@@ -133,3 +133,9 @@ variable "event_webhooks" {
     error_message = "Each webhook url must start with https://."
   }
 }
+
+variable "agent_version" {
+  description = "Agent build id (dist/agent_version.txt, written by make build); stamped on audit records through the AGENT_VERSION environment variable."
+  type        = string
+  default     = "unknown"
+}

@@ -72,6 +72,7 @@ variables {
   policy_index_name  = "policy-chunks"
   model_id           = "us.amazon.nova-pro-v1:0"
   policy_index_arn   = "arn:aws:s3vectors:us-east-1:111111111111:bucket/agentic-hr-test-policy-vectors/index/policy-chunks"
+  agent_version      = "abc123def456"
   tools_zip_path     = "versions.tf"
   protected_tenants  = ["acme", "globex"]
 }
@@ -300,5 +301,12 @@ run "tenant_role_has_exactly_these_statements" {
   assert {
     condition     = [for s in jsondecode(aws_iam_role_policy.offboard_tenant.policy).Statement : s.Condition.StringLike["s3:prefix"] if s.Sid == "ListBundleBucket"][0] == ["tenants/*"]
     error_message = "listing versions is limited to the tenants/ prefix"
+  }
+}
+
+run "offboard_employee_lambda_carries_the_agent_version" {
+  assert {
+    condition     = alltrue([aws_lambda_function.offboard_employee.environment[0].variables["AGENT_VERSION"] == "abc123def456"])
+    error_message = "Lambdas that write audit records must carry the agent version."
   }
 }

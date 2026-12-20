@@ -4,6 +4,8 @@ locals {
   name_prefix = "${local.project}-${local.environment}"
   # The agent model; the approval briefing step uses it too.
   model_id = "us.amazon.nova-pro-v1:0"
+  # Written by make build (scripts/agent_version.py); stamped on audit records.
+  agent_version = trimspace(file("${path.root}/../../../dist/agent_version.txt"))
 }
 
 # The site has no dependency on auth or api (its CSP uses regional wildcards), so
@@ -65,6 +67,7 @@ module "workflows" {
 
   # Built by make build.
   tools_zip_path = "${path.root}/../../../dist/tools.zip"
+  agent_version  = local.agent_version
 }
 
 module "agent" {
@@ -90,6 +93,9 @@ module "agent" {
   agent_zip_path          = "${path.root}/../../../dist/agent.zip"
   tools_zip_path          = "${path.root}/../../../dist/tools.zip"
   artifacts_force_destroy = true
+
+  agent_version             = local.agent_version
+  agent_artifact_version_id = var.agent_artifact_version_id
 }
 
 module "api" {
@@ -112,6 +118,7 @@ module "api" {
 
   # Built by make build.
   tools_zip_path = "${path.root}/../../../dist/tools.zip"
+  agent_version  = local.agent_version
 }
 
 module "observability" {

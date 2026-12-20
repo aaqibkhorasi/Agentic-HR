@@ -24,3 +24,9 @@ variable "event_webhooks" {
   }))
   default = {}
 }
+
+variable "agent_artifact_version_id" {
+  description = "S3 version id of an earlier agent zip to run (rollback). Null runs the zip uploaded by this apply. Use make rollback-agent."
+  type        = string
+  default     = null
+}
