@@ -227,6 +227,40 @@ resource "aws_cloudwatch_log_metric_filter" "escalations" {
   }
 }
 
+# The agent logs agent_unavailable when the model or the gateway stays unreachable and it
+# answers with the honest "busy" reply. The reply hides the outage from the user, so this
+# counts it and the alarm below tells the operators.
+resource "aws_cloudwatch_log_metric_filter" "agent_unavailable" {
+  name           = "${var.name_prefix}-agent-unavailable"
+  log_group_name = aws_cloudwatch_log_group.agent.name
+  pattern        = "{ $.event = \"agent_unavailable\" }"
+
+  metric_transformation {
+    name          = "AgentUnavailable"
+    namespace     = local.namespace
+    value         = "1"
+    default_value = "0"
+    unit          = "Count"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "agent_unavailable" {
+  alarm_name          = "${var.name_prefix}-agent-unavailable"
+  alarm_description   = "The agent answered 'service busy' at least 3 times in 5 minutes (model or gateway unreachable)."
+  namespace           = local.namespace
+  metric_name         = "AgentUnavailable"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 3
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  ok_actions          = [aws_sns_topic.alarms.arn]
+
+  depends_on = [aws_cloudwatch_log_metric_filter.agent_unavailable]
+}
+
 # ---- alarms ---------------------------------------------------------------
 
 # Error rate over 5 minutes: errors / (calls + errors) above 5 percent, and only

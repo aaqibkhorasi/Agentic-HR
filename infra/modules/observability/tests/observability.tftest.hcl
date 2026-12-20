@@ -255,3 +255,27 @@ run "async_dlq_alarm_fires_on_any_visible_message" {
     error_message = "missing data is fine and the alarm goes to the alarms topic"
   }
 }
+
+run "agent_unavailable_has_a_filter_and_an_alarm" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.agent_unavailable.pattern == "{ $.event = \"agent_unavailable\" }" && aws_cloudwatch_log_metric_filter.agent_unavailable.log_group_name == aws_cloudwatch_log_group.agent.name
+    error_message = "the filter must match agent_unavailable events in the runtime log group"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.agent_unavailable.alarm_name == "agentic-hr-test-agent-unavailable" && aws_cloudwatch_metric_alarm.agent_unavailable.metric_name == "AgentUnavailable" && aws_cloudwatch_metric_alarm.agent_unavailable.namespace == aws_cloudwatch_log_metric_filter.agent_unavailable.metric_transformation[0].namespace
+    error_message = "the alarm watches the metric the filter emits"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.agent_unavailable.statistic == "Sum" && aws_cloudwatch_metric_alarm.agent_unavailable.period == 300 && aws_cloudwatch_metric_alarm.agent_unavailable.evaluation_periods == 1 && aws_cloudwatch_metric_alarm.agent_unavailable.threshold == 3 && aws_cloudwatch_metric_alarm.agent_unavailable.comparison_operator == "GreaterThanOrEqualToThreshold"
+    error_message = "sum of 3 or more in 5 minutes"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.agent_unavailable.treat_missing_data == "notBreaching" && aws_cloudwatch_metric_alarm.agent_unavailable.alarm_actions == tolist([aws_sns_topic.alarms.arn])
+    error_message = "missing data is fine and the alarm goes to the alarms topic"
+  }
+}
