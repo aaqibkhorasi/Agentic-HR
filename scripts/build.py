@@ -23,6 +23,8 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Final
 
+from scripts import agent_version
+
 ROOT: Final = Path(__file__).resolve().parent.parent
 DIST: Final = ROOT / "dist"
 PLATFORM: Final = "aarch64-manylinux2014"
@@ -224,7 +226,8 @@ def build(work: Path) -> list[Path]:
         [*dependency_files(agent_deps), *sources(AGENT_SOURCES), ("main.py", AGENT_MAIN)],
     )
     write_zip(tools_zip, [*dependency_files(tools_deps), *sources(TOOLS_SOURCES)])
-    return [agent_zip, tools_zip]
+    agent_version.write(DIST / "agent_version.txt")
+    return [agent_zip, tools_zip, DIST / "agent_version.txt"]
 
 
 def _parents(name: str) -> list[str]:

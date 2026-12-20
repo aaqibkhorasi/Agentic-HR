@@ -480,6 +480,7 @@ def answer(
         tenant_id=identity.tenant_id,
         role=identity.role,
         session_id=session_id,
+        agent_version=os.environ.get("AGENT_VERSION") or "unknown",
         tools=len(tools),
         tokens_in=tokens_in,
         tokens_out=tokens_out,

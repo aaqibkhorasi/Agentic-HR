@@ -6,6 +6,7 @@ only its length is kept.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
@@ -35,6 +36,8 @@ def audit_item(
         "inputs": dict(inputs),
         "result": dict(result),
         "created_at": stamp,
+        # Which agent build made the call (set at deploy time; see scripts/agent_version.py).
+        "agent_version": os.environ.get("AGENT_VERSION") or "unknown",
         # DynamoDB TTL attribute (epoch seconds): audit records expire after two years.
         "expires_at": int((now + timedelta(days=AUDIT_RETENTION_DAYS)).timestamp()),
     }
