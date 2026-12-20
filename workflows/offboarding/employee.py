@@ -12,14 +12,26 @@ NUDGE items, and the Cognito user. Kept for other people's records, with the raw
 a pseudonym: other employees' requests (approver_id) and audit records since the start date.
 Keys are never rewritten; an item whose key holds the id belongs to the employee and is deleted.
 
+Before any table change the Cognito user is disabled and signed out globally. Access tokens
+already issued stay valid until they expire (up to one hour), so a signed-in session can still
+call tools for that long.
+
+Idempotency records whose key holds the id are deleted too; their keys are computed from the
+employee's request ids (no Scan). The pseudonym is a random alias, one per run.
+
 The report holds counts, check results and the pseudonym only, never the raw employee id.
+
+Limits (data this step cannot reach): workflow execution input and history, log groups
+(short retention), notifications already delivered, table backups, and free text inside
+other people's records that is not an exact match of the id (for example a decision reason).
+Attribute values of the string-set type are not rewritten; no writer uses them.
 """
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
+import secrets
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 
@@ -39,6 +51,7 @@ OPERATOR_ID: Final = "operator"
 _EMPLOYEE_ID: Final = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _KINDS: Final = {"REQ": "requests", "BAL": "balances", "TICKET": "tickets"}
 _RETRIES: Final = 3
+_AUDIT_LOOKBACK_DAYS: Final = 731  # audit records expire after 730 days
 
 REASON_MANAGER: Final = "employee is a manager of other employees"
 REASON_TOP_APPROVER: Final = "employee is the tenant's top approver"
@@ -53,9 +66,9 @@ def valid_employee_id(value: object) -> bool:
     return isinstance(value, str) and _EMPLOYEE_ID.fullmatch(value) is not None
 
 
-def pseudonym(tenant_id: str, employee_id: str) -> str:
-    digest = hashlib.sha256(f"{tenant_id}:{employee_id}".encode()).hexdigest()
-    return f"deleted-{digest[:12]}"
+def new_pseudonym() -> str:
+    """A random alias, not derived from the id, so it cannot be reversed."""
+    return f"deleted-{secrets.token_hex(6)}"
 
 
 def _query(table: Any, pk: str, prefix: str | None = None, index: str | None = None) -> list[Any]:
@@ -155,7 +168,26 @@ def _group(tenant_id: str) -> str:
     return f"tenant-{tenant_id}"
 
 
-def _employee_users(cognito: Any, pool_id: str, tenant_id: str, employee_id: str) -> list[str]:
+def _user_by_email(
+    cognito: Any, pool_id: str, tenant_id: str, employee_id: str, email: str | None
+) -> str | None:
+    """The username (the email) when that user exists and both custom attributes match."""
+    if not email:
+        return None
+    try:
+        user = cognito.admin_get_user(UserPoolId=pool_id, Username=email)
+    except cognito.exceptions.UserNotFoundException:
+        return None
+    attrs = {a["Name"]: a["Value"] for a in user.get("UserAttributes", [])}
+    if (
+        attrs.get("custom:tenant_id") == tenant_id
+        and attrs.get("custom:employee_id") == employee_id
+    ):
+        return str(user["Username"])
+    return None
+
+
+def _group_users(cognito: Any, pool_id: str, tenant_id: str, employee_id: str) -> list[str]:
     """Usernames in the tenant's group whose tenant and employee attributes both match."""
     usernames: list[str] = []
     kwargs: dict[str, Any] = {"UserPoolId": pool_id, "GroupName": _group(tenant_id)}
@@ -177,11 +209,45 @@ def _employee_users(cognito: Any, pool_id: str, tenant_id: str, employee_id: str
         kwargs["NextToken"] = token
 
 
+def _employee_users(
+    cognito: Any, pool_id: str, tenant_id: str, employee_id: str, email: str | None
+) -> list[str]:
+    """The user by email (seeded users are in no group), plus any group member that matches."""
+    found = _group_users(cognito, pool_id, tenant_id, employee_id)
+    by_email = _user_by_email(cognito, pool_id, tenant_id, employee_id, email)
+    if by_email is not None and by_email not in found:
+        found.append(by_email)
+    return found
+
+
+def _revoke(cognito: Any, pool_id: str, usernames: list[str]) -> None:
+    """Disable each user and end their sessions; a user who is already gone is skipped."""
+    for username in usernames:
+        try:
+            cognito.admin_disable_user(UserPoolId=pool_id, Username=username)
+            cognito.admin_user_global_sign_out(UserPoolId=pool_id, Username=username)
+        except cognito.exceptions.UserNotFoundException:
+            continue
+
+
+def _delete_idempotency(table: Any, tenant_id: str, keys: set[str]) -> int:
+    """Delete the idempotency records with these keys; return how many existed."""
+    count = 0
+    for key in sorted(keys):
+        old = table.delete_item(
+            Key={"PK": f"TENANT#{tenant_id}#IDEM#{key}", "SK": "IDEM"}, ReturnValues="ALL_OLD"
+        )
+        count += 1 if old.get("Attributes") else 0
+    return count
+
+
 def _audit_days(start: str, today: date) -> list[str]:
+    """Each day from the start date, but not before the audit retention window."""
+    floor = today - timedelta(days=_AUDIT_LOOKBACK_DAYS)
     try:
-        first = date.fromisoformat(start[:10])
+        first = max(date.fromisoformat(start[:10]), floor)
     except ValueError:
-        first = today
+        first = floor
     first = min(first, today)
     return [(first + timedelta(days=n)).isoformat() for n in range((today - first).days + 1)]
 
@@ -207,7 +273,7 @@ def delete_employee(
     if not valid_employee_id(employee_id):
         raise ValueError("employee_id is not a valid employee id")
 
-    alias = pseudonym(tenant_id, employee_id)
+    alias = new_pseudonym()
     tenant_pk = f"TENANT#{tenant_id}"
     emp_pk = f"{tenant_pk}#EMP#{employee_id}"
     nudge_pk = f"{tenant_pk}#NUDGE#{employee_id}"
@@ -233,9 +299,13 @@ def delete_employee(
     own = next((e for e in employees if e["SK"] == f"EMP#{employee_id}"), None)
     start = str((own or {}).get("start_date") or meta.get("created_at") or now.date().isoformat())
     days = _audit_days(start, now.date())
+    email = (own or {}).get("email")
 
-    # 1. Delete the employee's own rows.
+    # 1. Cut off access first, then delete the employee's own rows.
+    users = _employee_users(cognito, pool_id, tenant_id, employee_id, email)
+    _revoke(cognito, pool_id, users)
     partition = _query(table, emp_pk)
+    idem_keys = _own_idempotency_keys(partition, employee_id)
     deleted = {"requests": 0, "balances": 0, "tickets": 0, "other": 0}
     for item in partition:
         kind = _KINDS.get(str(item["SK"]).split("#")[0], "other")
@@ -247,15 +317,18 @@ def delete_employee(
     _delete(table, confirmations)
     nudges = _query(table, nudge_pk)
     _delete(table, nudges)
-    users = _employee_users(cognito, pool_id, tenant_id, employee_id)
     for username in users:
-        cognito.admin_delete_user(UserPoolId=pool_id, Username=username)
+        try:
+            cognito.admin_delete_user(UserPoolId=pool_id, Username=username)
+        except cognito.exceptions.UserNotFoundException:
+            continue
     report["deleted"] = {
         **deleted,
         "employee": len(employee_items),
         "confirmations": len(confirmations),
         "nudges": len(nudges),
         "cognito_users": len(users),
+        "idempotency": 0,
     }
 
     # 2. Pseudonymize what is kept for other people.
@@ -268,6 +341,11 @@ def delete_employee(
             candidates[(item["PK"], item["SK"])] = item
     for item in _query(table, queue, index="GSI1"):
         candidates[(item["PK"], item["SK"])] = item
+    # Decisions the employee made on other people's requests have a stored reply per approver.
+    for item in candidates.values():
+        if item.get("decided_by") == employee_id and item.get("request_id"):
+            idem_keys.add(f"decide-{employee_id}-{item['request_id']}")
+    report["deleted"]["idempotency"] = _delete_idempotency(table, tenant_id, idem_keys)
     requests_done = sum(_rewrite(table, i, employee_id, alias, queue) for i in candidates.values())
     audit_done = 0
     for day in days:
@@ -285,15 +363,37 @@ def delete_employee(
     )
 
     # 4. Verify by reading everything again.
-    report["checks"] = _checks(table, cognito, pool_id, tenant_id, employee_id, days)
+    report["checks"] = _checks(table, cognito, pool_id, tenant_id, employee_id, days, email)
     report["status"] = "deleted"
     report["verified"] = all(report["checks"].values())
     log_event("employee_deleted", tenant_id=tenant_id, pseudonym=alias, verified=report["verified"])
     return report
 
 
+def _own_idempotency_keys(items: list[Any], employee_id: str) -> set[str]:
+    """Idempotency keys that hold the id or belong to the employee's own requests."""
+    keys: set[str] = set()
+    for item in items:
+        if not str(item["SK"]).startswith("REQ#"):
+            continue
+        request_id = str(item.get("request_id") or str(item["SK"]).rsplit("#", 1)[-1])
+        keys.add(f"cancel-{employee_id}-{request_id}")
+        if item.get("idempotency_key"):
+            keys.add(str(item["idempotency_key"]))
+        for who in (item.get("decided_by"), item.get("approver_id")):
+            if isinstance(who, str) and who:
+                keys.add(f"decide-{who}-{request_id}")
+    return keys
+
+
 def _checks(
-    table: Any, cognito: Any, pool_id: str, tenant_id: str, employee_id: str, days: list[str]
+    table: Any,
+    cognito: Any,
+    pool_id: str,
+    tenant_id: str,
+    employee_id: str,
+    days: list[str],
+    email: str | None,
 ) -> dict[str, bool]:
     tenant_pk = f"TENANT#{tenant_id}"
     queue = f"{tenant_pk}#APPROVER#{employee_id}"
@@ -310,7 +410,7 @@ def _checks(
         "employee_item_gone": emp_item is None,
         "no_confirmations": not _query(table, tenant_pk, f"CONFIRM#{employee_id}#"),
         "no_nudges": not _query(table, f"{tenant_pk}#NUDGE#{employee_id}"),
-        "cognito_user_gone": not _employee_users(cognito, pool_id, tenant_id, employee_id),
+        "cognito_user_gone": not _employee_users(cognito, pool_id, tenant_id, employee_id, email),
         "approver_queue_clean": not _query(table, queue, index="GSI1"),
         "audit_clean": audit_clean,
     }

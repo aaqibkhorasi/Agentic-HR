@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
@@ -24,7 +25,8 @@ NOW = datetime(2027, 3, 1, 9, 30, tzinfo=UTC)
 POOL = "pool"
 # acme: e005 (Liam) reports to e004, manages nobody, is not the top approver (e002).
 TARGET = "e005"
-PSEUDO = emp.pseudonym("acme", TARGET)
+EMAIL = {(t, e.employee_id): e.email for t in ("acme", "globex") for e in load_seed(t).employees}
+TARGET_EMAIL = EMAIL[("acme", TARGET)]
 
 
 def all_items(table: Any) -> dict[tuple[str, str], dict[str, Any]]:
@@ -52,10 +54,11 @@ def cognito() -> Iterator[Any]:
         )["UserPool"]["Id"]
         global POOL
         POOL = pool
+        # Seeded users (make seed) are in no group; onboarded users are. acme e005 is ungrouped.
         for tenant, ids in (("acme", ["e005", "e006"]), ("globex", ["e005"])):
             client.create_group(UserPoolId=pool, GroupName=f"tenant-{tenant}")
             for emp_id in ids:
-                name = f"{tenant}-{emp_id}@x.example"
+                name = EMAIL[(tenant, emp_id)]
                 client.admin_create_user(
                     UserPoolId=pool,
                     Username=name,
@@ -64,9 +67,10 @@ def cognito() -> Iterator[Any]:
                         {"Name": "custom:employee_id", "Value": emp_id},
                     ],
                 )
-                client.admin_add_user_to_group(
-                    UserPoolId=pool, Username=name, GroupName=f"tenant-{tenant}"
-                )
+                if (tenant, emp_id) != ("acme", TARGET):
+                    client.admin_add_user_to_group(
+                        UserPoolId=pool, Username=name, GroupName=f"tenant-{tenant}"
+                    )
         yield client
 
 
@@ -93,7 +97,33 @@ def add_noise(table: Any) -> None:
             "SK": "REQ#2027-04-05#r1",
             "status": "APPROVED",
             "approver_id": "e004",
+            "request_id": "r1",
+            "idempotency_key": "submit-abc",
         },
+        # Idempotency records: four hold the id or belong to its requests, one is someone else's.
+        {"PK": "TENANT#acme#IDEM#submit-abc", "SK": "IDEM"},
+        {"PK": f"TENANT#acme#IDEM#cancel-{TARGET}-r1", "SK": "IDEM"},
+        {"PK": "TENANT#acme#IDEM#decide-e004-r1", "SK": "IDEM"},
+        {"PK": f"TENANT#acme#IDEM#decide-{TARGET}-r4", "SK": "IDEM"},
+        {"PK": "TENANT#acme#IDEM#cancel-e006-r3", "SK": "IDEM"},
+        # A request of another employee that the target decided.
+        {
+            "PK": "TENANT#acme#EMP#e006",
+            "SK": "REQ#2027-02-04#r4",
+            "request_id": "r4",
+            "status": "APPROVED",
+            "decided_by": TARGET,
+            "approver_id": "e004",
+        },
+        # Rows of e0050, whose id starts with the target's.
+        {"PK": "TENANT#acme", "SK": f"CONFIRM#{TARGET}0#abc"},
+        {"PK": f"TENANT#acme#NUDGE#{TARGET}0", "SK": "TOPIC#t#WEEK#2027-W09"},
+        {
+            "PK": f"TENANT#acme#EMP#{TARGET}0",
+            "SK": "REQ#2027-02-02#r9",
+            "approver_id": f"{TARGET}0",
+        },
+        {"PK": f"TENANT#acme#IDEM#cancel-{TARGET}0-r9", "SK": "IDEM"},
         # Another employee's decided request that names the target as approver.
         {
             "PK": "TENANT#acme#EMP#e006",
@@ -182,7 +212,7 @@ def test_pending_approvals_refuse(table: Any, cognito: Any) -> None:
     report = emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
     assert (report["status"], report["reason"]) == ("refused", emp.REASON_PENDING)
     assert all_items(table) == before
-    assert any("acme-e005" in u for u in usernames(cognito))
+    assert TARGET_EMAIL in usernames(cognito)
 
 
 def test_full_deletion(table: Any, cognito: Any) -> None:
@@ -196,7 +226,8 @@ def test_full_deletion(table: Any, cognito: Any) -> None:
     assert report["status"] == "deleted"
     assert report["verified"] is True
     assert all(report["checks"].values()) and len(report["checks"]) == 7
-    assert report["pseudonym"] == PSEUDO
+    PSEUDO = report["pseudonym"]
+    assert re.fullmatch(r"deleted-[0-9a-f]{12}", PSEUDO)
     assert report["deleted"] == {
         "requests": 1,
         "balances": 3,
@@ -206,8 +237,9 @@ def test_full_deletion(table: Any, cognito: Any) -> None:
         "confirmations": 1,
         "nudges": 1,
         "cognito_users": 1,
+        "idempotency": 4,
     }
-    assert report["pseudonymized"] == {"requests": 1, "audit": 2}
+    assert report["pseudonymized"] == {"requests": 2, "audit": 2}
     assert TARGET not in json.dumps(report)
 
     gone = {k for k in before if k not in after}
@@ -218,16 +250,25 @@ def test_full_deletion(table: Any, cognito: Any) -> None:
         or k == ("TENANT#acme", f"EMP#{TARGET}")
         or k == ("TENANT#acme", f"CONFIRM#{TARGET}#abc")
         or k[0] == f"TENANT#acme#NUDGE#{TARGET}"
+        or k[0]
+        in {
+            "TENANT#acme#IDEM#submit-abc",
+            f"TENANT#acme#IDEM#cancel-{TARGET}-r1",
+            "TENANT#acme#IDEM#decide-e004-r1",
+            f"TENANT#acme#IDEM#decide-{TARGET}-r4",
+        }
     }
-    assert len(gone) == 1 + 3 + 2 + 1 + 1
+    assert len(gone) == 1 + 3 + 2 + 1 + 1 + 4
 
     # Everything else is untouched, except the pseudonymized and the new audit records.
     changed = {k for k in after if k in before and after[k] != before[k]}
     new = set(after) - set(before)
     assert len(new) == 1 and next(iter(new))[0] == "TENANT#acme#AUDIT#2027-03-01"
     assert {k for k in changed if "AUDIT" not in k[0]} == {
-        ("TENANT#acme#EMP#e006", "REQ#2027-02-02#r2")
+        ("TENANT#acme#EMP#e006", "REQ#2027-02-02#r2"),
+        ("TENANT#acme#EMP#e006", "REQ#2027-02-04#r4"),
     }
+    assert after[("TENANT#acme#EMP#e006", "REQ#2027-02-04#r4")]["decided_by"] == PSEUDO
     # Second employee, other request and the other tenant: item for item.
     for k in before:
         if (
@@ -262,8 +303,8 @@ def test_full_deletion(table: Any, cognito: Any) -> None:
     assert all(TARGET not in k[0] and TARGET not in k[1] for k in after if "e006" in k[0])
 
     names = usernames(cognito)
-    assert names == users - {"acme-e005@x.example"}
-    assert "globex-e005@x.example" in names and "acme-e006@x.example" in names
+    assert names == users - {TARGET_EMAIL}
+    assert EMAIL[("globex", TARGET)] in names and EMAIL[("acme", "e006")] in names
 
 
 def test_rerun_is_harmless(table: Any, cognito: Any) -> None:
@@ -321,5 +362,125 @@ def test_concurrent_change_is_not_lost(
     monkeypatch.setattr(table, "update_item", racing, raising=False)
     report = emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
     item = table.get_item(Key={"PK": "TENANT#acme#EMP#e006", "SK": "REQ#2027-02-02#r2"})["Item"]
-    assert (item["approver_id"], item["n"], item["extra"]) == (PSEUDO, 2, "x")
+    assert (item["approver_id"], item["n"], item["extra"]) == (report["pseudonym"], 2, "x")
     assert report["pseudonymized"]["requests"] == 1
+
+
+class Spy:
+    """A Cognito client that records calls, and the table state when each one happened."""
+
+    def __init__(self, inner: Any, table: Any) -> None:
+        self.inner = inner
+        self.table = table
+        self.calls: list[str] = []
+        self.snapshots: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
+
+    def __getattr__(self, name: str) -> Any:
+        target = getattr(self.inner, name)
+        if name not in ("admin_disable_user", "admin_user_global_sign_out", "admin_delete_user"):
+            return target
+
+        def call(**kw: Any) -> Any:
+            self.calls.append(name)
+            self.snapshots[name] = all_items(self.table)
+            return target(**kw)
+
+        return call
+
+
+def test_access_is_cut_before_any_table_change(table: Any, cognito: Any) -> None:
+    add_noise(table)
+    before = all_items(table)
+    spy = Spy(cognito, table)
+    emp.delete_employee(table, spy, POOL, "acme", TARGET, NOW)
+    assert spy.calls == ["admin_disable_user", "admin_user_global_sign_out", "admin_delete_user"]
+    assert spy.snapshots["admin_disable_user"] == before
+    assert spy.snapshots["admin_user_global_sign_out"] == before
+    assert spy.snapshots["admin_delete_user"] != before
+
+
+def test_refusal_does_not_disable_the_user(table: Any, cognito: Any) -> None:
+    spy = Spy(cognito, table)
+    report = emp.delete_employee(table, spy, POOL, "acme", "e004", NOW)
+    assert report["status"] == "refused"
+    assert spy.calls == []
+
+
+def test_missing_user_is_skipped(table: Any, cognito: Any) -> None:
+    cognito.admin_delete_user(UserPoolId=POOL, Username=TARGET_EMAIL)
+    report = emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
+    assert report["verified"] is True
+    assert report["deleted"]["cognito_users"] == 0
+
+
+def test_user_with_other_attributes_is_kept(table: Any, cognito: Any) -> None:
+    cognito.admin_update_user_attributes(
+        UserPoolId=POOL,
+        Username=TARGET_EMAIL,
+        UserAttributes=[{"Name": "custom:employee_id", "Value": "e777"}],
+    )
+    report = emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
+    assert report["deleted"]["cognito_users"] == 0
+    assert TARGET_EMAIL in usernames(cognito)
+
+
+def test_prefix_ids_are_untouched(table: Any, cognito: Any) -> None:
+    add_noise(table)
+    before = all_items(table)
+    emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
+    after = all_items(table)
+    prefixed = [k for k in before if f"{TARGET}0" in k[0] or f"{TARGET}0" in k[1]]
+    assert len(prefixed) == 4
+    for k in prefixed:
+        assert after[k] == before[k]
+
+
+def test_audit_sweep_is_limited_to_the_retention_window() -> None:
+    days = emp._audit_days("2014-01-01", NOW.date())
+    assert len(days) == 732
+    assert days[-1] == "2027-03-01"
+    assert emp._audit_days("2027-02-27", NOW.date()) == ["2027-02-27", "2027-02-28", "2027-03-01"]
+
+
+def test_pseudonym_is_random() -> None:
+    assert emp.new_pseudonym() != emp.new_pseudonym()
+
+
+@pytest.mark.parametrize(
+    "check", ["audit_clean", "approver_queue_clean", "cognito_user_gone", "no_confirmations"]
+)
+def test_each_check_can_fail(
+    table: Any, cognito: Any, monkeypatch: pytest.MonkeyPatch, check: str
+) -> None:
+    real = emp._checks
+
+    def leftover(*args: Any) -> dict[str, bool]:
+        if check == "audit_clean":
+            item = audit_item(Identity("acme", TARGET, "employee"), "t", {}, {}, NOW, "late")
+            table.put_item(Item=item)
+        elif check == "approver_queue_clean":
+            table.put_item(
+                Item={
+                    "PK": "TENANT#acme#EMP#e006",
+                    "SK": "REQ#x",
+                    "GSI1PK": f"TENANT#acme#APPROVER#{TARGET}",
+                    "GSI1SK": "STATUS#APPROVED#1",
+                }
+            )
+        elif check == "cognito_user_gone":
+            cognito.admin_create_user(
+                UserPoolId=POOL,
+                Username=TARGET_EMAIL,
+                UserAttributes=[
+                    {"Name": "custom:tenant_id", "Value": "acme"},
+                    {"Name": "custom:employee_id", "Value": TARGET},
+                ],
+            )
+        else:
+            table.put_item(Item={"PK": "TENANT#acme", "SK": f"CONFIRM#{TARGET}#late"})
+        return real(*args)
+
+    monkeypatch.setattr(emp, "_checks", leftover)
+    report = emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
+    assert report["checks"][check] is False
+    assert report["verified"] is False
