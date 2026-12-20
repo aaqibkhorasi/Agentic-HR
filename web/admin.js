@@ -66,6 +66,22 @@ async function get(config, path, failure) {
   return body;
 }
 
+// A request keeps its idempotency key until it succeeds or its values change, so a retry after
+// a lost reply is the same request to the server instead of a second one.
+function retryKey() {
+  let sent = null;
+  return {
+    forValues(values) {
+      const signature = JSON.stringify(values);
+      if (!sent || sent.signature !== signature) sent = { signature, key: crypto.randomUUID() };
+      return sent.key;
+    },
+    done() {
+      sent = null;
+    },
+  };
+}
+
 // Employees ---------------------------------------------------------------------------------
 
 function adjustForm(config, employee, reload) {
@@ -88,6 +104,7 @@ function adjustForm(config, employee, reload) {
   const submit = el("button", "Adjust");
   submit.type = "submit";
   const note = el("span");
+  const retry = retryKey();
   reason.addEventListener("input", () => {
     counter.textContent = `${reason.value.trim().length}/300`;
   });
@@ -101,15 +118,11 @@ function adjustForm(config, employee, reload) {
     submit.disabled = true;
     note.textContent = "";
     try {
+      const values = { leave_type: type.value, hours: hours.value.trim(), reason: text };
       const response = await api(config, `/admin/balances/${encodeURIComponent(employee.employee_id)}/adjust`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          leave_type: type.value,
-          hours: hours.value.trim(),
-          reason: text,
-          idempotency_key: crypto.randomUUID(),
-        }),
+        body: JSON.stringify({ ...values, idempotency_key: retry.forValues(values) }),
       });
       const body = await readJson(response);
       if (response.status === 403) return say(NOT_HR);
@@ -117,6 +130,7 @@ function adjustForm(config, employee, reload) {
         note.textContent = body.message ?? "That adjustment was not accepted.";
         return;
       }
+      retry.done();
       say(`Adjusted ${employee.name || employee.employee_id}: ${type.value} now ${hoursText(body.available_hours)}.`);
       await reload();
     } catch {
@@ -269,11 +283,15 @@ function setupPolicy(config) {
   upload.type = "button";
   const out = el("div");
   panel.append(label, text, upload, out);
+  const retry = retryKey();
   let timer = null;
   let generation = 0;
 
+  let watching = null; // the run the last upload started
+
   async function refresh() {
-    const body = await get(config, "/admin/policy", "Could not load the policy status.");
+    const query = watching ? `?execution=${encodeURIComponent(watching)}` : "";
+    const body = await get(config, `/admin/policy${query}`, "Could not load the policy status.");
     return body ? renderPolicy(out, body) : null;
   }
 
@@ -307,11 +325,13 @@ function setupPolicy(config) {
       const response = await api(config, "/admin/policy", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ markdown: text.value, idempotency_key: crypto.randomUUID() }),
+        body: JSON.stringify({ markdown: text.value, idempotency_key: retry.forValues(text.value) }),
       });
       const body = await readJson(response);
       if (response.status === 403) return say(NOT_HR);
       if (!response.ok) return say(body.message ?? "The upload was not accepted.");
+      retry.done();
+      watching = body.execution_name ?? null;
       const extra = Object.entries(body).filter(([k]) => k !== "message").map(([k, v]) => `${k}: ${shown(v)}`);
       say(["Uploaded. Re-indexing started.", body.message, ...extra].filter(Boolean).join(" "));
       await refresh();

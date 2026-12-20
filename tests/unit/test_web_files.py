@@ -108,12 +108,19 @@ def test_admin_page_files_exist_and_use_text_content_only() -> None:
     assert '<script type="module" src="admin.js"></script>' in (WEB / "admin.html").read_text()
 
 
-def test_admin_page_calls_the_admin_api_with_a_fresh_idempotency_key() -> None:
+def test_admin_page_calls_the_admin_api_and_keeps_its_key_across_retries() -> None:
     code = (WEB / "admin.js").read_text()
     for route in ("/admin/employees", "/admin/tickets", "/admin/sessions", "/admin/policy"):
         assert route in code, route
     assert "/adjust" in code
-    assert "crypto.randomUUID()" in code
+    # One key per unchanged request: made when the values change, dropped after a success,
+    # never made inline in the request body.
+    assert code.count("crypto.randomUUID()") == 1
+    assert "idempotency_key: crypto.randomUUID()" not in code
+    assert "idempotency_key: retry.forValues(values)" in code
+    assert "idempotency_key: retry.forValues(text.value)" in code
+    assert code.count("retry.done()") == 2
+    assert "?execution=" in code and "watching = body.execution_name" in code
     assert "This page is for HR." in code
 
 
