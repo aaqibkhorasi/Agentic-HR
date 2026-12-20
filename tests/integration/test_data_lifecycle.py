@@ -182,6 +182,8 @@ def fixtures(table: Any) -> Iterator[dict[str, Any]]:
             "approver_id": DECIDER,
             "decided_by": DECIDER,
             "created_at": now.isoformat(),
+            "GSI1PK": f"{pk}#APPROVER#{DECIDER}",
+            "GSI1SK": f"STATUS#APPROVED#{now.isoformat()}",
         }
     )
     put({"PK": f"{pk}#IDEM#decide-{DECIDER}-{REQUEST_ID}", "SK": "IDEM", "status": "APPROVED"})

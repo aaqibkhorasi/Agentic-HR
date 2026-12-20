@@ -160,10 +160,12 @@ run "both_machines_fail_when_not_verified" {
       m.type == "STANDARD"
       && jsondecode(m.definition).States["CheckReport"].Type == "Choice"
       && jsondecode(m.definition).States[jsondecode(m.definition).States["CheckReport"].Default].Error == "OffboardingNotVerified"
-      && jsondecode(m.definition).States["CheckReport"].Choices[1].BooleanEquals == true
+      && jsondecode(m.definition).States["CheckReport"].Choices[2].BooleanEquals == true
       && jsondecode(m.definition).States["CheckReport"].Choices[0].StringEquals == "refused"
+      && jsondecode(m.definition).States["CheckReport"].Choices[1].StringEquals == "not_found"
+      && jsondecode(m.definition).States[jsondecode(m.definition).States["CheckReport"].Choices[1].Next].Error == "OffboardingNotFound"
     ])
-    error_message = "each machine needs a Choice that fails unless verified and not refused"
+    error_message = "each machine needs a Choice that fails unless verified, and fails when refused or not found"
   }
 }
 
@@ -221,9 +223,35 @@ run "cognito_is_scoped_to_the_user_pool_on_both_roles" {
       [for s in jsondecode(aws_iam_role_policy.offboard_employee.policy).Statement : s.Resource if s.Sid == "ManageEmployeeUser"][0] == var.user_pool_arn
       && [for s in jsondecode(aws_iam_role_policy.offboard_tenant.policy).Statement : s.Resource if s.Sid == "RemoveTenantUsersAndGroup"][0] == var.user_pool_arn
       && [for s in jsondecode(aws_iam_role_policy.offboard_employee.policy).Statement : s.Resource if s.Sid == "AssumeDataRole"][0] == aws_iam_role.offboard_employee_data.arn
-      && length(jsondecode(aws_iam_role_policy.offboard_employee.policy).Statement) == 3
+      && length(jsondecode(aws_iam_role_policy.offboard_employee.policy).Statement) == 6
     )
-    error_message = "Cognito actions only on the user pool; the employee role has logs, the data role assume and Cognito only"
+    error_message = "Cognito actions only on the user pool; the employee role has logs, the data role assume, Cognito and the bundle statements only"
+  }
+}
+
+run "employee_role_reaches_only_the_bundle_employees_file" {
+  assert {
+    condition = jsonencode({
+      for s in jsondecode(aws_iam_role_policy.offboard_employee.policy).Statement : s.Sid => {
+        action   = flatten([s.Action])
+        resource = s.Resource
+      } if contains(["ListBundleVersions", "ChangeBundleEmployees", "UseBundleKey"], s.Sid)
+      }) == jsonencode({
+      ListBundleVersions    = { action = ["s3:ListBucketVersions"], resource = "arn:aws:s3:::agentic-hr-test-onboarding" }
+      ChangeBundleEmployees = { action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObjectVersion"], resource = "arn:aws:s3:::agentic-hr-test-onboarding/tenants/*/employees.json" }
+      UseBundleKey          = { action = ["kms:Decrypt", "kms:GenerateDataKey"], resource = var.kms_key_arn }
+    })
+    error_message = "the employee role may read, write and delete versions of tenants/*/employees.json only"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_iam_role_policy.offboard_employee.policy).Statement : s.Condition.StringLike["s3:prefix"] if s.Sid == "ListBundleVersions"][0] == ["tenants/*"]
+    error_message = "listing versions is limited to the tenants/ prefix"
+  }
+
+  assert {
+    condition     = aws_lambda_function.offboard_employee.environment[0].variables["BUNDLE_BUCKET"] == aws_s3_bucket.onboarding.id
+    error_message = "the employee function needs the bundle bucket name"
   }
 }
 

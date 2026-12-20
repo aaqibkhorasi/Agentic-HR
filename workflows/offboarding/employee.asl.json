@@ -35,6 +35,11 @@
           "Next": "Refused"
         },
         {
+          "Variable": "$.status",
+          "StringEquals": "not_found",
+          "Next": "NotFound"
+        },
+        {
           "Variable": "$.verified",
           "BooleanEquals": true,
           "Next": "Done"
@@ -49,6 +54,11 @@
       "Type": "Fail",
       "Error": "OffboardingRefused",
       "CausePath": "$.reason"
+    },
+    "NotFound": {
+      "Type": "Fail",
+      "Error": "OffboardingNotFound",
+      "Cause": "Nothing was found for this employee id (no record, data or user). Check the id; the report says nothing was deleted."
     },
     "NotVerified": {
       "Type": "Fail",

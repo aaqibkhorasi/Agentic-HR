@@ -10,7 +10,6 @@
 locals {
   offboard_employee_name = "${var.name_prefix}-offboard-employee"
   offboard_tenant_name   = "${var.name_prefix}-offboard-tenant"
-  offboard_vector_bucket = "arn:${local.partition}:s3vectors:${local.region}:${local.account_id}:bucket/${var.vector_bucket_name}"
   offboard_machines = {
     employee = { name = "${var.name_prefix}-offboard-employee", function_arn = aws_lambda_function.offboard_employee.arn }
     tenant   = { name = "${var.name_prefix}-offboard-tenant", function_arn = aws_lambda_function.offboard_tenant.arn }
@@ -112,6 +111,31 @@ resource "aws_iam_role_policy" "offboard_employee" {
         Resource = aws_iam_role.offboard_employee_data.arn
       },
       {
+        # The bundle's employees.json is rewritten without the person and its older versions
+        # are deleted. IAM cannot scope a key to the tenant tag here: the code builds the key
+        # from the validated tenant id, and the path is limited to one file name.
+        Sid      = "ListBundleVersions"
+        Effect   = "Allow"
+        Action   = "s3:ListBucketVersions"
+        Resource = aws_s3_bucket.onboarding.arn
+        Condition = {
+          StringLike = { "s3:prefix" = ["tenants/*"] }
+        }
+      },
+      {
+        Sid      = "ChangeBundleEmployees"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObjectVersion"]
+        Resource = "${aws_s3_bucket.onboarding.arn}/tenants/*/employees.json"
+      },
+      {
+        # One CMK encrypts the table and the bundle bucket.
+        Sid      = "UseBundleKey"
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource = var.kms_key_arn
+      },
+      {
         Sid    = "ManageEmployeeUser"
         Effect = "Allow"
         Action = [
@@ -142,6 +166,7 @@ resource "aws_lambda_function" "offboard_employee" {
       TABLE_ARN     = var.table_arn
       DATA_ROLE_ARN = aws_iam_role.offboard_employee_data.arn
       USER_POOL_ID  = var.user_pool_id
+      BUNDLE_BUCKET = aws_s3_bucket.onboarding.id
     }
   }
 

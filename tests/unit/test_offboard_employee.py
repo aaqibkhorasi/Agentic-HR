@@ -16,6 +16,7 @@ from auth.pre_token import Identity
 from seed.load import seed_table
 from seed.model import load_seed
 from tests.unit.request_helpers import table
+from tools.escalate_to_hr.handler import escalation_key
 from tools.shared.audit import audit_item
 from workflows.offboarding import employee as emp
 
@@ -225,7 +226,7 @@ def test_full_deletion(table: Any, cognito: Any) -> None:
 
     assert report["status"] == "deleted"
     assert report["verified"] is True
-    assert all(report["checks"].values()) and len(report["checks"]) == 8
+    assert all(report["checks"].values()) and len(report["checks"]) == 9
     PSEUDO = report["pseudonym"]
     assert re.fullmatch(r"deleted-[0-9a-f]{12}", PSEUDO)
     assert report["deleted"] == {
@@ -238,6 +239,7 @@ def test_full_deletion(table: Any, cognito: Any) -> None:
         "nudges": 1,
         "cognito_users": 1,
         "idempotency": 4,
+        "bundle_entries_removed": 0,
     }
     assert report["pseudonymized"] == {"requests": 2, "audit": 2}
     assert TARGET not in json.dumps(report)
@@ -310,6 +312,7 @@ def test_full_deletion(table: Any, cognito: Any) -> None:
 def test_rerun_is_harmless(table: Any, cognito: Any) -> None:
     emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
     again = emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
+    assert again["status"] == "not_found"  # nothing is left, so the machine fails
     assert again["verified"] is True
     assert sum(again["deleted"].values()) == 0
     assert again["pseudonymized"] == {"requests": 0, "audit": 0}
@@ -462,6 +465,7 @@ def test_each_check_can_fail(
     table: Any, cognito: Any, monkeypatch: pytest.MonkeyPatch, check: str
 ) -> None:
     add_noise(table)
+    monkeypatch.setattr(emp, "_sleep", lambda _s: None)
     real = emp._checks
 
     def leftover(*args: Any) -> dict[str, bool]:
@@ -537,3 +541,232 @@ def test_rerun_after_failure_before_the_cognito_delete(
     assert report["verified"] is True
     assert TARGET_EMAIL not in usernames(cognito)
     assert report["deleted"]["cognito_users"] == 1
+
+
+# --- the onboarding bundle -------------------------------------------------------------------
+
+BUCKET = "bundles"
+BUNDLE_KEY = "tenants/acme/employees.json"
+
+
+def _people(*ids: str) -> bytes:
+    return json.dumps([{"employee_id": i, "name": f"Person {i}"} for i in ids]).encode()
+
+
+@pytest.fixture
+def s3(cognito: Any) -> Any:
+    client = boto3.client("s3")
+    client.create_bucket(Bucket=BUCKET)
+    client.put_bucket_versioning(Bucket=BUCKET, VersioningConfiguration={"Status": "Enabled"})
+    return client
+
+
+def _versions(s3: Any, key: str = BUNDLE_KEY) -> list[Any]:
+    page = s3.list_object_versions(Bucket=BUCKET, Prefix=key)
+    return [
+        v for v in (*page.get("Versions", []), *page.get("DeleteMarkers", [])) if v["Key"] == key
+    ]
+
+
+def _current_ids(s3: Any) -> list[str]:
+    body = json.loads(s3.get_object(Bucket=BUCKET, Key=BUNDLE_KEY)["Body"].read())
+    return [e["employee_id"] for e in body]
+
+
+def _delete(table: Any, cognito: Any, s3: Any) -> dict[str, Any]:
+    return emp.delete_employee(
+        table, cognito, POOL, "acme", TARGET, NOW, s3=s3, bundle_bucket=BUCKET
+    )
+
+
+def test_bundle_entry_and_older_versions_are_removed(table: Any, cognito: Any, s3: Any) -> None:
+    s3.put_object(Bucket=BUCKET, Key=BUNDLE_KEY, Body=_people(TARGET, "e006"))
+    s3.put_object(Bucket=BUCKET, Key=BUNDLE_KEY, Body=_people(TARGET, "e006", "e007"))
+    s3.put_object(Bucket=BUCKET, Key=BUNDLE_KEY + ".bak", Body=_people(TARGET))
+    s3.put_object(Bucket=BUCKET, Key="tenants/globex/employees.json", Body=_people(TARGET))
+    s3.delete_object(Bucket=BUCKET, Key=BUNDLE_KEY)  # a delete marker on top ...
+    s3.put_object(
+        Bucket=BUCKET, Key=BUNDLE_KEY, Body=_people(TARGET, "e006", "e007")
+    )  # ... then back
+
+    report = _delete(table, cognito, s3)
+
+    assert report["verified"] is True and report["checks"]["bundle_clean"] is True
+    assert report["deleted"]["bundle_entries_removed"] == 1
+    assert _current_ids(s3) == ["e006", "e007"]
+    assert len(_versions(s3)) == 1  # older versions and the delete marker are gone
+    assert len(_versions(s3, BUNDLE_KEY + ".bak")) == 1
+    assert len(_versions(s3, "tenants/globex/employees.json")) == 1
+    assert TARGET not in json.dumps(report)
+
+
+def test_bundle_missing_or_not_configured_counts_zero(table: Any, cognito: Any, s3: Any) -> None:
+    missing = _delete(table, cognito, s3)
+    assert missing["deleted"]["bundle_entries_removed"] == 0
+    assert missing["checks"]["bundle_clean"] is True
+    none = emp.delete_employee(table, cognito, POOL, "acme", "e006", NOW, s3=s3, bundle_bucket=None)
+    assert none["deleted"]["bundle_entries_removed"] == 0
+    assert none["checks"]["bundle_clean"] is True
+
+
+def test_bundle_is_cleaned_before_the_emp_item_goes(
+    table: Any, cognito: Any, s3: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s3.put_object(Bucket=BUCKET, Key=BUNDLE_KEY, Body=_people(TARGET, "e006"))
+    s3.put_object(Bucket=BUCKET, Key=BUNDLE_KEY, Body=_people(TARGET, "e006"))
+
+    def boom(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("s3 down")
+
+    monkeypatch.setattr(s3, "delete_objects", boom)
+    with pytest.raises(RuntimeError):
+        _delete(table, cognito, s3)
+    assert table.get_item(Key={"PK": "TENANT#acme", "SK": f"EMP#{TARGET}"}).get("Item")
+    monkeypatch.undo()
+    # The current file is already rewritten; the rerun still finds the person and finishes.
+    report = _delete(table, cognito, s3)
+    assert report["status"] == "deleted" and report["verified"] is True
+    assert report["deleted"]["bundle_entries_removed"] == 0
+    assert len(_versions(s3)) == 1 and _current_ids(s3) == ["e006"]
+
+
+def test_bundle_with_only_a_delete_marker_current_loses_every_version(
+    table: Any, cognito: Any, s3: Any
+) -> None:
+    s3.put_object(Bucket=BUCKET, Key=BUNDLE_KEY, Body=_people(TARGET))
+    s3.delete_object(Bucket=BUCKET, Key=BUNDLE_KEY)
+    report = _delete(table, cognito, s3)
+    assert report["checks"]["bundle_clean"] is True
+    assert _versions(s3) == []
+
+
+def test_bundle_clean_check_fails_on_a_leftover(
+    table: Any, cognito: Any, s3: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s3.put_object(Bucket=BUCKET, Key=BUNDLE_KEY, Body=_people(TARGET, "e006"))
+    real = emp._checks
+
+    def leftover(*args: Any) -> dict[str, bool]:
+        s3.put_object(Bucket=BUCKET, Key=BUNDLE_KEY, Body=_people(TARGET, "e006"))
+        return real(*args)
+
+    monkeypatch.setattr(emp, "_checks", leftover)
+    report = _delete(table, cognito, s3)
+    assert report["checks"]["bundle_clean"] is False
+    assert report["verified"] is False
+
+
+# --- not found, audit window, midnight, index lag, escalation keys -----------------------------
+
+
+def test_unknown_employee_is_not_found(table: Any, cognito: Any) -> None:
+    before = all_items(table)
+    users = usernames(cognito)
+    report = emp.delete_employee(table, cognito, POOL, "acme", "e0070", NOW)
+    assert report["status"] == "not_found"
+    assert report["verified"] is True
+    assert all_items(table) == before  # not even an audit record
+    assert usernames(cognito) == users
+
+
+def test_audit_before_the_start_date_is_pseudonymized(table: Any, cognito: Any) -> None:
+    add_noise(table)  # holds an audit record of the target dated 2027-02-10
+    table.update_item(
+        Key={"PK": "TENANT#acme", "SK": f"EMP#{TARGET}"},
+        UpdateExpression="SET start_date = :d",
+        ExpressionAttributeValues={":d": "2027-02-25"},
+    )
+    report = emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
+    assert report["checks"]["audit_clean"] is True and report["pseudonymized"]["audit"] == 2
+    early = table.query(
+        KeyConditionExpression="PK = :p",
+        ExpressionAttributeValues={":p": "TENANT#acme#AUDIT#2027-02-10"},
+    )["Items"]
+    assert [i["actor_id"] for i in early] == [report["pseudonym"]]
+
+
+def test_audit_window_starts_at_the_tenant_not_the_employee() -> None:
+    today = NOW.date()
+    assert len(emp._audit_days(None, today)) == 732
+    assert len(emp._audit_days("not a date", today)) == 732
+    assert emp._audit_days("2027-02-27T10:00:00+00:00", today) == [
+        "2027-02-27",
+        "2027-02-28",
+        "2027-03-01",
+    ]
+    assert emp._audit_days("2030-01-01", today) == ["2027-03-01"]
+
+
+def test_tenant_created_at_sets_the_window(table: Any, cognito: Any) -> None:
+    table.update_item(
+        Key={"PK": "TENANT#acme", "SK": "META"},
+        UpdateExpression="SET created_at = :d",
+        ExpressionAttributeValues={":d": "2027-03-01T00:00:00+00:00"},
+    )
+    table.put_item(
+        Item=audit_item(
+            Identity("acme", TARGET, "employee"),
+            "t",
+            {},
+            {},
+            datetime(2027, 2, 20, tzinfo=UTC),
+            "x",
+        )
+    )
+    report = emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
+    # Records older than the tenant cannot exist, so the sweep starts at its creation.
+    assert report["pseudonymized"]["audit"] == 0
+
+
+def test_a_run_that_crosses_midnight_sweeps_the_new_day(
+    table: Any, cognito: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tomorrow = datetime(2027, 3, 2, 0, 0, 5, tzinfo=UTC)
+    table.put_item(
+        Item=audit_item(Identity("acme", TARGET, "employee"), "late", {}, {}, tomorrow, "late")
+    )
+    monkeypatch.setattr(emp, "utc_now", lambda: tomorrow)
+    report = emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
+    assert report["pseudonymized"]["audit"] == 1
+    assert report["checks"]["audit_clean"] is True
+
+
+def test_approver_queue_check_reads_the_index_again_after_a_wait(
+    table: Any, cognito: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr(emp, "_sleep", waits.append)
+    real = emp._query
+    calls = {"gsi": 0}
+
+    def lagging(tbl: Any, pk: str, prefix: str | None = None, index: str | None = None) -> Any:
+        if index and pk.endswith(f"#APPROVER#{TARGET}"):
+            calls["gsi"] += 1
+            if calls["gsi"] == 3:  # refusal, candidates, then the first read in the checks lags
+                return [{"PK": "x", "SK": "y"}]
+        return real(tbl, pk, prefix, index)
+
+    monkeypatch.setattr(emp, "_query", lagging)
+    report = emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
+    assert waits == [2.0]
+    assert report["checks"]["approver_queue_clean"] is True
+
+
+def test_escalation_idempotency_key_is_deleted(table: Any, cognito: Any) -> None:
+    created = "2027-02-01T10:00:00.123+00:00"
+    table.put_item(
+        Item={
+            "PK": f"TENANT#acme#EMP#{TARGET}",
+            "SK": f"TICKET#{created}#t1",
+            "topic": "  Parental   Leave ",
+            "created_at": created,
+        }
+    )
+    key = escalation_key(
+        Identity("acme", TARGET, "employee"), "parental leave", datetime.fromisoformat(created)
+    )
+    table.put_item(Item={"PK": f"TENANT#acme#IDEM#{key}", "SK": "IDEM"})
+    report = emp.delete_employee(table, cognito, POOL, "acme", TARGET, NOW)
+    assert report["deleted"]["idempotency"] == 1
+    assert report["checks"]["idempotency_clean"] is True
+    assert "Item" not in table.get_item(Key={"PK": f"TENANT#acme#IDEM#{key}", "SK": "IDEM"})

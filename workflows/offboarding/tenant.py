@@ -3,6 +3,9 @@
 Input {"tenant_id", "confirm_tenant_id"}. Runs on its own admin role: the table Scan below is
 the only Scan in the system, because LeadingKeys cannot scope a Scan.
 
+Not found: no table item, no Cognito user and no bundle object means the status is
+"not_found", no report is written and the state machine fails.
+
 Refused, with no change, unless confirm_tenant_id equals tenant_id, the id is well formed and
 the tenant is not in PROTECTED_TENANTS (comma-separated env var, entries lowercased). The list is
 required: a missing or empty list refuses everything (reason protected_list_missing).
@@ -351,6 +354,7 @@ def offboard_tenant(
 
     # 2. Vectors, from the DOC# items, which stay in the table until the vectors are gone.
     items = _scan(table, tenant_id)
+    first_items = len(items)
     vector_keys, skipped_docs = _vector_keys(items, tenant_id)
     _delete_vectors(vectors, cfg, vector_keys)
 
@@ -362,7 +366,8 @@ def offboard_tenant(
     # 4. Table items, META last. Read again: items may have been added since the first read.
     items = _scan(table, tenant_id)
     late_keys, _ = _vector_keys(items, tenant_id)
-    late_keys = [k for k in late_keys if k not in set(vector_keys)]
+    already = set(vector_keys)
+    late_keys = [k for k in late_keys if k not in already]
     _delete_vectors(vectors, cfg, late_keys)  # a DOC item added since the first read
     vector_keys = vector_keys + late_keys
     table_counts: dict[str, int] = {}
@@ -379,10 +384,11 @@ def offboard_tenant(
         "s3_prefix_empty": not _s3_versions(s3, cfg.bundle_bucket, prefix),
         "table_empty": not _scan(table, tenant_id),
     }
+    found = bool(first_items or users or objects or table_counts)
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     report: dict[str, Any] = {
         "tenant_id": tenant_id,
-        "status": "offboarded",
+        "status": "offboarded" if found else "not_found",
         "finished_at": now.isoformat(timespec="seconds"),
         "deleted": {
             "cognito_users": users,
@@ -398,14 +404,30 @@ def offboard_tenant(
         "verified": all(checks.values()),
     }
 
-    # 6. The report (counts only) goes to the bundle bucket, outside the deleted prefix.
+    if not found:  # a wrong id: nothing was deleted, so no report is written
+        log_event("tenant_not_found", tenant_id=tenant_id)
+        return report
+
+    # 6. The report (counts only) goes to the bundle bucket, outside the deleted prefix. If the
+    #    write fails the counts would be lost, so they are logged first (counts only).
     report_key = f"{REPORT_PREFIX}/{tenant_id}/{stamp}.json"
-    s3.put_object(
-        Bucket=cfg.bundle_bucket,
-        Key=report_key,
-        Body=json.dumps(report, sort_keys=True).encode(),
-        ContentType="application/json",
-    )
+    try:
+        s3.put_object(
+            Bucket=cfg.bundle_bucket,
+            Key=report_key,
+            Body=json.dumps(report, sort_keys=True).encode(),
+            ContentType="application/json",
+        )
+    except Exception:
+        log_event(
+            "tenant_report_write_failed",
+            tenant_id=tenant_id,
+            report_key=report_key,
+            deleted=report["deleted"],
+            checks=checks,
+            verified=report["verified"],
+        )
+        raise
     report["report_key"] = report_key
     log_event("tenant_offboarded", tenant_id=tenant_id, verified=report["verified"])
     return report

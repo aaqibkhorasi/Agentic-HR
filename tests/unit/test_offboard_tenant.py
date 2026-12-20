@@ -575,3 +575,42 @@ def test_backoff_grows_and_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
         off._delete_items(Table(), [{"PK": "TENANT#a", "SK": "X"}])
     assert len(slept) == 7
     assert slept[-1] > slept[0] and max(slept) <= 5.0
+
+
+def test_unknown_tenant_is_not_found_and_writes_no_report(env: Env) -> None:
+    report = env.run("nosuchco")
+    assert report["status"] == "not_found"
+    assert report["verified"] is True
+    assert "report_key" not in report
+    listed = env.s3.list_objects_v2(Bucket=BUCKET, Prefix="offboarding-reports/nosuchco/")
+    assert listed.get("KeyCount", 0) == 0
+
+
+def test_rerun_of_a_finished_tenant_is_not_found(env: Env) -> None:
+    assert env.run()["status"] == "offboarded"
+    assert env.run()["status"] == "not_found"
+
+
+def test_counts_are_logged_when_the_report_write_fails(
+    env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    class BrokenPut:
+        def __init__(self, real: Any) -> None:
+            self.real = real
+
+        def put_object(self, **_: Any) -> None:
+            raise RuntimeError("kms denied")
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.real, name)
+
+    with caplog.at_level("INFO"), pytest.raises(RuntimeError, match="kms denied"):
+        env.run(s3=BrokenPut(env.s3))
+    logged = [
+        r.getMessage() for r in caplog.records if "tenant_report_write_failed" in r.getMessage()
+    ]
+    assert len(logged) == 1
+    event = json.loads(logged[0])
+    assert event["deleted"]["cognito_users"] > 0
+    assert event["checks"]["table_empty"] is True
+    assert not any(e in logged[0] for e in EMAILS)

@@ -7,10 +7,17 @@ Query of a known partition.
 Refused, with no change, when the employee is anyone's manager, the tenant's top approver, or
 the approver of PENDING requests.
 
+Not found: when there is no EMP item, no partition items, no Cognito user and no onboarding
+bundle entry, the status is "not_found" and the state machine fails. The sweeps still run, so a
+rerun after a partial failure can finish cleaning up.
+
 Deleted: the employee's partition (requests, balances, tickets), the EMP item, the CONFIRM and
-NUDGE items, and the Cognito user. Kept for other people's records, with the raw id replaced by
-a pseudonym: other employees' requests (approver_id) and audit records since the start date.
-Keys are never rewritten; an item whose key holds the id belongs to the employee and is deleted.
+NUDGE items, the Cognito user, and the person's entry in the onboarding bundle
+(tenants/<t>/employees.json is rewritten without them and every older version of that one key is
+deleted). Kept for other people's records, with the raw id replaced by a pseudonym: other
+employees' requests (approver_id) and audit records from the tenant's creation (at most 731 days
+back). Keys are never rewritten; an item whose key holds the id belongs to the employee and is
+deleted.
 
 Before any table change the Cognito user is disabled and signed out globally. Access tokens
 already issued stay valid until they expire (up to one hour), so a signed-in session can still
@@ -29,9 +36,11 @@ Attribute values of the string-set type are not rewritten; no writer uses them.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import secrets
+import time
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 
@@ -40,6 +49,7 @@ from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
 from auth.pre_token import Identity
+from tools.escalate_to_hr.handler import escalation_key
 from tools.shared.audit import audit_item
 from tools.shared.logs import log_event
 from tools.shared.requests import new_event_id
@@ -52,6 +62,7 @@ _EMPLOYEE_ID: Final = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _KINDS: Final = {"REQ": "requests", "BAL": "balances", "TICKET": "tickets"}
 _RETRIES: Final = 3
 _AUDIT_LOOKBACK_DAYS: Final = 731  # audit records expire after 730 days
+_GSI_RETRY_SECONDS: Final = 2.0  # a GSI read can lag a write by a moment
 
 REASON_MANAGER: Final = "employee is a manager of other employees"
 REASON_TOP_APPROVER: Final = "employee is the tenant's top approver"
@@ -60,6 +71,11 @@ REASON_PENDING: Final = "employee has pending requests waiting for their decisio
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _sleep(seconds: float) -> None:
+    """The wait before the second index read; tests replace it."""
+    time.sleep(seconds)
 
 
 def valid_employee_id(value: object) -> bool:
@@ -241,15 +257,105 @@ def _delete_idempotency(table: Any, tenant_id: str, keys: set[str]) -> int:
     return count
 
 
-def _audit_days(start: str, today: date) -> list[str]:
-    """Each day from the start date, but not before the audit retention window."""
+def _audit_days(tenant_created: str | None, today: date) -> list[str]:
+    """Each day from the tenant's creation, but not before the audit retention window.
+
+    The employee's start date is not used: it is HR data that can change, and audit records can
+    name the person before it.
+    """
     floor = today - timedelta(days=_AUDIT_LOOKBACK_DAYS)
     try:
-        first = max(date.fromisoformat(start[:10]), floor)
+        first = max(date.fromisoformat((tenant_created or "")[:10]), floor)
     except ValueError:
         first = floor
     first = min(first, today)
     return [(first + timedelta(days=n)).isoformat() for n in range((today - first).days + 1)]
+
+
+def _bundle_key(tenant_id: str) -> str:
+    return f"tenants/{tenant_id}/employees.json"
+
+
+def _key_versions(s3: Any, bucket: str, key: str) -> list[dict[str, Any]]:
+    """Every version and delete marker of exactly this key (the prefix match is filtered)."""
+    found: list[dict[str, Any]] = []
+    kwargs: dict[str, Any] = {"Bucket": bucket, "Prefix": key}
+    while True:
+        page = s3.list_object_versions(**kwargs)
+        for entry in (*page.get("Versions", []), *page.get("DeleteMarkers", [])):
+            if entry["Key"] == key:
+                found.append(entry)
+        if not page.get("IsTruncated"):
+            return found
+        kwargs["KeyMarker"] = page["NextKeyMarker"]
+        if page.get("NextVersionIdMarker"):
+            kwargs["VersionIdMarker"] = page["NextVersionIdMarker"]
+        else:
+            kwargs.pop("VersionIdMarker", None)
+
+
+def _bundle_entries(s3: Any, bucket: str, key: str) -> list[Any] | None:
+    """The current employees.json as a list, or None when the key has no current version."""
+    try:
+        body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+    except s3.exceptions.NoSuchKey:
+        return None
+    entries = json.loads(body)
+    if not isinstance(entries, list):
+        raise RuntimeError("the bundle employees.json is not a list")
+    return entries
+
+
+def _is_person(entry: Any, employee_id: str) -> bool:
+    return isinstance(entry, dict) and entry.get("employee_id") == employee_id
+
+
+def _remove_from_bundle(s3: Any, bucket: str | None, tenant_id: str, employee_id: str) -> int:
+    """Rewrite tenants/<t>/employees.json without the person, then delete the older versions.
+
+    Returns the number of entries removed. No bucket or no file: 0. Older versions are deleted
+    even when the current file has no entry (a rerun after a failure between the two steps).
+    """
+    if s3 is None or not bucket:
+        return 0
+    key = _bundle_key(tenant_id)
+    entries = _bundle_entries(s3, bucket, key)
+    removed = 0
+    keep_version: str | None = None
+    if entries is not None:
+        kept = [e for e in entries if not _is_person(e, employee_id)]
+        removed = len(entries) - len(kept)
+        if removed:
+            put = s3.put_object(
+                Bucket=bucket,
+                Key=key,
+                Body=(json.dumps(kept, indent=2) + "\n").encode(),
+                ContentType="application/json",
+            )
+            keep_version = put.get("VersionId")
+    old = [
+        {"Key": v["Key"], "VersionId": v["VersionId"]}
+        for v in _key_versions(s3, bucket, key)
+        if (v["VersionId"] != keep_version if keep_version else not v.get("IsLatest"))
+        or entries is None
+    ]
+    for chunk in (old[n : n + 1000] for n in range(0, len(old), 1000)):
+        result = s3.delete_objects(Bucket=bucket, Delete={"Objects": chunk, "Quiet": True})
+        if result.get("Errors"):
+            raise RuntimeError(f"{len(result['Errors'])} bundle versions could not be deleted")
+    return removed
+
+
+def _bundle_clean(s3: Any, bucket: str | None, tenant_id: str, employee_id: str) -> bool:
+    """The current file has no entry for the person and no older version or marker remains."""
+    if s3 is None or not bucket:
+        return True
+    key = _bundle_key(tenant_id)
+    entries = _bundle_entries(s3, bucket, key)
+    versions = _key_versions(s3, bucket, key)
+    if entries is None:
+        return not versions
+    return not any(_is_person(e, employee_id) for e in entries) and len(versions) <= 1
 
 
 def _refusal(
@@ -266,7 +372,15 @@ def _refusal(
 
 
 def delete_employee(
-    table: Any, cognito: Any, pool_id: str, tenant_id: str, employee_id: str, now: datetime
+    table: Any,
+    cognito: Any,
+    pool_id: str,
+    tenant_id: str,
+    employee_id: str,
+    now: datetime,
+    *,
+    s3: Any = None,
+    bundle_bucket: str | None = None,
 ) -> dict[str, Any]:
     if not valid_tenant_id(tenant_id):
         raise ValueError("tenant_id is not a valid tenant id")
@@ -297,8 +411,8 @@ def delete_employee(
         return report
 
     own = next((e for e in employees if e["SK"] == f"EMP#{employee_id}"), None)
-    start = str((own or {}).get("start_date") or meta.get("created_at") or now.date().isoformat())
-    days = _audit_days(start, now.date())
+    created = meta.get("created_at") or meta.get("onboarded_at")
+    days = _audit_days(str(created) if created else None, now.date())
     email = (own or {}).get("email")
 
     # 1. Cut off access first, then delete the user. The EMP item (which holds the email a rerun
@@ -311,9 +425,13 @@ def delete_employee(
         except cognito.exceptions.UserNotFoundException:
             continue
 
+    # 1b. The onboarding bundle, so a rerun of onboarding cannot bring the person back. Before
+    #     the EMP item is deleted: a rerun after a failure here still finds the person.
+    bundle_removed = _remove_from_bundle(s3, bundle_bucket, tenant_id, employee_id)
+
     # 2. Collect what other records hold, then delete the employee's own rows.
     partition = _query(table, emp_pk)
-    idem_keys = _own_idempotency_keys(partition, employee_id)
+    idem_keys = _own_idempotency_keys(partition, employee_id, tenant_id)
     candidates: dict[tuple[str, str], dict[str, Any]] = {}
     for other in employees:
         other_id = str(other["SK"]).removeprefix("EMP#")
@@ -340,10 +458,7 @@ def delete_employee(
 
     # Pseudonymize what is kept for other people.
     requests_done = sum(_rewrite(table, i, employee_id, alias, queue) for i in candidates.values())
-    audit_done = 0
-    for day in days:
-        for item in _query(table, f"{tenant_pk}#AUDIT#{day}"):
-            audit_done += _rewrite(table, item, employee_id, alias, queue)
+    audit_done = _sweep_audit(table, tenant_pk, days, employee_id, alias, queue)
     report["pseudonymized"] = {"requests": requests_done, "audit": audit_done}
     employee_items = [e for e in employees if e["SK"] == f"EMP#{employee_id}"]
     report["deleted"] = {
@@ -353,32 +468,66 @@ def delete_employee(
         "nudges": len(nudges),
         "cognito_users": len(users),
         "idempotency": idempotency,
+        "bundle_entries_removed": bundle_removed,
     }
+    found = bool(employee_items or partition or users or bundle_removed)
 
-    # 3. One audit record for the deletion: pseudonym and counts only.
-    operator = Identity(tenant_id, OPERATOR_ID, OPERATOR_ROLE)
-    counts = {"deleted": report["deleted"], "pseudonymized": report["pseudonymized"]}
-    table.put_item(
-        Item=audit_item(
-            operator, "delete_employee", {"pseudonym": alias}, counts, now, new_event_id()
+    # 3. One audit record for the deletion: pseudonym and counts only. None when nothing was
+    #    found: there was no deletion to record.
+    if found:
+        operator = Identity(tenant_id, OPERATOR_ID, OPERATOR_ROLE)
+        counts = {"deleted": report["deleted"], "pseudonymized": report["pseudonymized"]}
+        table.put_item(
+            Item=audit_item(
+                operator, "delete_employee", {"pseudonym": alias}, counts, now, new_event_id()
+            )
         )
-    )
 
-    # 4. The EMP item goes last, then verify by reading everything again.
+    # 4. The EMP item goes last. A run that crossed midnight UTC also sweeps and checks the
+    #    new day, then everything is read again.
     _delete(table, employee_items)
+    late = _days_after(days, utc_now().date())
+    if late:
+        report["pseudonymized"]["audit"] += _sweep_audit(
+            table, tenant_pk, late, employee_id, alias, queue
+        )
+        days = days + late
     report["checks"] = _checks(
-        table, cognito, pool_id, tenant_id, employee_id, days, email, idem_keys
+        table, cognito, pool_id, tenant_id, employee_id, days, email, idem_keys, s3, bundle_bucket
     )
-    report["status"] = "deleted"
+    report["status"] = "deleted" if found else "not_found"
     report["verified"] = all(report["checks"].values())
     log_event("employee_deleted", tenant_id=tenant_id, pseudonym=alias, verified=report["verified"])
     return report
 
 
-def _own_idempotency_keys(items: list[Any], employee_id: str) -> set[str]:
-    """Idempotency keys that hold the id or belong to the employee's own requests."""
+def _sweep_audit(
+    table: Any, tenant_pk: str, days: list[str], employee_id: str, alias: str, queue: str
+) -> int:
+    done = 0
+    for day in days:
+        for item in _query(table, f"{tenant_pk}#AUDIT#{day}"):
+            done += _rewrite(table, item, employee_id, alias, queue)
+    return done
+
+
+def _days_after(days: list[str], today: date) -> list[str]:
+    """The days after the last swept day, up to today (UTC); empty unless midnight passed."""
+    last = date.fromisoformat(days[-1])
+    return [(last + timedelta(days=n)).isoformat() for n in range(1, (today - last).days + 1)]
+
+
+def _own_idempotency_keys(items: list[Any], employee_id: str, tenant_id: str) -> set[str]:
+    """Idempotency keys that hold the id or belong to the employee's own requests and tickets."""
     keys: set[str] = set()
+    who_am_i = Identity(tenant_id, employee_id, "employee")
     for item in items:
+        if str(item["SK"]).startswith("TICKET#") and item.get("topic") and item.get("created_at"):
+            try:
+                day = datetime.fromisoformat(str(item["created_at"]))
+            except ValueError:
+                continue
+            keys.add(escalation_key(who_am_i, str(item["topic"]), day))
         if not str(item["SK"]).startswith("REQ#"):
             continue
         request_id = str(item.get("request_id") or str(item["SK"]).rsplit("#", 1)[-1])
@@ -400,6 +549,8 @@ def _checks(
     days: list[str],
     email: str | None,
     idem_keys: set[str],
+    s3: Any = None,
+    bundle_bucket: str | None = None,
 ) -> dict[str, bool]:
     tenant_pk = f"TENANT#{tenant_id}"
     queue = f"{tenant_pk}#APPROVER#{employee_id}"
@@ -411,13 +562,17 @@ def _checks(
         for day in days
         for item in _query(table, f"{tenant_pk}#AUDIT#{day}")
     )
+    queue_left = _query(table, queue, index="GSI1")
+    if queue_left:  # the index can lag the write that just rewrote its key; read once more
+        _sleep(_GSI_RETRY_SECONDS)
+        queue_left = _query(table, queue, index="GSI1")
     return {
         "partition_empty": not _query(table, f"{tenant_pk}#EMP#{employee_id}"),
         "employee_item_gone": emp_item is None,
         "no_confirmations": not _query(table, tenant_pk, f"CONFIRM#{employee_id}#"),
         "no_nudges": not _query(table, f"{tenant_pk}#NUDGE#{employee_id}"),
         "cognito_user_gone": not _employee_users(cognito, pool_id, tenant_id, employee_id, email),
-        "approver_queue_clean": not _query(table, queue, index="GSI1"),
+        "approver_queue_clean": not queue_left,
         "audit_clean": audit_clean,
         "idempotency_clean": not any(
             table.get_item(
@@ -425,6 +580,7 @@ def _checks(
             ).get("Item")
             for key in sorted(idem_keys)
         ),
+        "bundle_clean": _bundle_clean(s3, bundle_bucket, tenant_id, employee_id),
     }
 
 
@@ -439,5 +595,12 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     table = tenant_table(identity, os.environ["TABLE_NAME"], tool=TOOL)
     cognito = boto3.client("cognito-idp")
     return delete_employee(
-        table, cognito, os.environ["USER_POOL_ID"], tenant_id, employee_id, utc_now()
+        table,
+        cognito,
+        os.environ["USER_POOL_ID"],
+        tenant_id,
+        employee_id,
+        utc_now(),
+        s3=boto3.client("s3"),
+        bundle_bucket=os.environ.get("BUNDLE_BUCKET"),
     )
