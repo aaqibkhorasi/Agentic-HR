@@ -64,6 +64,7 @@ class Env:
         self.cognito = boto3.client("cognito-idp")
         self.vectors = boto3.client("s3vectors")
         self.s3.create_bucket(Bucket=BUCKET)
+        self.s3.put_bucket_versioning(Bucket=BUCKET, VersioningConfiguration={"Status": "Enabled"})
         self.vectors.create_vector_bucket(vectorBucketName=VECTORS)
         self.vectors.create_index(
             vectorBucketName=VECTORS,
@@ -129,8 +130,16 @@ class Env:
         return {g["GroupName"] for g in self.cognito.list_groups(UserPoolId=self.pool)["Groups"]}
 
     def objects(self) -> set[str]:
+        """Keys with a current version (a delete marker hides a key)."""
         page = self.s3.list_objects_v2(Bucket=BUCKET)
         return {o["Key"] for o in page.get("Contents", [])}
+
+    def versions(self, prefix: str) -> list[tuple[str, str]]:
+        page = self.s3.list_object_versions(Bucket=BUCKET, Prefix=prefix)
+        return [
+            (e["Key"], e["VersionId"])
+            for e in (*page.get("Versions", []), *page.get("DeleteMarkers", []))
+        ]
 
     def vector_keys(self, keys: list[str]) -> set[str]:
         found = self.vectors.get_vectors(vectorBucketName=VECTORS, indexName=INDEX, keys=keys).get(
@@ -386,7 +395,10 @@ def test_meta_is_deleted_last(env: Env, monkeypatch: pytest.MonkeyPatch) -> None
     assert ("TENANT#acme", "META") not in calls[0]
 
 
-def test_unprocessed_items_are_sent_again() -> None:
+def test_unprocessed_items_are_sent_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    slept: list[float] = []
+    monkeypatch.setattr(off, "_sleep", slept.append)
+
     class Client:
         def __init__(self) -> None:
             self.calls: list[list[Any]] = []
@@ -406,6 +418,7 @@ def test_unprocessed_items_are_sent_again() -> None:
     fake.meta.client = Client()  # type: ignore[attr-defined]
     items = [{"PK": f"TENANT#a#{n}", "SK": "X"} for n in range(30)]
     off._delete_items(fake, items)
+    assert slept and all(0 < w <= 5.0 for w in slept)
     sizes = [len(c) for c in fake.meta.client.calls]  # type: ignore[attr-defined]
     assert sizes == [25, 2, 5]
 
@@ -416,7 +429,7 @@ def test_handler_reads_env(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BUNDLE_BUCKET", BUCKET)
     monkeypatch.setenv("VECTOR_BUCKET", VECTORS)
     monkeypatch.setenv("POLICY_INDEX", INDEX)
-    monkeypatch.setenv("PROTECTED_TENANTS", "acme, globex")
+    monkeypatch.setenv("PROTECTED_TENANTS", " ACME, Globex ")
     refused = off.handler({"tenant_id": "acme", "confirm_tenant_id": "acme"}, None)
     assert refused["reason"] == off.REASON_PROTECTED
     monkeypatch.setenv("PROTECTED_TENANTS", "globex")
@@ -424,3 +437,141 @@ def test_handler_reads_env(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     assert done["verified"] is True
     with pytest.raises(ValueError):
         off.handler({"tenant_id": "acme"}, None)
+
+
+def test_foreign_group_members_are_kept_and_counted(env: Env) -> None:
+    env.user("eu-in-acme@example.test", "acme-eu", "e001", group=False)
+    env.cognito.admin_add_user_to_group(
+        UserPoolId=env.pool, Username="eu-in-acme@example.test", GroupName="tenant-acme"
+    )
+    env.cognito.admin_create_user(UserPoolId=env.pool, Username="bare@example.test")
+    env.cognito.admin_add_user_to_group(
+        UserPoolId=env.pool, Username="bare@example.test", GroupName="tenant-acme"
+    )
+    report = env.run()
+    assert report["skipped_foreign_users"] == 2
+    assert report["deleted"]["cognito_users"] == 65
+    assert {"eu-in-acme@example.test", "bare@example.test"} <= env.users()
+    assert report["verified"] is True
+
+
+def test_foreign_doc_ids_are_skipped(env: Env) -> None:
+    env.table.put_item(
+        Item={
+            "PK": "TENANT#acme",
+            "SK": "DOC#borrowed",
+            "doc_id": "acme-eu/handbook",
+            "chunk_count": 3,
+        }
+    )
+    env.table.put_item(Item={"PK": "TENANT#acme", "SK": "DOC#nodoc", "chunk_count": 2})
+    report = env.run()
+    assert report["skipped_foreign_documents"] == 2
+    assert report["deleted"]["vectors"] == 5
+    assert report["vector_keys_checked"] == 5
+    assert set(EU_VECTORS) <= env.vector_keys(ALL_VECTOR_KEYS)
+    assert items_of(env.table, "acme") == {}
+
+
+def test_every_version_and_delete_marker_is_deleted(env: Env) -> None:
+    for body in (b"1", b"2"):
+        env.s3.put_object(Bucket=BUCKET, Key="tenants/acme/employees.json", Body=body)
+    env.s3.delete_object(Bucket=BUCKET, Key="tenants/acme/handbook.md")  # a delete marker
+    eu_before = env.versions("tenants/acme-eu/")
+    assert len(env.versions("tenants/acme/")) > 3
+    report = env.run()
+    assert env.versions("tenants/acme/") == []
+    assert env.versions("tenants/acme-eu/") == eu_before
+    assert report["deleted"]["s3_objects"] == 6
+    assert report["checks"]["s3_prefix_empty"] is True
+
+
+def test_version_listing_follows_pages() -> None:
+    class S3:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        def list_object_versions(self, **kwargs: Any) -> dict[str, Any]:
+            self.calls.append(kwargs)
+            if "KeyMarker" not in kwargs:
+                return {
+                    "Versions": [{"Key": "a", "VersionId": "1"}],
+                    "IsTruncated": True,
+                    "NextKeyMarker": "a",
+                    "NextVersionIdMarker": "1",
+                }
+            return {"DeleteMarkers": [{"Key": "b", "VersionId": "2"}], "IsTruncated": False}
+
+    fake = S3()
+    assert off._s3_versions(fake, "b", "tenants/x/") == [
+        {"Key": "a", "VersionId": "1"},
+        {"Key": "b", "VersionId": "2"},
+    ]
+    assert fake.calls[1]["VersionIdMarker"] == "1"
+
+
+def test_scan_follows_pages() -> None:
+    class Table:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def scan(self, **kwargs: Any) -> dict[str, Any]:
+            self.calls += 1
+            if "ExclusiveStartKey" not in kwargs:
+                assert kwargs["ConsistentRead"] is True
+                return {"Items": [{"PK": "TENANT#a", "SK": "1"}], "LastEvaluatedKey": {"PK": "x"}}
+            return {"Items": [{"PK": "TENANT#a", "SK": "2"}]}
+
+    assert len(off._scan(Table(), "a")) == 2
+
+
+def test_unknown_partitions_count_as_other(env: Env) -> None:
+    env.table.put_item(Item={"PK": "TENANT#acme#WEIRD#x", "SK": "Y"})
+    env.table.put_item(Item={"PK": "TENANT#acme", "SK": "ODD#1"})
+    report = env.run()
+    assert report["deleted"]["table_items_by_kind"]["other"] == 2
+    assert report["verified"] is True
+
+
+@pytest.mark.parametrize("protected", [frozenset(), frozenset({"acme"})])
+def test_missing_or_matching_protected_list_refuses(env: Env, protected: frozenset[str]) -> None:
+    before = env.snapshot(("acme", "acme-eu"))
+    cfg = Config(env.pool, BUCKET, VECTORS, INDEX, protected)
+    report = env.run(cfg=cfg)
+    want = off.REASON_PROTECTED_MISSING if not protected else off.REASON_PROTECTED
+    assert report["reason"] == want
+    assert env.snapshot(("acme", "acme-eu")) == before
+
+
+def test_handler_without_protected_env_refuses(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in (
+        ("TABLE_NAME", "hr-agent"),
+        ("USER_POOL_ID", env.pool),
+        ("BUNDLE_BUCKET", BUCKET),
+        ("VECTOR_BUCKET", VECTORS),
+        ("POLICY_INDEX", INDEX),
+    ):
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("PROTECTED_TENANTS", raising=False)
+    event = {"tenant_id": "acme", "confirm_tenant_id": "acme"}
+    assert off.handler(event, None)["reason"] == "protected_list_missing"
+    monkeypatch.setenv("PROTECTED_TENANTS", " ")
+    assert off.handler(event, None)["reason"] == "protected_list_missing"
+
+
+def test_backoff_grows_and_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    slept: list[float] = []
+    monkeypatch.setattr(off, "_sleep", slept.append)
+
+    class Client:
+        def batch_write_item(self, RequestItems: dict[str, list[Any]]) -> dict[str, Any]:  # noqa: N803
+            return {"UnprocessedItems": RequestItems}
+
+    class Table:
+        name = "t"
+        meta = type("M", (), {"client": Client()})()
+
+    with pytest.raises(RuntimeError):
+        off._delete_items(Table(), [{"PK": "TENANT#a", "SK": "X"}])
+    assert len(slept) == 7
+    assert slept[-1] > slept[0] and max(slept) <= 5.0

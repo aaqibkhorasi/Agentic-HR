@@ -4,14 +4,17 @@ Input {"tenant_id", "confirm_tenant_id"}. Runs on its own admin role: the table 
 the only Scan in the system, because LeadingKeys cannot scope a Scan.
 
 Refused, with no change, unless confirm_tenant_id equals tenant_id, the id is well formed and
-the tenant is not in PROTECTED_TENANTS (comma-separated env var).
+the tenant is not in PROTECTED_TENANTS (comma-separated env var, entries lowercased). The list is
+required: a missing or empty list refuses everything (reason protected_list_missing).
 
 Order of work (every step is safe to run again after a failure):
-1. Cognito: disable, sign out globally and delete every user whose custom:tenant_id is the
-   tenant (ListUsers cannot filter on custom attributes, so every page is read), plus every
-   member of the tenant's group; then delete the group.
-2. Vectors: the keys come from the tenant's DOC# items (doc_id and chunk_count).
-3. S3: every object under tenants/<tenant_id>/ in the bundle bucket (the trailing slash keeps
+1. Cognito: disable, sign out globally and delete every user whose custom:tenant_id is exactly
+   the tenant (ListUsers cannot filter on custom attributes, so every page is read); group
+   members with another or no tenant attribute are skipped and counted; then delete the group.
+2. Vectors: the keys come from the tenant's DOC# items (doc_id and chunk_count); a doc_id that
+   does not start with "<tenant_id>/" is skipped and counted.
+3. S3: every object version and delete marker under tenants/<tenant_id>/ in the bundle bucket
+   (it is versioned; the trailing slash keeps
    a tenant whose id starts with this one untouched). Earlier reports are kept.
 4. Table: every item whose PK is TENANT#<t> or starts with TENANT#<t>#, found by a paginated
    consistent Scan. The META item goes last of all, so a rerun still knows the tenant, and the
@@ -30,6 +33,8 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import random
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -45,9 +50,18 @@ _VECTOR_BATCH: Final = 500  # DeleteVectors and GetVectors limit
 _WRITE_BATCH: Final = 25  # BatchWriteItem limit
 _S3_BATCH: Final = 1000  # DeleteObjects limit
 _UNPROCESSED_TRIES: Final = 8
+_BACKOFF_START: Final = 0.05  # seconds, doubled each try
+_BACKOFF_CAP: Final = 5.0
+
+
+def _sleep(seconds: float) -> None:
+    """The wait between tries; tests replace it."""
+    time.sleep(seconds)
+
 
 REASON_CONFIRM: Final = "confirm_tenant_id does not match tenant_id"
 REASON_PROTECTED: Final = "tenant is protected and cannot be offboarded"
+REASON_PROTECTED_MISSING: Final = "protected_list_missing"
 
 _PARTITION_KINDS: Final = {
     "EMP": {"REQ": "requests", "BAL": "balances", "TICKET": "tickets"},
@@ -79,7 +93,9 @@ def config_from_env() -> Config:
         vector_bucket=os.environ["VECTOR_BUCKET"],
         policy_index=os.environ["POLICY_INDEX"],
         protected=frozenset(
-            t.strip() for t in os.environ.get("PROTECTED_TENANTS", "").split(",") if t.strip()
+            t.strip().lower()
+            for t in os.environ.get("PROTECTED_TENANTS", "").split(",")
+            if t.strip()
         ),
     )
 
@@ -99,32 +115,42 @@ def _group(tenant_id: str) -> str:
     return f"tenant-{tenant_id}"
 
 
-def _tenant_users(cognito: Any, pool_id: str, tenant_id: str) -> list[str]:
-    """Usernames of every user of the tenant: by attribute (all pages) and by group."""
+def _attrs(user: dict[str, Any]) -> dict[str, str]:
+    return {a["Name"]: a["Value"] for a in user.get("Attributes", [])}
+
+
+def _tenant_users(cognito: Any, pool_id: str, tenant_id: str) -> tuple[list[str], int]:
+    """(usernames whose custom:tenant_id is exactly the tenant, count of foreign group members).
+
+    The attribute is the only test: a member of the tenant's group with another tenant's id, or
+    none, is left alone and counted.
+    """
     found: set[str] = set()
     kwargs: dict[str, Any] = {"UserPoolId": pool_id}
     while True:
         page = cognito.list_users(**kwargs)
         for user in page["Users"]:
-            attrs = {a["Name"]: a["Value"] for a in user.get("Attributes", [])}
-            if attrs.get("custom:tenant_id") == tenant_id:
+            if _attrs(user).get("custom:tenant_id") == tenant_id:
                 found.add(user["Username"])
         token = page.get("PaginationToken")
         if not token:
             break
         kwargs["PaginationToken"] = token
+    skipped: set[str] = set()
     members: dict[str, Any] = {"UserPoolId": pool_id, "GroupName": _group(tenant_id)}
     while True:
         try:
             page = cognito.list_users_in_group(**members)
         except cognito.exceptions.ResourceNotFoundException:
             break
-        found.update(user["Username"] for user in page["Users"])
+        for user in page["Users"]:
+            if user["Username"] not in found and _attrs(user).get("custom:tenant_id") != tenant_id:
+                skipped.add(user["Username"])
         token = page.get("NextToken")
         if not token:
             break
         members["NextToken"] = token
-    return sorted(found)
+    return sorted(found), len(skipped)
 
 
 def _group_exists(cognito: Any, pool_id: str, tenant_id: str) -> bool:
@@ -135,9 +161,9 @@ def _group_exists(cognito: Any, pool_id: str, tenant_id: str) -> bool:
     return True
 
 
-def _delete_users(cognito: Any, pool_id: str, tenant_id: str) -> int:
+def _delete_users(cognito: Any, pool_id: str, tenant_id: str) -> tuple[int, int]:
     """Cut off access for every user first, then delete them and the group."""
-    usernames = _tenant_users(cognito, pool_id, tenant_id)
+    usernames, skipped = _tenant_users(cognito, pool_id, tenant_id)
     for username in usernames:
         try:
             cognito.admin_disable_user(UserPoolId=pool_id, Username=username)
@@ -151,7 +177,7 @@ def _delete_users(cognito: Any, pool_id: str, tenant_id: str) -> int:
             continue
     with contextlib.suppress(cognito.exceptions.ResourceNotFoundException):
         cognito.delete_group(UserPoolId=pool_id, GroupName=_group(tenant_id))
-    return len(usernames)
+    return len(usernames), skipped
 
 
 # --- Table scan and vectors ---------------------------------------------------------------
@@ -177,14 +203,22 @@ def _scan(table: Any, tenant_id: str) -> list[dict[str, Any]]:
         kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
 
-def _vector_keys(items: list[dict[str, Any]], tenant_id: str) -> list[str]:
-    """Keys as ingest writes them: <doc_id>#<chunk_no:04d> for each chunk of each DOC# item."""
+def _vector_keys(items: list[dict[str, Any]], tenant_id: str) -> tuple[list[str], int]:
+    """Keys as ingest writes them (<doc_id>#<chunk_no:04d>) and the count of DOC# items skipped.
+
+    The index is shared by all tenants, so a doc_id that does not start with "<tenant>/" (or a
+    missing one) is skipped, never deleted.
+    """
     keys: list[str] = []
+    skipped = 0
     for item in items:
         if item["PK"] == f"TENANT#{tenant_id}" and str(item["SK"]).startswith("DOC#"):
-            doc_id = str(item["doc_id"])
+            doc_id = item.get("doc_id")
+            if not isinstance(doc_id, str) or not doc_id.startswith(f"{tenant_id}/"):
+                skipped += 1
+                continue
             keys.extend(f"{doc_id}#{n:04d}" for n in range(int(item.get("chunk_count", 0))))
-    return keys
+    return keys, skipped
 
 
 def _delete_vectors(vectors: Any, cfg: Config, keys: list[str]) -> None:
@@ -211,25 +245,28 @@ def _bundle_prefix(tenant_id: str) -> str:
     return f"tenants/{tenant_id}/"
 
 
-def _s3_keys(s3: Any, bucket: str, prefix: str) -> list[str]:
-    keys: list[str] = []
+def _s3_versions(s3: Any, bucket: str, prefix: str) -> list[dict[str, str]]:
+    """Every object version and delete marker under the prefix (the bucket is versioned)."""
+    found: list[dict[str, str]] = []
     kwargs: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix}
     while True:
-        page = s3.list_objects_v2(**kwargs)
-        keys.extend(obj["Key"] for obj in page.get("Contents", []))
-        token = page.get("NextContinuationToken")
-        if not token:
-            return keys
-        kwargs["ContinuationToken"] = token
+        page = s3.list_object_versions(**kwargs)
+        for entry in (*page.get("Versions", []), *page.get("DeleteMarkers", [])):
+            found.append({"Key": entry["Key"], "VersionId": entry["VersionId"]})
+        if not page.get("IsTruncated"):
+            return found
+        kwargs["KeyMarker"] = page["NextKeyMarker"]
+        if page.get("NextVersionIdMarker"):
+            kwargs["VersionIdMarker"] = page["NextVersionIdMarker"]
+        else:
+            kwargs.pop("VersionIdMarker", None)
 
 
-def _delete_objects(s3: Any, bucket: str, keys: list[str]) -> None:
-    for batch in _batches(keys, _S3_BATCH):
-        result = s3.delete_objects(
-            Bucket=bucket, Delete={"Objects": [{"Key": k} for k in batch], "Quiet": True}
-        )
+def _delete_versions(s3: Any, bucket: str, versions: list[dict[str, str]]) -> None:
+    for batch in _batches(versions, _S3_BATCH):
+        result = s3.delete_objects(Bucket=bucket, Delete={"Objects": batch, "Quiet": True})
         if result.get("Errors"):
-            raise RuntimeError(f"{len(result['Errors'])} objects could not be deleted")
+            raise RuntimeError(f"{len(result['Errors'])} object versions could not be deleted")
 
 
 # --- Table ---------------------------------------------------------------------------------
@@ -255,13 +292,16 @@ def _kind(item: dict[str, Any], tenant_id: str) -> str:
 
 
 def _delete_items(table: Any, items: list[dict[str, Any]]) -> None:
-    """BatchWriteItem in chunks of 25; UnprocessedItems are sent again."""
+    """BatchWriteItem in chunks of 25; UnprocessedItems are sent again with a growing wait."""
     client = table.meta.client
     for chunk in _batches(items, _WRITE_BATCH):
         pending: list[dict[str, Any]] = [
             {"DeleteRequest": {"Key": {"PK": i["PK"], "SK": i["SK"]}}} for i in chunk
         ]
-        for _ in range(_UNPROCESSED_TRIES):
+        for attempt in range(_UNPROCESSED_TRIES):
+            if attempt:
+                wait = min(_BACKOFF_CAP, _BACKOFF_START * 2 ** (attempt - 1))
+                _sleep(wait * random.uniform(0.5, 1.0))  # noqa: S311
             response = client.batch_write_item(RequestItems={table.name: pending})
             pending = response.get("UnprocessedItems", {}).get(table.name, [])
             if not pending:
@@ -299,26 +339,32 @@ def offboard_tenant(
 ) -> dict[str, Any]:
     if not valid_tenant_id(tenant_id):
         raise ValueError("tenant_id is not a valid tenant id")
+    if not cfg.protected:
+        return _refused(tenant_id, REASON_PROTECTED_MISSING)
     if confirm_tenant_id != tenant_id:
         return _refused(tenant_id, REASON_CONFIRM)
-    if tenant_id in cfg.protected:
+    if tenant_id.lower() in cfg.protected:
         return _refused(tenant_id, REASON_PROTECTED)
 
     # 1. Users and group.
-    users = _delete_users(cognito, cfg.pool_id, tenant_id)
+    users, skipped_users = _delete_users(cognito, cfg.pool_id, tenant_id)
 
     # 2. Vectors, from the DOC# items, which stay in the table until the vectors are gone.
     items = _scan(table, tenant_id)
-    vector_keys = _vector_keys(items, tenant_id)
+    vector_keys, skipped_docs = _vector_keys(items, tenant_id)
     _delete_vectors(vectors, cfg, vector_keys)
 
     # 3. The tenant's bundle objects.
     prefix = _bundle_prefix(tenant_id)
-    objects = _s3_keys(s3, cfg.bundle_bucket, prefix)
-    _delete_objects(s3, cfg.bundle_bucket, objects)
+    objects = _s3_versions(s3, cfg.bundle_bucket, prefix)
+    _delete_versions(s3, cfg.bundle_bucket, objects)
 
     # 4. Table items, META last. Read again: items may have been added since the first read.
     items = _scan(table, tenant_id)
+    late_keys, _ = _vector_keys(items, tenant_id)
+    late_keys = [k for k in late_keys if k not in set(vector_keys)]
+    _delete_vectors(vectors, cfg, late_keys)  # a DOC item added since the first read
+    vector_keys = vector_keys + late_keys
     table_counts: dict[str, int] = {}
     for item in items:
         kind = _kind(item, tenant_id)
@@ -327,10 +373,10 @@ def offboard_tenant(
 
     # 5. Verify by reading everything again.
     checks = {
-        "cognito_users_gone": not _tenant_users(cognito, cfg.pool_id, tenant_id),
+        "cognito_users_gone": not _tenant_users(cognito, cfg.pool_id, tenant_id)[0],
         "cognito_group_gone": not _group_exists(cognito, cfg.pool_id, tenant_id),
         "vectors_gone": _vectors_left(vectors, cfg, vector_keys) == 0,
-        "s3_prefix_empty": not _s3_keys(s3, cfg.bundle_bucket, prefix),
+        "s3_prefix_empty": not _s3_versions(s3, cfg.bundle_bucket, prefix),
         "table_empty": not _scan(table, tenant_id),
     }
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
@@ -341,10 +387,13 @@ def offboard_tenant(
         "deleted": {
             "cognito_users": users,
             "vectors": len(vector_keys),
-            "s3_objects": len(objects),
+            "s3_objects": len(objects),  # versions and delete markers
             "table_items": sum(table_counts.values()),
             "table_items_by_kind": dict(sorted(table_counts.items())),
         },
+        "skipped_foreign_users": skipped_users,
+        "skipped_foreign_documents": skipped_docs,
+        "vector_keys_checked": len(vector_keys),
         "checks": checks,
         "verified": all(checks.values()),
     }
