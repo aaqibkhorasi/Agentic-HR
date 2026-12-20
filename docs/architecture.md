@@ -289,7 +289,7 @@ Smaller real-world details: approval delegation when a manager is away, holidays
 
 **How P6 works**
 
-Status: built and unit tested. The deploy to dev and the integration test (`tests/integration/test_data_lifecycle.py`, a throwaway tenant) are pending. Flow: [diagrams/data-lifecycle.drawio.png](diagrams/data-lifecycle.drawio.png).
+Status: built and tested on dev (2026-12-20). The integration test (`tests/integration/test_data_lifecycle.py`) deletes a made-up employee, onboards and offboards a throwaway tenant, and checks that acme and globex are refused and unchanged. Flow: [diagrams/data-lifecycle.drawio.png](diagrams/data-lifecycle.drawio.png).
 
 - **Retention.** There is no conversation store: AgentCore Runtime sessions are ephemeral and the agent has no memory resource. The records that carry conversation traces are audit records (inputs and `session_id`), so the TTL goes on them: `audit_item` sets `expires_at` to `created_at` plus `AUDIT_RETENTION_DAYS` (730 days). The other TTLs stay as they were: confirmations 15 minutes, idempotency records 7 days, nudge claims 21 days. Audit records written before this change have no `expires_at` and are not backfilled, so they never expire. Log groups keep their own retention (14 days for most).
 - **Vectors.** Vector chunks hold only the tenant's policy handbook, never employee data, so employee deletion has no vector step. Tenant offboarding deletes the tenant's chunks.
@@ -306,7 +306,7 @@ Status: built and unit tested. The deploy to dev and the integration test (`test
   - Report: counts per kind, skipped counts, and checks that re-read the Cognito users and group, the vector keys, the S3 versions and a second Scan. `verified` is true only when all are empty. The report holds counts only and is written to the onboarding bucket under `offboarding-reports/<tenant_id>/<timestamp>.json`, outside the deleted prefix, and returned.
   - No audit record: the tenant's audit partitions are deleted with it. The S3 report and the `tenant_offboarded` log event are the trace.
 - **How it runs.** Two Standard state machines, `offboard-employee` and `offboard-tenant`, each one Lambda task (timeout 900 seconds, one run per tenant, retry on Lambda service errors). They are started only by an operator with `make offboard-employee TENANT=<t> EMPLOYEE=<id>` or `make offboard-tenant TENANT=<t> CONFIRM=<t>`. `scripts/run_machine.sh` validates the ids before it calls AWS and builds the input with `jq`. After the Lambda, a Choice state fails the execution with `OffboardingRefused` (the reason is the cause) when the status is refused, and with `OffboardingNotVerified` unless `verified` is true. So the `<prefix>-offboard-employee-executions-failed` and `<prefix>-offboard-tenant-executions-failed` alarms to the alarms topic fire on a refusal or an unclean report. There is no schedule, API route or agent tool. Roles: the employee Lambda assumes a data role through `tenant_data` (`LeadingKeys`, no Scan) and has `cognito-idp` rights on the user pool only; the tenant Lambda has its own admin role (table Scan and delete, `s3vectors` on the policy index, Cognito user and group deletion, S3 list and delete on `tenants/*` and put on `offboarding-reports/*`).
-- **Tests.** Unit tests (moto) cover both runners, the ASL files, the run script and the Terraform roles and alarms. The integration test is `tests/integration/test_data_lifecycle.py`; it runs against dev with a throwaway tenant and has not run yet.
+- **Tests.** Unit tests (moto) cover both runners, the ASL files, the run script and the Terraform roles and alarms. The integration test is `tests/integration/test_data_lifecycle.py`; it runs against dev with a throwaway tenant. It passed on dev on 2026-12-20 (3 tests).
 - **Known limits.**
   - SNS messages already delivered and CloudWatch logs cannot be edited; logs expire by retention.
   - An access token issued before the sign-out works until it expires (up to 1 hour).
@@ -447,7 +447,7 @@ Four weeks to a demo-ready v1, then two weeks for agentic features and productio
 - [ ] P3 retries, fallback model, DLQs, race tests
 - [ ] P4 EventBridge events and a calendar consumer
 - [ ] P5 HR admin console with trace view
-- [x] P6 TTLs, employee deletion and tenant offboarding (built and unit tested; dev deploy and integration test pending)
+- [x] P6 TTLs, employee deletion and tenant offboarding (tested on dev)
 - [x] Optional: role filter for `tools/call` in the gateway interceptor (defence in depth; the interceptor also denies batch bodies and a tool named under the wrong gateway target, and the bypass is tested)
 
 ## Design decisions
