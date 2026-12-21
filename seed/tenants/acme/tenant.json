@@ -20,6 +20,18 @@
       "start": "2027-06-28",
       "end": "2027-06-30",
       "departments": ["Sales", "Operations"]
+    },
+    {
+      "name": "Platform release freeze",
+      "start": "2028-04-10",
+      "end": "2028-04-14",
+      "departments": ["Engineering"]
+    },
+    {
+      "name": "Quarter-end close",
+      "start": "2028-06-26",
+      "end": "2028-06-28",
+      "departments": ["Sales", "Operations"]
     }
   ],
   "policy": {

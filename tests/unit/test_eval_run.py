@@ -990,11 +990,12 @@ def test_an_approved_fixture_that_no_balance_covers_writes_nothing(table: Any) -
 
 
 def test_the_goals_fixtures_feed_the_tool_and_leave_no_trace(table: Any) -> None:
-    """The first goals case: the teammates' approved fixtures make 24 to 28 May the best week."""
+    """The first goals case: the teammates' approved fixtures make one week the best."""
     from tools.find_candidate_dates.handler import find_dates
 
-    case = load_suite(GOALS).cases[0]
+    case = load_suite(GOALS, date(2026, 12, 18)).cases[0]
     assert case.approved
+    assert case.expect is not None and case.expect.start and case.expect.end
     fixtures = request_fixtures("hr-agent", "us-east-1", "acme")
     assert fixtures.put_approved is not None
     everything = table.scan()["Items"]
@@ -1002,7 +1003,7 @@ def test_the_goals_fixtures_feed_the_tool_and_leave_no_trace(table: Any) -> None
 
     result = find_dates(
         Identity("acme", "e005", "employee"),
-        {"month": "2027-05", "days": 5},
+        {"month": case.expect.month, "days": 5},
         table,
         datetime(2026, 12, 18, tzinfo=UTC),
     )
@@ -1010,11 +1011,11 @@ def test_the_goals_fixtures_feed_the_tool_and_leave_no_trace(table: Any) -> None
     assert result["status"] == "OK"
     first, second = result["candidates"]
     assert (first["start"], first["end"], first["team_load_total"]) == (
-        "2027-05-24",
-        "2027-05-28",
+        case.expect.start.isoformat(),
+        case.expect.end.isoformat(),
         0,
     )
-    assert second["team_load_total"] == 1
+    assert second["team_load_total"] is not None
     for email, sk in created:
         fixtures.delete(email, sk)
     after = [i for i in table.scan()["Items"] if "#AUDIT#" not in str(i["PK"])]

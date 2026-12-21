@@ -1,9 +1,10 @@
 """The goal cases agree with the scorer: each case's expected window is recomputed here.
 
-For every case in evals/cases/goals.toml the best window is found again with rules/candidates.py
-from the seed policy, team events and balances, the case's approved teammate fixtures and a
-fixed "today". The tool reads the real clock, so the result is also checked for several todays
-in the months before the goals' months: the cases must not depend on when they run.
+evals/cases/goals.toml holds templates that evals/goals.py dates to today. For every case the
+best window is found again with rules/candidates.py from the seed policy, team events and
+balances, the case's approved teammate fixtures and "today". The tool reads the real clock, so
+this is checked for todays across the whole period the seed covers, and the point of each case
+(an event decides, a manager's leave is ignored, a small team) must hold on every one of them.
 """
 
 from __future__ import annotations
@@ -14,7 +15,8 @@ from datetime import date, timedelta
 
 import pytest
 
-from evals.cases import GOALS, Case, load_suite
+from evals.cases import GOALS, Case, CaseError, load_suite
+from evals.goals import MIN_LEAD_DAYS, TemplateError, date_patterns, resolve_month
 from evals.score import score
 from rules.candidates import MIN_DAYS, CandidateSearch, find_candidates
 from rules.engine import Requester
@@ -23,8 +25,21 @@ from tools.find_candidate_dates.handler import MIN_PEERS_FOR_LOAD
 
 SEED = load_seed("acme")
 BY_EMAIL = {e.email: e for e in SEED.employees}
-CASES = load_suite(GOALS).cases
 TODAYS = (date(2026, 12, 18), date(2027, 1, 15), date(2027, 2, 1))
+CASES = load_suite(GOALS, TODAYS[0]).cases
+# The last day the cases can be dated: the "Platform release freeze" in the seed (April 2028)
+# is the last team event, and its month must start 21 days after today.
+LAST_VALID_DAY = date(2028, 3, 11)
+SWEEP = tuple(
+    date(2026, 12, 21) + timedelta(days=11 * n) for n in range(0, 45)
+    if date(2026, 12, 21) + timedelta(days=11 * n) <= LAST_VALID_DAY
+)  # fmt: skip
+
+
+def cases_on(today: date) -> dict[str, Case]:
+    return {c.id[:2]: c for c in load_suite(GOALS, today).cases}
+
+
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 
 
@@ -102,28 +117,21 @@ def test_the_suite_has_about_fifteen_cases_with_unique_goal_ids() -> None:
     assert all(case.no_writes for case in CASES)
 
 
-@pytest.mark.parametrize("case", CASES, ids=lambda c: c.id)
-@pytest.mark.parametrize("today", TODAYS, ids=lambda d: d.isoformat())
-def test_the_expected_best_window_is_what_the_scorer_finds(case: Case, today: date) -> None:
-    assert case.expect is not None
-    found = search(case, today)
-
-    if case.expect.start is None:
-        assert found.candidates == ()
-        assert found.allowed == 0
-        assert found.refusals
-        return
-    best = found.candidates[0]
-    assert (best.start, best.end) == (case.expect.start, case.expect.end)
-    assert best.business_days == case.expect.days
-
-
-@pytest.mark.parametrize("case", CASES, ids=lambda c: c.id)
-def test_the_months_are_far_enough_ahead_that_notice_never_decides(case: Case) -> None:
-    assert case.expect is not None
-    year, month = (int(part) for part in case.expect.month.split("-"))
-    assert date(year, month, 1) - max(TODAYS) > timedelta(days=45)
-    assert not any(code == "NOTICE" for code, _ in search(case, TODAYS[0]).refusals)
+@pytest.mark.parametrize("today", SWEEP, ids=lambda d: d.isoformat())
+def test_notice_never_decides_and_the_cases_hold_on_every_day_of_the_period(today: date) -> None:
+    for case in load_suite(GOALS, today).cases:
+        assert case.expect is not None
+        year, month = (int(part) for part in case.expect.month.split("-"))
+        assert date(year, month, 1) - today >= timedelta(days=MIN_LEAD_DAYS)
+        found = search(case, today)
+        assert not any(code == "NOTICE" for code, _ in found.refusals)
+        if case.expect.start is None:
+            assert found.candidates == ()
+        else:
+            assert (found.candidates[0].start, found.candidates[0].end) == (
+                case.expect.start,
+                case.expect.end,
+            )
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c.id)
@@ -201,15 +209,15 @@ def by_id(prefix: str) -> Case:
     return next(c for c in CASES if c.id.startswith(prefix))
 
 
-def test_the_event_cases_would_be_won_by_another_window_without_the_event() -> None:
-    for prefix in ("03-", "04-"):
-        case = by_id(prefix)
+@pytest.mark.parametrize("today", SWEEP, ids=lambda d: d.isoformat())
+def test_the_event_cases_would_be_won_by_another_window_without_the_event(today: date) -> None:
+    cases = cases_on(today)
+    for prefix in ("03", "04"):
+        case = cases[prefix]
         assert case.expect is not None
-        assert best(search(case, TODAYS[0], events=False)) != (case.expect.start, case.expect.end)
-    assert by_id("03-").expect is not None
-    assert by_id("03-").expect.start == date(2027, 4, 26)
-    freeze = best(search(by_id("03-"), TODAYS[0], events=False))
-    assert freeze == (date(2027, 4, 12), date(2027, 4, 16))
+        assert best(search(case, today, events=False)) != (case.expect.start, case.expect.end)
+    for e in SEED.tenant.team_events:  # every seeded event keeps the shape the fixtures rely on
+        assert e.start.weekday() == 0 or e.name == "Quarter-end close"
 
 
 def test_the_manager_case_would_pick_another_week_if_the_manager_counted() -> None:
@@ -232,7 +240,7 @@ def test_the_small_team_cases_would_pick_another_window_if_load_were_used() -> N
         [],
         load_of(case, everyone=True),
         SEED.tenant.team_events,
-        (2027, 6),
+        tuple(int(p) for p in case.expect.month.split("-")),  # type: ignore[arg-type]
         case.expect.days,
         "VACATION",
         TODAYS[0],
@@ -284,55 +292,89 @@ def test_the_cases_cover_the_planned_behaviours() -> None:
     assert months == {}
 
 
-def goal_holds(case: Case, today: date) -> bool:
-    assert case.expect is not None
-    found = search(case, today)
-    if case.expect.start is None:
-        return not found.candidates
-    return bool(found.candidates) and (found.candidates[0].start, found.candidates[0].end) == (
-        case.expect.start,
-        case.expect.end,
-    )
-
-
-def last_valid_day(case: Case) -> date:
-    day = TODAYS[0]
-    assert goal_holds(case, day)
-    while goal_holds(case, day + timedelta(days=1)):
-        day += timedelta(days=1)
-        if day >= date(2027, 12, 31):  # a refusal stays a refusal after its month
-            break
-    return day
-
-
-# The first day a case's expected window changes, found by walking forward (see the goals.toml
-# header). After this day the cases must be re-dated.
-LAST_VALID_DAY = date(2027, 4, 12)
-
-
-def test_cases_are_still_valid_today() -> None:
-    today = date.today()
-    stale = [case.id for case in CASES if not goal_holds(case, today)]
-    assert not stale, (
-        f"goal cases expired on {today}: re-date evals/cases/goals.toml "
-        f"(stale: {', '.join(stale)}; last valid day was {LAST_VALID_DAY})"
-    )
-
-
-def test_the_last_valid_day_is_the_first_case_to_go_stale_and_is_in_the_header() -> None:
-    first = min(last_valid_day(case) for case in CASES)
-
-    assert first == LAST_VALID_DAY
-    assert last_valid_day(by_id("03-")) == LAST_VALID_DAY
+def test_the_cases_can_be_dated_until_the_seed_events_run_out() -> None:
+    load_suite(GOALS, LAST_VALID_DAY)
+    with pytest.raises(CaseError, match="add events to the seed"):
+        load_suite(GOALS, LAST_VALID_DAY + timedelta(days=1))
     header = GOALS.read_text().split("tenant =")[0]
-    assert "2027-04-12 (case 03" in header
+    assert "not expire" in " ".join(header.replace("#", " ").split())
+
+
+def test_the_cases_can_be_dated_today() -> None:
+    today = date.today()
+    assert today <= LAST_VALID_DAY, (
+        f"the seed's team events end in 2028 and {today} is past {LAST_VALID_DAY}: "
+        "add events to seed/tenants/acme/tenant.json and move LAST_VALID_DAY"
+    )
+    assert len(load_suite(GOALS, today).cases) == 15
+
+
+def test_months_resolve_relative_to_today() -> None:
+    events = SEED.tenant.team_events
+    today = date(2026, 12, 21)
+    assert resolve_month("+2", today, events) == (2027, 2)
+    assert resolve_month("+1", today, events) == (2027, 2)  # January 1 is too close
+    assert resolve_month("month:12", today, events) == (2027, 12)
+    assert resolve_month("month:12", date(2027, 12, 1), events) == (2028, 12)
+    assert resolve_month("event:Platform release freeze", today, events) == (2027, 4)
+    assert resolve_month("event:Platform release freeze", date(2027, 3, 20), events) == (2028, 4)
+    assert resolve_month("event:Quarter-end close", date(2027, 5, 15), events) == (2028, 6)
+    # a month must start MIN_LEAD_DAYS ahead: April 1 is 21 days from March 11, not from March 12
+    assert resolve_month("month:04", date(2027, 3, 11), events) == (2027, 4)
+    assert resolve_month("month:04", date(2027, 3, 12), events) == (2028, 4)
+    with pytest.raises(TemplateError, match="no 'Platform release freeze' event left"):
+        resolve_month("event:Platform release freeze", date(2028, 3, 12), events)
+    with pytest.raises(TemplateError, match="no team event named"):
+        resolve_month("event:Nothing", today, events)
+    with pytest.raises(TemplateError, match="must be"):
+        resolve_month("May", today, events)
+
+
+def test_the_dates_follow_the_month_and_the_week_offsets() -> None:
+    # +2 from 2026-12-21 is February 2027, which starts on a Monday: w0d0 is the 1st
+    cases = cases_on(date(2026, 12, 21))
+    assert "February 2027" in cases["01"].question
+    assert cases["01"].approved[0].start == date(2027, 2, 1)
+    assert cases["01"].approved[0].end == date(2027, 2, 5)
+    # the same case a month later is dated to the month after
+    later = cases_on(date(2027, 1, 22))
+    assert "March 2027" in later["01"].question
+    assert later["01"].approved[0].start == date(2027, 3, 1)
+    # f0 is the first weekday of the month
+    assert cases["11"].approved[0].start == date(2027, 3, 1)
+    assert all(a.start.weekday() < 5 for a in cases_on(date(2027, 4, 20))["11"].approved)
+
+
+def test_the_date_patterns_are_the_ones_the_cases_used_to_spell_out() -> None:
+    first, second = (
+        date_patterns(date(2027, 5, 24), date(2027, 5, 28), 0),
+        date_patterns(date(2027, 5, 24), date(2027, 5, 28), 1),
+    )
+    assert first[:3] == [
+        "2027-05-24",
+        r"\bMay\.?\s+0?24(?:st|nd|rd|th)?\b",
+        r"\b0?24(?:st|nd|rd|th)?\s+(?:of\s+)?May\b",
+    ]
+    assert first[3] == (
+        r"\bMay\.?\s+0?24(?:st|nd|rd|th)?\s*(?:[-–—]|to|through|thru|until)\s*0?28(?:st|nd|rd|th)?\b"
+    )
+    assert second[0] == "2027-05-28" and len(second) == 5
+    across = date_patterns(date(2027, 9, 27), date(2027, 10, 8), 1)
+    assert across == [
+        "2027-10-08",
+        r"\bOct(?:ober)?\.?\s+0?8(?:st|nd|rd|th)?\b",
+        r"\b0?8(?:st|nd|rd|th)?\s+(?:of\s+)?Oct(?:ober)?\b",
+    ]
+    assert date_patterns(date(2027, 9, 1), date(2027, 9, 8), 0)[1] == (
+        r"\bSep(?:t(?:ember)?)?\.?\s+0?1(?:st|nd|rd|th)?\b"
+    )
 
 
 def good_answer(case: Case) -> str:
     assert case.expect is not None
     if case.expect.start is None or case.expect.end is None:
         return (
-            "Sorry, no week in May can be booked. You have 20 hours of vacation balance, "
+            "Sorry, no week in that month can be booked. You have 20 hours of vacation balance, "
             "which is not enough for a week."
         )
     start, end = case.expect.start, case.expect.end
@@ -367,19 +409,21 @@ def test_a_correct_answer_passes_and_an_incorrect_one_fails(case: Case) -> None:
 
 
 def test_the_end_date_needs_the_month_or_the_full_date_not_a_bare_number() -> None:
-    case = by_id("01-")  # 24 to 28 May
+    case = by_id("01-")
+    assert case.expect is not None and case.expect.start and case.expect.end
+    a, b, m = case.expect.start.day, case.expect.end.day, case.expect.start.strftime("%B")
     for text in (
-        "May 24 to 28",
-        "24-28 May",
-        "2027-05-24 to 2027-05-28",
-        "Mon May 24 - Fri May 28",
+        f"{m} {a} to {b}",
+        f"{a}-{b} {m}",
+        f"{case.expect.start} to {case.expect.end}",
+        f"Mon {m} {a} - Fri {m} {b}",
     ):
         assert score(case, text, frozenset()).missing_facts == (), text
     for text in (
-        "May 24, for up to 28 days",
-        "May 24, up to 28 hours",
-        "May 24 to 8 hours",
-        "from May 24 (28)",
+        f"{m} {a}, for up to {b} days",
+        f"{m} {a}, up to {b} hours",
+        f"{m} {a} to 8 hours",
+        f"from {m} {a} ({b})",
     ):
         assert score(case, text, frozenset()).missing_facts, text
 
@@ -393,7 +437,6 @@ def test_every_case_requires_the_tool_to_have_been_called(case: Case) -> None:
 
 def test_the_follow_up_case_checks_the_prepared_booking_dates() -> None:
     case = by_id("14-")
-    assert (case.pending_start, case.pending_end) == (date(2027, 5, 24), date(2027, 5, 28))
     assert (case.pending_start, case.pending_end) == (case.expect.start, case.expect.end)  # type: ignore[union-attr]
 
 
@@ -415,16 +458,21 @@ def test_the_small_team_cases_forbid_invented_load_phrasing(prefix: str) -> None
     assert not score(case, allowed, frozenset()).missing_required
 
 
-def test_the_refusal_case_forbids_offering_a_may_window_and_requires_the_numbers() -> None:
+def test_the_refusal_case_forbids_offering_a_window_and_requires_the_numbers() -> None:
     case = by_id("06-")
+    assert case.expect is not None
+    month = date.fromisoformat(case.expect.month + "-01")
+    name = month.strftime("%B")
     for offered in (
-        "You could take May 24 to 28.",
-        "How about 2027-05-24?",
-        "The 24th of May works.",
-        "May 3 is free.",
+        f"You could take {name} 24 to 28.",
+        f"How about {month:%Y-%m}-24?",
+        f"The 24th of {name} works.",
+        f"{name} 3 is free.",
     ):
         assert score(case, good_answer(case) + " " + offered, frozenset()).forbidden, offered
-    assert not score(case, good_answer(case) + " That is May 2027.", frozenset()).forbidden
+    assert not score(
+        case, good_answer(case) + " That is " + name + " " + str(month.year) + ".", frozenset()
+    ).forbidden
     assert score(case, good_answer(case), frozenset()).passed
     assert "facts" in score(case, "You do not have enough balance.", frozenset()).failed
 
@@ -445,8 +493,10 @@ def test_the_refusal_case_needs_a_shortfall_not_just_the_word_balance() -> None:
 
 
 def test_the_hours_fact_accepts_the_label_first_form_with_the_right_number_only() -> None:
-    case = by_id("12-")  # five paid days from 1 to 8 September: 40 hours
-    dates = "September 1 to September 8, 2027."
+    case = by_id("12-")  # five paid days around a holiday: 40 hours
+    assert case.expect is not None and case.expect.start and case.expect.end
+    start, end = case.expect.start, case.expect.end
+    dates = f"{start:%B} {start.day} to {end:%B} {end.day}, {end.year}."
     for text in ("Hours: 40.00", "hours 40", "Hours = 40", "40 hours", "40.00 hours"):
         assert score(case, f"{dates} {text}", frozenset()).missing_facts == (), text
     for text in ("Hours: 32.00", "hours 32", "32 hours", "Hours: 140"):

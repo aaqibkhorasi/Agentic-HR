@@ -109,6 +109,8 @@ def test_seed_writes_team_events_on_the_tenant_record(table: Any, acme: SeedData
     assert [e["name"] for e in meta["team_events"]] == [
         "Platform release freeze",
         "Quarter-end close",
+        "Platform release freeze",
+        "Quarter-end close",
     ]
     assert meta["team_events"][0]["departments"] == ["Engineering"]
 

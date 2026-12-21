@@ -43,6 +43,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Final
 
+from evals.goals import TemplateError, is_template, resolve
 from ingest.markdown import parse_sections
 from seed.model import SeedError, load_handbook, load_seed
 
@@ -126,7 +127,8 @@ class Suite:
     valid_sections: frozenset[str]
 
 
-def load_suite(path: Path) -> Suite:
+def load_suite(path: Path, today: date | None = None) -> Suite:
+    """The suite in the file; goal case templates are dated to `today` (default: now)."""
     raw = tomllib.loads(path.read_text())
     tenant = raw.get("tenant")
     if not isinstance(tenant, str):
@@ -140,6 +142,13 @@ def load_suite(path: Path) -> Suite:
     raw_cases = raw.get("case", [])
     if not raw_cases:
         raise CaseError("the case file has no cases")
+    when = today or date.today()
+    try:
+        raw_cases = [
+            resolve(item, tenant, when) if is_template(item) else item for item in raw_cases
+        ]
+    except TemplateError as exc:
+        raise CaseError(str(exc)) from exc
     cases = tuple(_case(item, users, sections) for item in raw_cases)
     ids = [case.id for case in cases]
     duplicates = sorted({i for i in ids if ids.count(i) > 1})

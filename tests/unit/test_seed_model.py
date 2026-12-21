@@ -269,16 +269,18 @@ def test_rejects_top_approver_without_hr_role(acme: SeedData) -> None:
 # --- team events -----------------------------------------------------------
 
 
-def test_acme_has_two_team_events_in_2027(acme: SeedData) -> None:
+def test_acme_has_two_team_events_in_2027_and_two_in_2028(acme: SeedData) -> None:
     events = acme.tenant.team_events
-    assert len(events) == 2
-    assert all(e.start.year == 2027 and e.end.year == 2027 for e in events)
+    assert len(events) == 4
+    assert [e.start.year for e in events] == [2027, 2027, 2028, 2028]
+    assert all(e.start.year == e.end.year for e in events)
+    assert [e.name for e in events[:2]] == [e.name for e in events[2:]]
     assert {d for e in events for d in e.departments} <= {e.department for e in acme.employees}
 
 
 def test_tenant_item_carries_team_events(acme: SeedData) -> None:
     meta = next(i for i in build_items(acme) if i["SK"] == "META")
-    assert meta["team_events"] == [
+    assert meta["team_events"][:2] == [
         {
             "name": "Platform release freeze",
             "start": "2027-04-12",
@@ -292,6 +294,7 @@ def test_tenant_item_carries_team_events(acme: SeedData) -> None:
             "departments": ["Sales", "Operations"],
         },
     ]
+    assert [e["start"] for e in meta["team_events"][2:]] == ["2028-04-10", "2028-06-26"]
 
 
 def test_tenant_item_has_no_team_events_when_there_are_none(acme: SeedData) -> None:
