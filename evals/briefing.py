@@ -35,7 +35,7 @@ from typing import Any, Final
 import boto3
 from botocore.config import Config
 
-from evals.summary import make_score, scores_dir_for
+from evals.summary import NotRecordable, make_score, recordable_version, scores_dir_for
 from evals.summary import write as write_summary
 from rules.briefing import PROTECTED_LABEL, Briefing, PeerLeave, build_briefing, validate_summary
 from rules.events import events_from_list
@@ -313,7 +313,12 @@ def report_line(run: CaseRun) -> str:
     return line
 
 
-def main(argv: Sequence[str] | None = None, *, bedrock: Any = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    bedrock: Any = None,
+    stamp_fn: Callable[[str, str | None], str] = recordable_version,
+) -> int:
     parser = argparse.ArgumentParser(prog="evals.briefing", description="Score the briefing.")
     parser.add_argument("--cases", type=Path, default=CASES)
     parser.add_argument("--only", nargs="+", default=[], metavar="ID")
@@ -347,6 +352,16 @@ def main(argv: Sequence[str] | None = None, *, bedrock: Any = None) -> int:
 
     def generate(briefing: Briefing) -> Summary:
         return generate_summary(client, args.model, briefing)
+
+    # The briefing step runs here, on the working tree, so there is no deployed version to match.
+    score_version: str | None = None
+    refusal: str | None = None
+    if not args.only:
+        try:
+            score_version = stamp_fn(args.model, None)
+        except NotRecordable as exc:
+            refusal = str(exc)
+            print(f"eval: scores will not be written: {refusal}", file=sys.stderr)
 
     started_at = datetime.now(UTC)
     print(f"eval: {len(cases)} briefing cases x {args.repeat}, model {args.model}")
@@ -383,10 +398,13 @@ def main(argv: Sequence[str] | None = None, *, bedrock: Any = None) -> int:
     )
     if args.only:
         print("scores: partial run (--only), summary not written")
+    elif score_version is None:
+        print(f"scores: not written: {refusal}")
     else:
         score = write_summary(
             make_score(
                 "briefing",
+                agent_version=score_version,
                 model=args.model,
                 cases=summary["cases"],
                 runs=summary["runs"],

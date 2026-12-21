@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +29,7 @@ from evals.run import (
     select,
     summarize,
 )
+from evals.summary import NotRecordable
 from tests.unit.request_helpers import decide_confirmed as decide
 from tests.unit.request_helpers import table
 from tools.shared.requests import pending_for_approver
@@ -191,6 +192,8 @@ def run_main(
     target: tuple[str, ...] = RUNTIME,
     urls: list[str] | None = None,
     only: tuple[str, ...] = ("01", "02"),
+    deployed_fn: Callable[[str], str] = lambda arn: "abc123def456",
+    stamp_fn: Callable[[str, str | None], str] = lambda model, deployed: "abc123def456",
 ) -> int:
     def sign_in(pool: str, client: str, email: str, password: str) -> str:
         assert (pool, client, password) == ("pool", "client", "not-a-real-password")
@@ -215,6 +218,8 @@ def run_main(
         ask_fn=ask,
         load=lambda path: SUITE,
         blocked_fn=lambda *_: None,
+        deployed_fn=deployed_fn,
+        stamp_fn=stamp_fn,
     )  # fmt: skip
 
 
@@ -252,7 +257,52 @@ def test_full_run_writes_scores_and_a_partial_run_does_not(eval_env: Path) -> No
     assert (score["cases"], score["runs"], score["passed"], score["repeat"]) == (2, 4, 4, 2)
     assert score["pass_rate_bps"] == 10000
     assert score["model"] == "us.amazon.nova-2-lite-v1:0"
-    assert len(score["agent_version"]) == 12
+    assert score["agent_version"] == "abc123def456"
+
+
+def test_a_full_run_is_not_recorded_when_the_deployed_version_differs(
+    eval_env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[tuple[str, str | None]] = []
+
+    def stamp(model: str, deployed: str | None) -> str:
+        seen.append((model, deployed))
+        raise NotRecordable("the deployed runtime runs old000000000")
+
+    assert (
+        run_main(eval_env, FakeAgent(), only=(), deployed_fn=lambda arn: "old", stamp_fn=stamp) == 0
+    )
+    assert seen == [("us.amazon.nova-2-lite-v1:0", "old")]
+    assert not (eval_env / "scores").exists()
+    assert any(eval_env.glob("*.json"))
+    captured = capsys.readouterr()
+    assert "scores will not be written: the deployed runtime runs old000000000" in captured.err
+    assert "scores: not written" in captured.out
+
+
+def test_a_local_run_checks_no_deployed_version(eval_env: Path) -> None:
+    seen: list[str | None] = []
+
+    def stamp(model: str, deployed: str | None) -> str:
+        seen.append(deployed)
+        return "abc123def456"
+
+    def no_lookup(arn: str) -> str:
+        raise AssertionError("a local run does not read the runtime")
+
+    agent = FakeAgent()
+    code = main(
+        ["--local", "--gateway-url", "g", "--guardrail-id", "gr", "--guardrail-version", "1",
+         "--user-pool-id", "pool", "--client-id", "client", "--model", "m", "--out", str(eval_env)],
+        sign_in_fn=lambda pool, client, email, password: agent.sign_in(email),
+        local_ask_fn=lambda *_: (lambda token, session, prompt: agent.ask(token, session, prompt)),
+        load=lambda path: SUITE,
+        blocked_fn=lambda *_: None,
+        deployed_fn=no_lookup,
+        stamp_fn=stamp,
+    )  # fmt: skip
+    assert code == 0 and seen == [None]
+    assert (eval_env / "scores" / "policy_qa.json").is_file()
 
 
 def test_main_asks_the_runtime_without_an_api_url(eval_env: Path) -> None:

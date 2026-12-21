@@ -10,9 +10,11 @@ from __future__ import annotations
 import json
 from datetime import date
 from pathlib import Path
-from typing import Final, TypedDict
+from typing import Any, Final, TypedDict
 
-from scripts.agent_version import compute
+import boto3
+
+from scripts.agent_version import DIST, MODEL_FILE, ROOT, compute, model_id
 
 EVALS_DIR: Final = Path(__file__).parent
 SCORES_DIR: Final = EVALS_DIR / "scores"
@@ -31,6 +33,57 @@ class Score(TypedDict, total=False):
     pass_rate_bps: int
     repeat: int
     seeded_from: str
+
+
+class NotRecordable(Exception):
+    """The run cannot be recorded as the score of the current agent version."""
+
+
+def deployed_agent_version(runtime_arn: str, client: Any = None) -> str:
+    """The AGENT_VERSION environment variable of the deployed runtime, from its configuration."""
+    parts = runtime_arn.split(":")
+    if len(parts) < 6 or not parts[3] or "/" not in parts[5]:
+        raise NotRecordable(f"not a runtime ARN: {runtime_arn!r}")
+    control = client or boto3.client("bedrock-agentcore-control", region_name=parts[3])
+    runtime_id = parts[5].rsplit("/", 1)[1]
+    try:
+        runtime = control.get_agent_runtime(agentRuntimeId=runtime_id)
+    except Exception as exc:
+        raise NotRecordable(f"cannot read the deployed runtime: {type(exc).__name__}") from exc
+    version = (runtime.get("environmentVariables") or {}).get("AGENT_VERSION")
+    if not isinstance(version, str) or not version:
+        raise NotRecordable("the deployed runtime has no AGENT_VERSION")
+    return version
+
+
+def recordable_version(model: str, deployed: str | None, root: Path = ROOT) -> str:
+    """The agent version to stamp on a score, or NotRecordable.
+
+    The model must be the configured dev model, and dist/agent_version.txt (the last
+    `make build`) must equal the version of the working tree. `deployed` is the version the
+    runtime that answered runs; None for a run that does not use the deployed runtime
+    (`--local`, the briefing eval), which runs the working tree.
+    """
+    try:
+        configured = model_id(root / MODEL_FILE)
+        current = compute(root)
+    except (OSError, ValueError) as exc:
+        raise NotRecordable(f"cannot compute the agent version: {exc}") from exc
+    if model != configured:
+        raise NotRecordable(f"model {model} is not the configured model {configured}")
+    built_file = (DIST if root == ROOT else root / "dist") / "agent_version.txt"
+    built = built_file.read_text().strip() if built_file.is_file() else None
+    if built != current:
+        raise NotRecordable(
+            f"dist/agent_version.txt ({built or 'missing'}) is not the working tree version "
+            f"({current}): run make build"
+        )
+    if deployed is not None and deployed != current:
+        raise NotRecordable(
+            f"the deployed runtime runs {deployed}, not {current}: apply dev (make build, "
+            "terraform apply) and clear any rollback pin"
+        )
+    return current
 
 
 def pass_rate_bps(passed: int, runs: int) -> int:
@@ -57,11 +110,11 @@ def make_score(
     passed: int,
     repeat: int,
     on: date,
-    agent_version: str | None = None,
+    agent_version: str,
 ) -> Score:
     return Score(
         suite=suite,
-        agent_version=agent_version if agent_version is not None else compute(),
+        agent_version=agent_version,
         model=model,
         date=on.isoformat(),
         cases=cases,

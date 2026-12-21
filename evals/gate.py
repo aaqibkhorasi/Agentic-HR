@@ -5,9 +5,15 @@
 For every suite in evals/baseline.json (minimum pass rate in basis points):
 
 1. evals/scores/<suite>.json must exist;
-2. its agent_version must equal the current agent version (scripts/agent_version.py), so a
-   change to the prompt, tool roles or model cannot merge without the evals being run again;
-3. its pass_rate_bps must be at least the baseline.
+2. its suite and model must be the suite and the configured dev model, and its pass_rate_bps
+   must be consistent: 0-10000 and equal to passed * 10000 // runs;
+3. its agent_version must equal the current agent version (scripts/agent_version.py), so a
+   change to the prompt, tool roles, tool schemas, briefing step, interceptor, dependencies,
+   model, guardrail or the eval cases cannot merge without the evals being run again;
+4. its pass_rate_bps must be at least the baseline.
+
+Every evals/cases/<suite>.toml must have a baseline entry, so a new suite cannot go ungated.
+The baselines tolerate one failed case below the seeded run (see docs/architecture.md).
 
 No AWS and no model calls. Exit code 0 when every suite passes, 1 otherwise.
 """
@@ -18,8 +24,8 @@ import json
 import sys
 from pathlib import Path
 
-from evals.summary import BASELINE, SCORES_DIR
-from scripts.agent_version import compute
+from evals.summary import BASELINE, EVALS_DIR, SCORES_DIR
+from scripts.agent_version import MODEL_FILE, ROOT, compute, model_id
 
 
 def load_baseline(path: Path = BASELINE) -> dict[str, int]:
@@ -39,9 +45,25 @@ def _bps(value: int) -> str:
     return f"{value // 100}.{value % 100:02d}%"
 
 
-def check(baseline: dict[str, int], scores_dir: Path, version: str) -> list[str]:
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def check(
+    baseline: dict[str, int],
+    scores_dir: Path,
+    version: str,
+    model: str,
+    cases_dir: Path | None = None,
+) -> list[str]:
     """One message per failing suite; empty when the gate passes."""
     problems: list[str] = []
+    if cases_dir is not None:
+        problems.extend(
+            f"{path.stem}: {path.name} has no entry in evals/baseline.json"
+            for path in sorted(cases_dir.glob("*.toml"))
+            if path.stem not in baseline
+        )
     for suite, minimum in sorted(baseline.items()):
         path = scores_dir / f"{suite}.json"
         if not path.is_file():
@@ -53,12 +75,27 @@ def check(baseline: dict[str, int], scores_dir: Path, version: str) -> list[str]
             score = json.loads(path.read_text())
             recorded = score["agent_version"]
             rate = score["pass_rate_bps"]
-            if not isinstance(recorded, str) or isinstance(rate, bool) or not isinstance(rate, int):
+            passed, runs = score["passed"], score["runs"]
+            recorded_model, recorded_suite = score["model"], score["suite"]
+            if not isinstance(recorded, str) or not isinstance(recorded_model, str):
                 raise TypeError("bad field type")
+            if not all(_is_int(v) for v in (rate, passed, runs)):
+                raise TypeError("bad field type")
+            if not 0 <= rate <= 10_000 or runs < 1 or not 0 <= passed <= runs:
+                raise ValueError("out of range")
+            if rate != passed * 10_000 // runs:
+                raise ValueError("pass rate does not match passed and runs")
         except (ValueError, KeyError, TypeError):
             problems.append(f"{suite}: evals/scores/{suite}.json is not a valid score file")
             continue
-        if recorded != version:
+        if recorded_suite != suite:
+            problems.append(f"{suite}: evals/scores/{suite}.json is the score of {recorded_suite}")
+        elif recorded_model != model:
+            problems.append(
+                f"{suite}: scored on model {recorded_model}, not the configured {model}: "
+                f"run make eval SUITE={suite} and commit evals/scores/{suite}.json"
+            )
+        elif recorded != version:
             problems.append(
                 f"{suite}: agent version changed: run make eval SUITE={suite} and commit "
                 f"evals/scores/{suite}.json"
@@ -70,14 +107,23 @@ def check(baseline: dict[str, int], scores_dir: Path, version: str) -> list[str]
     return problems
 
 
-def main(baseline_path: Path = BASELINE, scores_dir: Path = SCORES_DIR) -> int:
+def main(
+    baseline_path: Path = BASELINE,
+    scores_dir: Path = SCORES_DIR,
+    cases_dir: Path = EVALS_DIR / "cases",
+) -> int:
     try:
         baseline = load_baseline(baseline_path)
     except (OSError, ValueError) as exc:
         print(f"eval gate: {exc}", file=sys.stderr)
         return 1
-    version = compute()
-    problems = check(baseline, scores_dir, version)
+    try:
+        version = compute()
+        model = model_id(ROOT / MODEL_FILE)
+    except (OSError, ValueError) as exc:
+        print(f"eval gate: cannot compute agent version: {exc}", file=sys.stderr)
+        return 1
+    problems = check(baseline, scores_dir, version, model, cases_dir)
     for problem in problems:
         print(f"eval gate: FAIL {problem}")
     if problems:

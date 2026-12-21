@@ -18,6 +18,7 @@ from evals.briefing import (
     run_case,
     summarize,
 )
+from evals.summary import NotRecordable
 from rules.briefing import PROTECTED_LABEL
 from workflows.approval.brief import generate_summary
 
@@ -127,7 +128,11 @@ def test_counting_client_counts_converse_calls() -> None:
 def test_main_writes_results_and_reports_the_rate(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code = main(["--model", MODEL, "--repeat", "2", "--out", str(tmp_path)], bedrock=Stub())
+    code = main(
+        ["--model", MODEL, "--repeat", "2", "--out", str(tmp_path)],
+        bedrock=Stub(),
+        stamp_fn=lambda model, deployed: "abc123def456",
+    )
     out = capsys.readouterr().out
     assert code == 0
     assert "summary acceptance: 18/18 (100%)" in out
@@ -137,6 +142,7 @@ def test_main_writes_results_and_reports_the_rate(
     assert saved["cases_file"] == "briefing.toml"
     score = json.loads((tmp_path / "scores" / "briefing.json").read_text())
     assert score["suite"] == "briefing" and score["repeat"] == 2
+    assert score["agent_version"] == "abc123def456"
     assert score["runs"] == 22 and score["passed"] == 22 and score["pass_rate_bps"] == 10000
 
 
@@ -175,3 +181,15 @@ def test_duplicate_ids_are_an_error(tmp_path: Path) -> None:
     path.write_text(f"[[case]]{text}\n[[case]]{text}")
     with pytest.raises(BriefingCaseError, match="duplicate"):
         load_cases(path)
+
+
+def test_main_does_not_record_a_score_it_may_not_stamp(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refuse(model: str, deployed: str | None) -> str:
+        assert deployed is None
+        raise NotRecordable("model m is not the configured model")
+
+    assert main(["--model", MODEL, "--out", str(tmp_path)], bedrock=Stub(), stamp_fn=refuse) == 0
+    assert not (tmp_path / "scores").exists()
+    assert "scores: not written: model m is not the configured model" in capsys.readouterr().out

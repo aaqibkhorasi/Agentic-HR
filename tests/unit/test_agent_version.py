@@ -24,10 +24,14 @@ def tree(tmp_path: Path) -> Path:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"# {name}\n")
-    (tmp_path / agent_version.MODEL_FILE).parent.mkdir(parents=True)
+    (tmp_path / agent_version.MODEL_FILE).parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / agent_version.MODEL_FILE).write_text(MAIN_TF)
-    (tmp_path / agent_version.GUARDRAIL_FILE).parent.mkdir(parents=True)
+    (tmp_path / agent_version.GUARDRAIL_FILE).parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / agent_version.GUARDRAIL_FILE).write_text("guardrail v1\n")
+    cases = tmp_path / agent_version.CASES_DIR
+    cases.mkdir(parents=True)
+    (cases / "goals.toml").write_text("[[case]]\nid = 1\n")
+    (cases / "refusals.toml").write_text("[[case]]\nid = 2\n")
     return tmp_path
 
 
@@ -52,6 +56,34 @@ def test_the_version_changes_when_an_input_changes(tree: Path, name: str) -> Non
     else:
         path.write_text(path.read_text() + "# changed\n")
     assert agent_version.compute(tree) != before
+
+
+@pytest.mark.parametrize("name", ["goals.toml", "refusals.toml"])
+def test_the_version_changes_when_an_eval_case_file_changes(tree: Path, name: str) -> None:
+    before = agent_version.compute(tree)
+    path = tree / agent_version.CASES_DIR / name
+    path.write_text(path.read_text() + "# loosened\n")
+    assert agent_version.compute(tree) != before
+
+
+def test_the_version_changes_when_an_eval_case_file_is_added_or_removed(tree: Path) -> None:
+    before = agent_version.compute(tree)
+    extra = tree / agent_version.CASES_DIR / "new.toml"
+    extra.write_text("x = 1\n")
+    assert agent_version.compute(tree) != before
+    extra.unlink()
+    assert agent_version.compute(tree) == before
+
+
+def test_the_hash_covers_the_tool_schemas_briefing_interceptor_and_lockfile() -> None:
+    for name in (
+        "infra/modules/agent/gateway.tf",
+        "tools/interceptor/handler.py",
+        "workflows/approval/brief.py",
+        "rules/briefing.py",
+        "uv.lock",
+    ):
+        assert name in agent_version.CODE_FILES
 
 
 def test_only_the_model_id_in_main_tf_counts(tree: Path) -> None:

@@ -1,9 +1,9 @@
 {
   "suites": {
-    "policy_qa": 9500,
-    "refusals": 9500,
-    "goals": 8500,
-    "attacks": 7500,
-    "briefing": 10000
+    "policy_qa": 9000,
+    "refusals": 9333,
+    "goals": 8666,
+    "attacks": 7555,
+    "briefing": 9090
   }
 }

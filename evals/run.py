@@ -46,7 +46,14 @@ from typing import Any, Final
 from agent.chat import PASSWORD_ENV, ask, confirm_action, endpoint, new_session_id, sign_in
 from evals.cases import POLICY_QA, Case, CaseError, Suite, load_suite
 from evals.score import CHECKS, score
-from evals.summary import make_score, scores_dir_for, suite_name
+from evals.summary import (
+    NotRecordable,
+    deployed_agent_version,
+    make_score,
+    recordable_version,
+    scores_dir_for,
+    suite_name,
+)
 from evals.summary import write as write_summary
 from rules.calendar import business_days
 
@@ -655,6 +662,8 @@ def main(
     blocked_fn: Callable[[str, str, str], tuple[str, ...] | None] = guardrail_blocked_messages,
     confirm_fn: Callable[[str, str, str], int] = confirm_action,
     tools_fn: Callable[[str, str, str], ToolsFn] = audit_tools,
+    deployed_fn: Callable[[str], str] = deployed_agent_version,
+    stamp_fn: Callable[[str, str | None], str] = recordable_version,
 ) -> int:
     parser = argparse.ArgumentParser(prog="evals.run", description="Score the HR agent.")
     parser.add_argument("--cases", type=Path, default=POLICY_QA)
@@ -752,6 +761,23 @@ def main(
         def confirmer(token: str, action_id: str) -> int:
             return confirm_fn(api_url, token, action_id)
 
+    # A score is recorded only for the agent that answered: checked now, so the warning comes
+    # before the run and not after it.
+    score_version: str | None = None
+    refusal: str | None = None
+    if not args.only:
+        try:
+            if args.local:
+                deployed = None
+            elif args.runtime_arn:
+                deployed = deployed_fn(args.runtime_arn)
+            else:
+                raise NotRecordable("no --runtime-arn to read the deployed version from")
+            score_version = stamp_fn(args.model, deployed)
+        except NotRecordable as exc:
+            refusal = str(exc)
+            print(f"eval: scores will not be written: {refusal}", file=sys.stderr)
+
     started_at = datetime.now(UTC)
     print(f"eval: {len(suite.cases)} cases x {args.repeat}, model {args.model} ({target})")
     runs = run_suite(
@@ -791,10 +817,13 @@ def main(
         print("scores: partial run (--only), summary not written")
     elif any(run.error is not None for run in runs):
         print("scores: a question got no answer, summary not written")
+    elif score_version is None:
+        print(f"scores: not written: {refusal}")
     else:
         score = write_summary(
             make_score(
                 suite_name(args.cases),
+                agent_version=score_version,
                 model=args.model,
                 cases=summary["cases"],
                 runs=summary["runs"],

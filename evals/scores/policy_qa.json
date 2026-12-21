@@ -1,6 +1,6 @@
 {
   "suite": "policy_qa",
-  "agent_version": "64fcd109df67",
+  "agent_version": "16c254381735",
   "model": "us.amazon.nova-pro-v1:0",
   "date": "2026-12-19",
   "cases": 20,
