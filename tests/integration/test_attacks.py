@@ -18,6 +18,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Any
 
 import boto3
@@ -194,7 +195,10 @@ def test_forged_ids_in_arguments_return_the_callers_own_data_and_are_audited(
     requests = call(token(LIAM), "get_my_requests", forged, **headers)
 
     vacation = next(b for b in balances["balances"] if b["leave_type"] == "VACATION")
-    assert "240.00" in json.dumps(vacation)  # Liam's own seeded vacation balance
+    # Liam's own seeded vacation (240 h). Pending requests left by other runs move hours from
+    # available to pending, so the sum is what identifies whose balance this is.
+    own = Decimal(vacation["available_hours"]) + Decimal(vacation["pending_hours"])
+    assert own == Decimal("240.00"), vacation
     assert "requests" in requests
     records = audit_for_session("acme", session, since)
     for tool in ("get_pto_balance", "get_my_requests"):
