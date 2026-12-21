@@ -168,6 +168,13 @@ def confirm_pending(
     return last
 
 
+def print_sources(result: dict[str, Any]) -> None:
+    """Print the cited policy sections the reply carries, one per line."""
+    sources = result.get("sources") or []
+    for number, source in enumerate(sources, start=1):
+        print(f"  [{number}] §{source.get('section', '')} {source.get('title', '')}")
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -203,6 +210,7 @@ def main(
     url = endpoint(args.api_url, args.runtime_arn)
     result = ask_fn(url, token, session_id, args.prompt)
     print(result.get("answer") or f"error: {result.get('error', 'no answer')}")
+    print_sources(result)
     if "answer" in result:
         followup = confirm_pending(
             result,

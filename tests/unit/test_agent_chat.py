@@ -18,6 +18,7 @@ from agent.chat import (
     endpoint,
     main,
     new_session_id,
+    print_sources,
     runtime_url,
 )
 
@@ -371,3 +372,18 @@ def test_with_yes_it_confirms_at_most_twice(env: None, capsys: pytest.CaptureFix
     assert code == 0 and prompts == []
     assert len(script.confirmed) == 2
     assert "stopping" in capsys.readouterr().out
+
+
+def test_print_sources_lists_each_cited_section(capsys: pytest.CaptureFixture[str]) -> None:
+    print_sources(
+        {
+            "answer": "Up to 5 days (§2.3).",
+            "sources": [{"section": "2.3", "title": "Carryover (Vacation)", "quote": "..."}],
+        }
+    )
+    assert capsys.readouterr().out == "  [1] §2.3 Carryover (Vacation)\n"
+
+
+def test_print_sources_prints_nothing_without_sources(capsys: pytest.CaptureFixture[str]) -> None:
+    print_sources({"answer": "Hello."})
+    assert capsys.readouterr().out == ""
