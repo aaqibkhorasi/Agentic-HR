@@ -126,7 +126,8 @@ function adjustForm(config, employee, reload) {
         body: JSON.stringify({ ...values, idempotency_key: retry.forValues(values) }),
       });
       const body = await readJson(response);
-      if (response.status === 403) return say(NOT_HR);
+      // A 403 is "not HR" only when the server says so; SELF_ADJUST is shown next to the form.
+      if (response.status === 403 && body.status !== "SELF_ADJUST") return say(NOT_HR);
       if (!response.ok) {
         note.textContent = body.message ?? "That adjustment was not accepted.";
         return;

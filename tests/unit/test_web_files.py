@@ -243,3 +243,10 @@ def test_header_shows_the_email_from_the_id_token_only() -> None:
     # The id token itself is never stored.
     assert "tokens.id_token)" in app and "setItem(KEYS.access, tokens.id_token" not in app
     assert 'payload["cognito:username"]' not in app
+
+
+def test_a_self_adjust_refusal_is_shown_next_to_the_form_not_as_not_hr() -> None:
+    admin = (WEB / "admin.js").read_text()
+    # The server answers 403 SELF_ADJUST when HR adjusts their own balance; that is not "not HR".
+    assert 'response.status === 403 && body.status !== "SELF_ADJUST"' in admin
+    assert "note.textContent = body.message" in admin
