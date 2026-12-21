@@ -24,7 +24,7 @@ import re
 import sys
 import time
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -37,6 +37,7 @@ from botocore.exceptions import (
     ReadTimeoutError,
 )
 from strands import Agent, ModelRetryStrategy
+from strands.hooks import BeforeModelCallEvent, BeforeToolCallEvent, HookRegistry
 from strands.models import BedrockModel
 from strands.tools.mcp import MCPClient
 from strands.tools.mcp.mcp_client import ToolFilters
@@ -53,6 +54,10 @@ from tools.shared.logs import elapsed_ms, log_event, logger
 MAX_PROMPT_CHARS: Final = 4000
 MAX_HISTORY_MESSAGES: Final = 40
 MAX_TOKENS: Final = 1024
+MAX_TOOL_CALLS: Final = 8
+TOOL_CAP_MESSAGE: Final = (
+    "I couldn't finish that in one go. Nothing else was changed - please try a simpler request."
+)
 GUARDRAIL_STOP_REASON: Final = "guardrail_intervened"
 
 MODEL_RETRY_ATTEMPTS: Final = 3
@@ -128,6 +133,36 @@ def send_logs_to_stdout() -> None:
 
 
 send_logs_to_stdout()
+
+
+class ToolCallCap:
+    """Hook provider that stops a turn after MAX_TOOL_CALLS tool calls.
+
+    A call past the cap is not run, and the next model call is replaced by a fixed answer, so a
+    looping model cannot keep spending tokens or acting. One instance belongs to one agent, which
+    lives for one request. The count is of calls, never of their arguments or results.
+    """
+
+    def __init__(self, limit: int = MAX_TOOL_CALLS) -> None:
+        self.limit = limit
+        self.calls = 0
+        self.tripped = False
+
+    def register_hooks(self, registry: HookRegistry, **_: Any) -> None:
+        registry.add_callback(BeforeToolCallEvent, self.before_tool)
+        registry.add_callback(BeforeModelCallEvent, self.before_model)
+
+    def before_tool(self, event: BeforeToolCallEvent) -> None:
+        if self.calls >= self.limit:
+            self.tripped = True
+            event.cancel_tool = TOOL_CAP_MESSAGE
+            return
+        self.calls += 1
+
+    def before_model(self, event: BeforeModelCallEvent) -> None:
+        if self.tripped or self.calls >= self.limit:
+            self.tripped = True
+            event.cancel = TOOL_CAP_MESSAGE
 
 
 class GuardrailTrace:
@@ -214,7 +249,8 @@ def make_agent(tools: list[Any], messages: Messages) -> Any:
         guardrail_latest_message=True,
         boto_client_config=MODEL_CLIENT_CONFIG,
     )
-    return Agent(
+    cap = ToolCallCap()
+    agent = Agent(
         model=model,
         tools=tools,
         system_prompt=system_prompt(datetime.now(UTC).date()),
@@ -225,7 +261,11 @@ def make_agent(tools: list[Any], messages: Messages) -> Any:
             initial_delay=MODEL_RETRY_INITIAL_DELAY,
             max_delay=MODEL_RETRY_MAX_DELAY,
         ),
+        hooks=[cap],
     )
+    with suppress(AttributeError):  # answer() reads the cap back to log it
+        agent.tool_cap = cap  # type: ignore[attr-defined]
+    return agent
 
 
 def unavailable_reason(exc: Exception) -> str | None:
@@ -514,6 +554,16 @@ def answer(
             action=found.action,
             policies=found.policies,
             stop_reason=GUARDRAIL_STOP_REASON,
+        )
+
+    cap = getattr(agent, "tool_cap", None)
+    if isinstance(cap, ToolCallCap) and cap.tripped:
+        log_event(
+            "tool_call_cap",
+            tenant_id=identity.tenant_id,
+            role=identity.role,
+            session_id=session_id,
+            tool_calls=cap.calls,
         )
 
     text = strip_thinking(str(result))
