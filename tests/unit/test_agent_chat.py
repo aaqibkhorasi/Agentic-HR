@@ -88,6 +88,70 @@ def test_ask_returns_http_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ask(API_URL, "tok", "s" * 40, "hi") == {"error": "HTTP 401"}
 
 
+def test_ask_tries_a_502_again_then_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+
+    def fake_urlopen(request: urllib.request.Request, timeout: float) -> FakeResponse:
+        calls.append(1)
+        if len(calls) < 3:
+            raise urllib.error.HTTPError(API_URL, 502, "Bad Gateway", {}, None)  # type: ignore[arg-type]
+        return FakeResponse(json.dumps({"answer": "hi"}).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr("agent.chat.time.sleep", lambda _: None)
+    assert ask(API_URL, "tok", "s" * 40, "hi") == {"answer": "hi"}
+    assert len(calls) == 3
+
+    calls.clear()
+
+    def always_502(request: urllib.request.Request, timeout: float) -> FakeResponse:
+        calls.append(1)
+        raise urllib.error.HTTPError(API_URL, 502, "Bad Gateway", {}, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(urllib.request, "urlopen", always_502)
+    assert ask(API_URL, "tok", "s" * 40, "hi") == {"error": "HTTP 502"}
+    assert len(calls) == 3
+
+
+def test_ask_does_not_retry_other_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+
+    def fake_urlopen(request: urllib.request.Request, timeout: float) -> FakeResponse:
+        calls.append(1)
+        raise urllib.error.HTTPError(API_URL, 503, "Unavailable", {}, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    assert ask(API_URL, "tok", "s" * 40, "hi") == {"error": "HTTP 503"}
+    assert len(calls) == 1
+
+
+def test_warm_sends_an_empty_prompt_and_reports_ready(
+    env: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prompts: list[str] = []
+
+    def fake_ask(url: str, token: str, session: str, prompt: str) -> dict[str, Any]:
+        prompts.append(prompt)
+        return {"error": "prompt must be text of 1 to 4000 characters"}
+
+    code = main(["a@b.example", "--warm"], sign_in_fn=lambda *_: "tok", ask_fn=fake_ask)
+    assert code == 0
+    assert prompts == [""]
+    assert "ready" in capsys.readouterr().out
+
+
+def test_warm_fails_while_the_endpoint_returns_http_errors(
+    env: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = main(
+        ["a@b.example", "--warm"],
+        sign_in_fn=lambda *_: "tok",
+        ask_fn=lambda *_: {"error": "HTTP 502"},
+    )
+    assert code == 1
+    assert "not ready" in capsys.readouterr().out
+
+
 def test_session_ids_are_long_enough_and_unique() -> None:
     first, second = new_session_id(), new_session_id()
     assert len(first) >= 33

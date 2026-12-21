@@ -20,6 +20,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,6 +30,8 @@ from typing import Any
 
 MAX_AUTO_CONFIRMS = 2  # with --yes: confirm at most twice, then stop
 MAX_ROUNDS = 5  # interactive: a new action id each time, never more than this
+BAD_GATEWAY_TRIES = 3  # a 502 is the runtime endpoint refusing the call before any code ran
+BAD_GATEWAY_WAIT = 3  # seconds between those tries
 PASSWORD_ENV = "AGENTIC_HR_DEMO_PASSWORD"
 SESSION_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"
 
@@ -66,22 +69,27 @@ def sign_in(pool_id: str, client_id: str, email: str, password: str) -> str:
 
 
 def ask(url: str, token: str, session_id: str, prompt: str) -> dict[str, Any]:
-    request = urllib.request.Request(
-        url,
-        data=json.dumps({"prompt": prompt}).encode(),
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            SESSION_HEADER: session_id,
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            body: dict[str, Any] = json.loads(response.read())
-            return body
-    except urllib.error.HTTPError as exc:
-        return {"error": f"HTTP {exc.code}"}
+    """Posts one prompt. A 502 (seen right after a runtime update) is tried again, up to 3 times."""
+    for attempt in range(1, BAD_GATEWAY_TRIES + 1):
+        request = urllib.request.Request(
+            url,
+            data=json.dumps({"prompt": prompt}).encode(),
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                SESSION_HEADER: session_id,
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                body: dict[str, Any] = json.loads(response.read())
+                return body
+        except urllib.error.HTTPError as exc:
+            if exc.code != 502 or attempt == BAD_GATEWAY_TRIES:
+                return {"error": f"HTTP {exc.code}"}
+            time.sleep(BAD_GATEWAY_WAIT)
+    return {"error": "HTTP 502"}  # not reached
 
 
 def confirm_action(api_url: str, token: str, action_id: str) -> int:
@@ -185,7 +193,12 @@ def main(
 ) -> int:
     parser = argparse.ArgumentParser(prog="agent.chat", description="Ask the HR agent.")
     parser.add_argument("email")
-    parser.add_argument("prompt")
+    parser.add_argument("prompt", nargs="?", default="")
+    parser.add_argument(
+        "--warm",
+        action="store_true",
+        help="send an empty prompt (no model call) to check the endpoint serves after a deploy",
+    )
     parser.add_argument("--session", help="continue a conversation (session id)")
     parser.add_argument(
         "--yes", action="store_true", help="confirm prepared actions without asking"
@@ -205,9 +218,17 @@ def main(
         print(f"chat: set {PASSWORD_ENV}", file=sys.stderr)
         return 2
 
+    if not args.warm and not args.prompt:
+        parser.error("a prompt is required")
     token = sign_in_fn(args.user_pool_id, args.client_id, args.email, password)
     session_id = args.session or new_session_id()
     url = endpoint(args.api_url, args.runtime_arn)
+    if args.warm:
+        # The agent rejects an empty prompt before it reads anything else, so this costs no tokens.
+        reply = ask_fn(url, token, session_id, "")
+        ready = not str(reply.get("error", "")).startswith("HTTP ")
+        print("ready" if ready else f"not ready: {reply.get('error')}")
+        return 0 if ready else 1
     result = ask_fn(url, token, session_id, args.prompt)
     print(result.get("answer") or f"error: {result.get('error', 'no answer')}")
     print_sources(result)

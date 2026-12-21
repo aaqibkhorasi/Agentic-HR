@@ -1,4 +1,4 @@
-.PHONY: offboard-employee offboard-tenant test test-integration eval-briefing seed ingest onboard demo-passwords load-setup load-test load-clean build chat eval diagrams lint format tf-fmt tf-validate tf-test tf-backend tf-init agent-versions rollback-agent
+.PHONY: offboard-employee offboard-tenant test test-integration eval-briefing seed ingest onboard demo-passwords load-setup load-test load-clean build chat warm eval diagrams lint format tf-fmt tf-validate tf-test tf-backend tf-init agent-versions rollback-agent
 
 TF_ENVS := infra/envs/dev infra/envs/prod
 TF_ROOTS := infra/bootstrap $(TF_ENVS)
@@ -158,6 +158,16 @@ chat:
 	uv run python -m agent.chat "$(EMAIL)" "$(Q)" --runtime-arn $$runtime \
 		$(if $(DIRECT),,--api-url $$api) --user-pool-id $$pool --client-id $$client \
 		$(if $(SESSION),--session $(SESSION))
+
+# Run once after `terraform apply`: sends an empty prompt (no model call, no tokens) through the
+# chat API and retries a 502, which the runtime endpoint can return just after an update.
+warm:
+	@$(LOAD_DEMO_ENV); \
+	pool=$$(terraform -chdir=infra/envs/dev output -raw user_pool_id) && \
+	client=$$(terraform -chdir=infra/envs/dev output -raw user_pool_client_id) && \
+	api=$$(terraform -chdir=infra/envs/dev output -raw api_url) && \
+	uv run python -m agent.chat "$${WARM_EMAIL:-kwame.asante@globex.example}" --warm --api-url $$api \
+		--user-pool-id $$pool --client-id $$client
 
 # Loads synthetic tenant data into dev. Needs AGENTIC_HR_DEMO_PASSWORD for the
 # demo logins. Add RESET=1 to delete the tenant's items first.
