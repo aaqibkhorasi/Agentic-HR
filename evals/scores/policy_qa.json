@@ -1,11 +1,11 @@
 {
   "suite": "policy_qa",
-  "agent_version": "fb9aca1f5622",
+  "agent_version": "940d564cb92a",
   "model": "us.amazon.nova-pro-v1:0",
   "date": "2026-12-21",
   "cases": 20,
   "runs": 20,
-  "passed": 19,
-  "pass_rate_bps": 9500,
+  "passed": 18,
+  "pass_rate_bps": 9000,
   "repeat": 1
 }
