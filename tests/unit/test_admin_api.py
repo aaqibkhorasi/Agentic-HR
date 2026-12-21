@@ -131,6 +131,7 @@ def test_employees_lists_the_tenant_with_balances(table: Any) -> None:
     assert len(employees) == 20
     liam = next(e for e in employees if e["employee_id"] == "e005")
     assert liam["name"] and liam["department"] == "Engineering" and liam["manager_id"] == "e004"
+    assert liam["role"] == "employee"
     vacation = next(b for b in liam["balances"] if b["leave_type"] == "VACATION")
     assert vacation["available"] == 24000 and vacation["available_hours"] == "240.00"
     assert vacation["pending"] == 0 and vacation["used"] == 0

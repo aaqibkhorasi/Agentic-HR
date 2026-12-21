@@ -124,6 +124,25 @@ def test_admin_page_calls_the_admin_api_and_keeps_its_key_across_retries() -> No
     assert "This page is for HR." in code
 
 
+def test_admin_employees_tab_is_a_searchable_table_with_expandable_rows() -> None:
+    code = (WEB / "admin.js").read_text()
+    # One row per employee, leave types as columns, search by name, id or department.
+    assert 'el("table", null, "employees")' in code
+    assert "...leaveHeads" in code and "LEAVE_TYPES.map" in code
+    assert 'addEventListener("input", draw)' in code
+    assert "emp.name" in code and "emp.employee_id" in code and "emp.department" in code
+    # Clicking a row opens a detail row with the full balances and the adjust form.
+    assert 'el("tr", null, "detail")' in code and "td.colSpan = columns" in code
+    assert "aria-expanded" in code
+    assert code.count("adjustForm(config") == 2  # the definition call site and the detail row
+    # The adjust behaviour is kept.
+    for kept in ("submit.disabled = true", "retry.forValues(values)", "must be 10 to 300"):
+        assert kept in code, kept
+    assert "body.message" in code  # the server's SELF_ADJUST message is shown as sent
+    css = (WEB / "style.css").read_text()
+    assert ".employees" in css and "tr.detail" in css
+
+
 def test_admin_link_is_shown_to_hr_only_in_the_inbox_header() -> None:
     assert 'id="nav-admin"' in (WEB / "inbox.html").read_text()
     assert 'role !== "hr"' in (WEB / "app.js").read_text()

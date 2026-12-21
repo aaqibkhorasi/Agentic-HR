@@ -175,6 +175,15 @@ main.chat { display: flex; flex-direction: column; min-height: calc(100vh - 4rem
 .panel th, .panel td { border: 1px solid var(--border); padding: 0.4rem 0.6rem; text-align: left; vertical-align: top; }
 .panel th { background: var(--bg); font-weight: 600; }
 .panel pre { white-space: pre-wrap; word-break: break-word; background: var(--bg); padding: 0.6rem; margin: 0.25rem 0; border-radius: 8px; }
+.search { width: 100%; max-width: 24rem; margin-bottom: 0.25rem; }
+.count { color: var(--muted); font-size: 0.85rem; margin: 0.25rem 0; }
+.employees tr.employee { cursor: pointer; }
+.employees tr.employee:hover { background: var(--bg); }
+.employees tr.open { font-weight: 600; }
+.employees td.num { text-align: right; white-space: nowrap; }
+.employees tr.detail > td { background: var(--bg); font-weight: normal; }
+.employees tr.detail table { width: auto; min-width: 20rem; }
+button.link { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
 .adjust { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.25rem 0; }
 .adjust input[type="text"] { min-width: 14rem; }
 .adjust .counter { font-size: 0.85rem; color: var(--muted); }
@@ -191,6 +200,9 @@ main.chat { display: flex; flex-direction: column; min-height: calc(100vh - 4rem
   .site-header nav { order: 3; flex-basis: 100%; }
   .bubble, .confirm { max-width: 95%; }
   .adjust input[type="text"] { min-width: 0; width: 100%; }
+  .employees { font-size: 0.85rem; }
+  .employees th, .employees td { padding: 0.3rem 0.4rem; }
+  .employees tr.detail table { min-width: 0; width: 100%; }
   #requests div { flex-wrap: wrap; }
   #chat-form button { padding-inline: 0.8rem; }
 }

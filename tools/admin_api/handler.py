@@ -172,6 +172,7 @@ def list_employees(
                 "employee_id": employee_id,
                 "name": str(item.get("name", "")),
                 "department": str(item.get("department", "")),
+                "role": str(item.get("role", "")),
                 "manager_id": item.get("manager_id"),
                 "balances": _balances(table, identity, employee_id),
             }

@@ -145,27 +145,103 @@ function adjustForm(config, employee, reload) {
   return form;
 }
 
+// What stays the same when the list reloads after an adjustment: the search and open rows.
+const employeeView = { query: "", open: new Set() };
+
+function balanceOf(emp, leaveType) {
+  return (emp.balances ?? []).find((b) => b.leave_type === leaveType);
+}
+
+function matches(emp, query) {
+  if (!query) return true;
+  const haystack = `${emp.name ?? ""} ${emp.employee_id ?? ""} ${emp.department ?? ""}`;
+  return haystack.toLowerCase().includes(query);
+}
+
+function detailRow(config, emp, reload, columns) {
+  const tr = el("tr", null, "detail");
+  const td = el("td");
+  td.colSpan = columns;
+  const rows = (emp.balances ?? []).map((b) => [
+    b.leave_type,
+    hoursText(b.available_hours),
+    hoursText(b.pending_hours),
+    hoursText(b.used_hours),
+  ]);
+  td.append(
+    el("p", `Manager: ${emp.manager_id ?? "none"}`),
+    table(["Leave type", "Available", "Pending", "Used"], rows),
+    adjustForm(config, emp, reload),
+  );
+  tr.append(td);
+  return tr;
+}
+
+function employeeRows(config, employees, reload) {
+  const columns = 4 + LEAVE_TYPES.length;
+  const rows = [];
+  for (const emp of employees) {
+    const open = employeeView.open.has(emp.employee_id);
+    const tr = el("tr", null, open ? "employee open" : "employee");
+    const toggle = el("button", emp.name || emp.employee_id, "link");
+    toggle.type = "button";
+    toggle.setAttribute("aria-expanded", String(open));
+    const name = el("td");
+    name.append(toggle);
+    tr.append(name, el("td", emp.employee_id), el("td", emp.department ?? ""), el("td", emp.role ?? ""));
+    for (const t of LEAVE_TYPES) {
+      const b = balanceOf(emp, t);
+      tr.append(el("td", b ? hoursText(b.available_hours) : "-", "num"));
+    }
+    tr.addEventListener("click", () => {
+      if (employeeView.open.has(emp.employee_id)) employeeView.open.delete(emp.employee_id);
+      else employeeView.open.add(emp.employee_id);
+      const nowOpen = employeeView.open.has(emp.employee_id);
+      tr.className = nowOpen ? "employee open" : "employee";
+      toggle.setAttribute("aria-expanded", String(nowOpen));
+      const next = tr.nextElementSibling;
+      if (nowOpen) tr.after(detailRow(config, emp, reload, columns));
+      else if (next && next.classList.contains("detail")) next.remove();
+    });
+    rows.push(tr);
+    if (open) rows.push(detailRow(config, emp, reload, columns));
+  }
+  return rows;
+}
+
 async function loadEmployees(config) {
   const panel = document.getElementById("tab-employees");
   const body = await get(config, "/admin/employees", "Could not load employees.");
   if (!body) return;
   const reload = () => loadEmployees(config);
   const employees = body.employees ?? [];
-  panel.replaceChildren(
-    ...employees.map((emp) => {
-      const box = el("div", null, "call");
-      box.append(el("h2", `${emp.name} (${emp.employee_id})`), el("p", `${emp.department}, manager ${emp.manager_id ?? "none"}`));
-      const rows = (emp.balances ?? []).map((b) => [
-        b.leave_type,
-        hoursText(b.available_hours),
-        hoursText(b.pending_hours),
-        hoursText(b.used_hours),
-      ]);
-      box.append(table(["Leave type", "Available", "Pending", "Used"], rows), adjustForm(config, emp, reload));
-      return box;
-    }),
-  );
-  if (!employees.length) panel.append(el("p", "No employees."));
+  if (!employees.length) return panel.replaceChildren(el("p", "No employees."));
+
+  const search = el("input", null, "search");
+  search.type = "search";
+  search.value = employeeView.query;
+  search.placeholder = "Search name, id or department";
+  search.setAttribute("aria-label", "Search employees");
+  const count = el("p", null, "count");
+  count.setAttribute("aria-live", "polite");
+  const grid = el("table", null, "employees");
+  const head = el("tr");
+  const leaveHeads = LEAVE_TYPES.map((x) => `${x[0]}${x.slice(1).toLowerCase()} (h)`);
+  for (const h of ["Name", "Id", "Department", "Role", ...leaveHeads]) head.append(el("th", h));
+  const thead = el("thead");
+  thead.append(head);
+  const tbody = el("tbody");
+  grid.append(thead, tbody);
+
+  const draw = () => {
+    employeeView.query = search.value.trim().toLowerCase();
+    const shown = employees.filter((emp) => matches(emp, employeeView.query));
+    tbody.replaceChildren(...employeeRows(config, shown, reload));
+    count.textContent = shown.length ? `${shown.length} of ${employees.length} employees` : "No employees match.";
+  };
+  search.addEventListener("input", draw);
+  draw();
+  panel.replaceChildren(search, count, grid);
 }
 
 // Tickets -----------------------------------------------------------------------------------
