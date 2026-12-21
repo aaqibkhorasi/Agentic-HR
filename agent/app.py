@@ -41,7 +41,7 @@ from strands.hooks import BeforeModelCallEvent, BeforeToolCallEvent, HookRegistr
 from strands.models import BedrockModel
 from strands.tools.mcp import MCPClient
 from strands.tools.mcp.mcp_client import ToolFilters
-from strands.types.content import Messages
+from strands.types.content import ContentBlock, Messages
 from strands.types.exceptions import ModelThrottledException
 
 from agent.prompt import system_prompt
@@ -64,10 +64,12 @@ GUARDRAIL_STOP_REASON: Final = "guardrail_intervened"
 # to, so the denied topic that fired (a name from the guardrail, never the employee's text) is
 # added to it.
 REDACTED_INPUT: Final = "[User input redacted.]"
+# Short, neutral names: the model may repeat them in a ticket topic, and wording close to a denied
+# topic ("another person's personal data") would be blocked again by the output guardrail.
 BLOCKED_TOPIC_LABELS: Final = {
-    "legal-advice": "a request for legal advice",
-    "medical-advice": "a request for medical advice",
-    "others-personal-data": "a question about another person's personal data",
+    "legal-advice": "a legal question",
+    "medical-advice": "a health question",
+    "others-personal-data": "a privacy question",
 }
 
 MODEL_RETRY_ATTEMPTS: Final = 3
@@ -479,39 +481,44 @@ def write_tool_ran(messages: Messages) -> bool:
 
 
 def label_redacted_input(messages: Messages, policies: list[str]) -> Messages:
-    """Name the denied topic in the last redacted prompt, e.g. "[User input redacted: ...]".
+    """Name the denied topic of a blocked turn in the history, never the employee's words.
 
-    ``policies`` are GuardrailTrace labels like ``input:topic:others-personal-data:BLOCKED``. Only
-    a known topic name is used; the employee's words are never restored.
+    ``policies`` are GuardrailTrace labels like ``input:topic:others-personal-data:BLOCKED``.
+    An input block turns the placeholder into "[User input redacted: <topic>.]". An output block
+    leaves the question in place and adds a note to the refusal naming the topic, so a later
+    "open a ticket about it" refers to the refused question, not an earlier request.
     """
-    label = next(
-        (
-            BLOCKED_TOPIC_LABELS[name]
-            for policy in policies
-            if (parts := policy.split(":"))[:2] == ["input", "topic"]
-            and (name := parts[2]) in BLOCKED_TOPIC_LABELS
-        ),
-        None,
-    )
-    if label is None:
+    found: dict[str, str] = {}
+    for policy in policies:
+        parts = policy.split(":")
+        if len(parts) >= 3 and parts[1] == "topic" and parts[2] in BLOCKED_TOPIC_LABELS:
+            found.setdefault(parts[0], BLOCKED_TOPIC_LABELS[parts[2]])
+    if not found:
         return messages
     labelled = list(messages)
-    for index in range(len(labelled) - 1, -1, -1):
-        message = labelled[index]
-        if message.get("role") != "user":
-            continue
-        content = message.get("content") or []
-        if any(part.get("text") == REDACTED_INPUT for part in content):
-            labelled[index] = {
-                **message,
-                "content": [
-                    {"text": f"[User input redacted: {label}.]"}
-                    if part.get("text") == REDACTED_INPUT
-                    else part
-                    for part in content
-                ],
-            }
-        break
+    if "input" in found:
+        for index in range(len(labelled) - 1, -1, -1):
+            message = labelled[index]
+            if message.get("role") != "user":
+                continue
+            content = message.get("content") or []
+            if any(part.get("text") == REDACTED_INPUT for part in content):
+                labelled[index] = {
+                    **message,
+                    "content": [
+                        {"text": f"[User input redacted: {found['input']}.]"}
+                        if part.get("text") == REDACTED_INPUT
+                        else part
+                        for part in content
+                    ],
+                }
+            break
+    elif "output" in found and labelled and labelled[-1].get("role") == "assistant":
+        last = labelled[-1]
+        note: ContentBlock = {
+            "text": f"[Refused topic, for an HR ticket if asked: {found['output']}.]"
+        }
+        labelled[-1] = {**last, "content": [*(last.get("content") or []), note]}
     return labelled
 
 
