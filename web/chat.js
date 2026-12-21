@@ -175,6 +175,9 @@ function describe(pending) {
   return lines.join("\n");
 }
 
+const BAD_GATEWAY_TRIES = 3;
+const BAD_GATEWAY_WAIT_MS = 3000;
+
 // Ask the agent. The working bubble is replaced by the answer or by an error, never left behind.
 // A reply with a pending_action also gets a Confirm card.
 async function ask(config, prompt) {
@@ -182,11 +185,17 @@ async function ask(config, prompt) {
   let body = {};
   let response;
   try {
-    response = await api(config, "/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", [SESSION_HEADER]: sessionId() },
-      body: JSON.stringify({ prompt }),
-    });
+    for (let attempt = 1; attempt <= BAD_GATEWAY_TRIES; attempt++) {
+      response = await api(config, "/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", [SESSION_HEADER]: sessionId() },
+        body: JSON.stringify({ prompt }),
+      });
+      // A 502 is the runtime refusing the call before the agent ran (seen right after a
+      // deploy), so it is safe to send again. 503 and 504 are not: the turn may have run.
+      if (response.status !== 502 || attempt === BAD_GATEWAY_TRIES) break;
+      await new Promise((resolve) => setTimeout(resolve, BAD_GATEWAY_WAIT_MS));
+    }
     body = await response.json().catch(() => ({}));
   } catch {
     wait.stop();

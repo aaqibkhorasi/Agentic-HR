@@ -185,6 +185,19 @@ def test_chat_shows_progress_and_replaces_it_with_the_answer_or_an_error() -> No
     assert html.count('class="example"') == 3
 
 
+def test_chat_tries_a_502_again_up_to_three_times_and_keeps_the_working_bubble() -> None:
+    code = (WEB / "chat.js").read_text()
+    assert "BAD_GATEWAY_TRIES = 3" in code and "BAD_GATEWAY_WAIT_MS = 3000" in code
+    assert "response.status !== 502" in code  # only 502: 503 and 504 may have run the turn
+    assert "status >= 5" not in code and "response.status === 50" not in code
+    start = code.index("async function ask(")
+    loop = code[start : code.index("wait.stop();", start)]
+    assert "for (let attempt = 1; attempt <= BAD_GATEWAY_TRIES" in loop
+    assert "setTimeout(resolve, BAD_GATEWAY_WAIT_MS)" in loop
+    assert loop.index("working()") < loop.index("setTimeout")  # the bubble stays while waiting
+    assert "wait.stop()" not in loop  # stopped only after the last try
+
+
 def test_chat_renders_sources_as_chips_and_markers_with_text_only() -> None:
     code = (WEB / "chat.js").read_text()
     assert "body.sources" in code and "validSources" in code
