@@ -221,7 +221,7 @@ With the guardrail on, policy Q&A latency rose from p50 4.5 s / p95 6.3 s to 6.9
 
 ## Releases
 
-The agent version is a short hash of the prompt, the tool roles, the model id and the guardrail (`python -m scripts.agent_version`). It is stamped on every audit record and in the `agent_turn` log. Pull requests run checks and the eval gate in CI; the design is in [How P2 works](docs/architecture.md).
+The agent version is a short hash of the prompt, the tool roles and schemas, the briefing step, the model id, the guardrail, the locked dependencies and the eval cases (`python -m scripts.agent_version`). It is stamped on every audit record and in the `agent_turn` log. `make eval` records a score only for the model and build that is deployed and not pinned. `make agent-versions` lists stored agent zips and shows the current pin; `make rollback-agent VERSION=<id>` pins the dev runtime to one (kept in the gitignored `infra/envs/dev/rollback.auto.tfvars` until `VERSION=latest`), and does not change the tool Lambdas. Pull requests run checks and the eval gate in CI; the design is in [How P2 works](docs/architecture.md).
 
 ```
 make eval SUITE=policy_qa REPEAT=1   # run a suite on the deployed agent; writes evals/scores/<suite>.json
