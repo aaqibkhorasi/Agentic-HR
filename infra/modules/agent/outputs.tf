@@ -52,3 +52,8 @@ output "artifact_key" {
   description = "Object key of the agent zip."
   value       = aws_s3_object.agent.key
 }
+
+output "runtime_agent_version" {
+  description = "Agent version the runtime runs: the pinned zip's (\"unknown\" when it has no metadata) or the version of this build."
+  value       = local.runtime_agent_version
+}

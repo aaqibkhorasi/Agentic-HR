@@ -93,32 +93,41 @@ build:
 	uv run python -m scripts.build
 
 # Lists the stored versions of the agent zip (newest first, at most 20): S3 version id, upload
-# time and the agent version recorded in the object metadata.
+# time and the agent version recorded in the object metadata. Shows the current pin first, so a
+# forgotten rollback is visible.
 agent-versions:
 	@bucket=$$(terraform -chdir=infra/envs/dev output -raw agent_artifact_bucket) && \
 	key=$$(terraform -chdir=infra/envs/dev output -raw agent_artifact_key) && \
+	echo "pinned to: $$(terraform -chdir=infra/envs/dev output -raw agent_artifact_pin)" && \
 	aws s3api list-object-versions --bucket "$$bucket" --prefix "$$key" --max-items 20 \
 		--query 'Versions[?Key==`'"$$key"'`].[VersionId,LastModified,IsLatest]' --output text | \
 	while read -r vid modified latest; do \
 		[ "$$vid" = None ] && continue; \
 		av=$$(aws s3api head-object --bucket "$$bucket" --key "$$key" --version-id "$$vid" \
 			--query 'Metadata."agent-version"' --output text 2>/dev/null); \
-		printf '%s\t%s\tagent-version=%s%s\n' "$$vid" "$$modified" "$${av:-none}" "$$([ "$$latest" = True ] && echo ' (latest)')"; \
+		{ [ -z "$$av" ] || [ "$$av" = None ]; } && av=none; \
+		printf '%s\t%s\tagent-version=%s%s\n' "$$vid" "$$modified" "$$av" "$$([ "$$latest" = True ] && echo ' (latest)')"; \
 	done
 
 # Pins the dev runtime to an earlier agent zip, for example:
 #   make agent-versions
 #   make rollback-agent VERSION=<s3 version id>
 #   make rollback-agent VERSION=latest     clears the pin (runs the zip built from the working tree)
-# The tool Lambdas are not rolled back: they ship with the code release.
+# The pin is written to infra/envs/dev/rollback.auto.tfvars (gitignored), so later applies keep it
+# until VERSION=latest. The target runs make build, then applies only the runtime
+# (-target=module.agent.aws_bedrockagentcore_agent_runtime.agent): Terraform also applies what
+# the runtime depends on (the zip upload, its role and policies, the guardrail, the gateway), but
+# not the tool Lambdas. Terraform prints a warning for -target runs; that is expected.
 rollback-agent:
 	@test -n "$$VERSION" || { echo 'usage: make rollback-agent VERSION=<s3 version id | latest>  (list ids with: make agent-versions)'; exit 2; }
 	@printf '%s' "$$VERSION" | grep -Eq '^[A-Za-z0-9._-]{1,128}$$' || { echo 'VERSION must be an S3 version id (letters, digits, . _ -) or latest'; exit 2; }
+	@$(MAKE) --no-print-directory build
 	@if [ "$$VERSION" = latest ]; then \
-		terraform -chdir=infra/envs/dev apply; \
+		echo 'agent_artifact_version_id = null' > infra/envs/dev/rollback.auto.tfvars; \
 	else \
-		terraform -chdir=infra/envs/dev apply -var "agent_artifact_version_id=$$VERSION"; \
+		printf 'agent_artifact_version_id = "%s"\n' "$$VERSION" > infra/envs/dev/rollback.auto.tfvars; \
 	fi
+	@terraform -chdir=infra/envs/dev apply -target=module.agent.aws_bedrockagentcore_agent_runtime.agent
 
 # Operator-run offboarding. Each target starts the state machine and waits for the result;
 # the execution fails when the report is not verified or the request is refused.

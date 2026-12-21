@@ -26,7 +26,7 @@ variable "event_webhooks" {
 }
 
 variable "agent_artifact_version_id" {
-  description = "S3 version id of an earlier agent zip to run (rollback). Null runs the zip uploaded by this apply. Use make rollback-agent."
+  description = "S3 version id of an earlier agent zip to run (rollback). Null runs the zip uploaded by this apply. Set by make rollback-agent in rollback.auto.tfvars (gitignored); the pin stays until make rollback-agent VERSION=latest."
   type        = string
   default     = null
 }

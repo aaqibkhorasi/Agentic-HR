@@ -104,4 +104,9 @@ variable "agent_artifact_version_id" {
   description = "S3 version id of an earlier agent zip to run (rollback). Null runs the zip uploaded by this apply. Tool Lambdas are not rolled back by this."
   type        = string
   default     = null
+
+  validation {
+    condition     = var.agent_artifact_version_id == null || try(length(var.agent_artifact_version_id) > 0, false)
+    error_message = "agent_artifact_version_id must be null or a non-empty S3 version id."
+  }
 }

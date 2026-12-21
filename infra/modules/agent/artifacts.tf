@@ -77,3 +77,22 @@ resource "aws_s3_object" "agent" {
     aws_s3_bucket_server_side_encryption_configuration.artifacts,
   ]
 }
+
+# The zip a rollback pins the runtime to. Its metadata names the agent version it was built
+# with; zips uploaded before the metadata existed have none.
+data "aws_s3_object" "pinned" {
+  count = var.agent_artifact_version_id == null ? 0 : 1
+
+  bucket     = aws_s3_bucket.artifacts.id
+  key        = aws_s3_object.agent.key
+  version_id = var.agent_artifact_version_id
+}
+
+locals {
+  # The agent version the runtime runs: the pinned zip's, or this build's.
+  runtime_agent_version = (
+    var.agent_artifact_version_id == null
+    ? var.agent_version
+    : lookup(data.aws_s3_object.pinned[0].metadata, "agent-version", "unknown")
+  )
+}

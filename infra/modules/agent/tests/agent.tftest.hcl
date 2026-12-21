@@ -21,6 +21,10 @@ mock_provider "aws" {
     }
   }
 
+  mock_data "aws_s3_object" {
+    defaults = { metadata = { "agent-version" = "old000000000" } }
+  }
+
   mock_resource "aws_iam_role" {
     defaults = { arn = "arn:aws:iam::111111111111:role/agentic-hr-test-role" }
   }
@@ -896,4 +900,52 @@ run "pin_overrides_the_uploaded_zip_version" {
     condition     = aws_s3_object.agent.key == "agent/agent.zip"
     error_message = "The upload stays when the runtime is pinned."
   }
+
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.environment_variables["AGENT_VERSION"] == "old000000000"
+    error_message = "A pinned runtime must carry the agent version of the pinned zip, not this build's."
+  }
+
+  assert {
+    condition     = output.runtime_agent_version == "old000000000"
+    error_message = "The module must export the version the runtime runs."
+  }
+}
+
+run "pinned_zip_without_metadata_is_unknown" {
+  variables {
+    agent_artifact_version_id = "pinned-version-0"
+  }
+
+  override_data {
+    target = data.aws_s3_object.pinned[0]
+    values = { metadata = {} }
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.environment_variables["AGENT_VERSION"] == "unknown"
+    error_message = "A pinned zip uploaded before the metadata existed runs as unknown."
+  }
+}
+
+run "no_pin_reads_no_pinned_object_and_keeps_this_build_version" {
+  assert {
+    condition     = length(data.aws_s3_object.pinned) == 0
+    error_message = "Without a pin there is no data source read."
+  }
+
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.environment_variables["AGENT_VERSION"] == "abc123def456"
+    error_message = "Without a pin the runtime carries this build's version."
+  }
+}
+
+run "an_empty_pin_is_rejected" {
+  command = plan
+
+  variables {
+    agent_artifact_version_id = ""
+  }
+
+  expect_failures = [var.agent_artifact_version_id]
 }

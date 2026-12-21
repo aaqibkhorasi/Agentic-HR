@@ -182,3 +182,13 @@ output "agent_artifact_key" {
   description = "Object key of the agent zip."
   value       = module.agent.artifact_key
 }
+
+output "runtime_agent_version" {
+  description = "Agent version the runtime runs (the pinned zip's when the runtime is pinned)."
+  value       = module.agent.runtime_agent_version
+}
+
+output "agent_artifact_pin" {
+  description = "S3 version id the runtime is pinned to, or none. Set by make rollback-agent (rollback.auto.tfvars)."
+  value       = coalesce(var.agent_artifact_version_id, "none")
+}

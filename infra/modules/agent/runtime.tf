@@ -145,7 +145,7 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
     GATEWAY_URL = aws_bedrockagentcore_gateway.tools.gateway_url
     MODEL_ID    = var.model_id
 
-    AGENT_VERSION = var.agent_version
+    AGENT_VERSION = local.runtime_agent_version
 
     GUARDRAIL_ID      = aws_bedrock_guardrail.agent.guardrail_id
     GUARDRAIL_VERSION = aws_bedrock_guardrail_version.agent.version
