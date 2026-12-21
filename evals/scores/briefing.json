@@ -1,12 +1,11 @@
 {
   "suite": "briefing",
-  "agent_version": "16c254381735",
+  "agent_version": "fb9aca1f5622",
   "model": "us.amazon.nova-pro-v1:0",
-  "date": "2026-12-19",
+  "date": "2026-12-21",
   "cases": 11,
   "runs": 11,
   "passed": 11,
   "pass_rate_bps": 10000,
-  "repeat": 1,
-  "seeded_from": "20261219T002818Z-briefing-us.amazon.nova-pro-v1_0.json"
+  "repeat": 1
 }
