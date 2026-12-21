@@ -50,3 +50,6 @@ web/config.json
 
 # Rollback pin written by make rollback-agent (kept until VERSION=latest clears it)
 infra/envs/dev/rollback.auto.tfvars
+
+# Local-only files (screenshots, notes); never committed
+local/

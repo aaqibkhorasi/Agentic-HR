@@ -5,6 +5,7 @@ const KEYS = {
   verifier: "pkce_verifier",
   state: "oauth_state",
   expires: "token_expires_at",
+  email: "signed_in_email", // display only, from the ID token; never used for access
 };
 
 export const SIGN_IN_ERRORS = {
@@ -91,9 +92,12 @@ async function exchangeCode(config, params) {
   });
   if (!response.ok) throw new Error("Sign-in failed.");
   const tokens = await response.json();
-  for (const key of SESSION_KEYS) sessionStorage.removeItem(key);
+  for (const key of [...SESSION_KEYS, KEYS.email]) sessionStorage.removeItem(key);
   sessionStorage.setItem(KEYS.access, tokens.access_token);
   sessionStorage.setItem(KEYS.expires, String(Date.now() + (tokens.expires_in ?? 3600) * 1000));
+  // The access token has no email claim. Keep only the email from the ID token, for the header.
+  const email = tokens.id_token ? decodePayload(tokens.id_token).email : undefined;
+  if (typeof email === "string" && email) sessionStorage.setItem(KEYS.email, email);
 }
 
 // Returns the config once signed in. Redirects to the hosted page otherwise.
@@ -125,7 +129,7 @@ export async function start() {
   const payload = decodePayload(sessionStorage.getItem(KEYS.access));
   const role = payload.role;
   const whoami = document.getElementById("whoami");
-  if (whoami) whoami.textContent = payload.email ?? payload.username ?? payload["cognito:username"] ?? "";
+  if (whoami) whoami.textContent = sessionStorage.getItem(KEYS.email) ?? payload.email ?? "";
   const inboxLink = document.getElementById("nav-inbox");
   if (inboxLink) inboxLink.hidden = !(role === "manager" || role === "hr"); // cosmetic only
   const adminLink = document.getElementById("nav-admin");

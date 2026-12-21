@@ -196,3 +196,18 @@ def test_inbox_and_admin_buttons_show_a_loading_state() -> None:
 def test_only_known_file_types_are_published() -> None:
     kinds = {p.suffix for p in WEB.iterdir() if p.is_file() and not p.name.startswith(".")}
     assert kinds <= {".html", ".js", ".css", ".json"}
+
+
+@pytest.mark.parametrize("page", PAGES, ids=lambda p: p.name)
+def test_every_page_has_an_inline_icon(page: Path) -> None:
+    # Without one the browser asks for /favicon.ico, which the bucket does not hold (403).
+    assert '<link rel="icon" href="data:image/svg+xml,' in page.read_text()
+
+
+def test_header_shows_the_email_from_the_id_token_only() -> None:
+    app = (WEB / "app.js").read_text()
+    assert "decodePayload(tokens.id_token).email" in app
+    assert "sessionStorage.setItem(KEYS.email, email)" in app
+    # The id token itself is never stored.
+    assert "tokens.id_token)" in app and "setItem(KEYS.access, tokens.id_token" not in app
+    assert 'payload["cognito:username"]' not in app
