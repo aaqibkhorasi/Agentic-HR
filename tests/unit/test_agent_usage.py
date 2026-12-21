@@ -252,7 +252,7 @@ def test_a_broken_usage_table_does_not_fail_the_turn(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(usage, "usage_table", lambda identity: BrokenTable())
     monkeypatch.setattr(usage, "log_event", lambda *a, **k: None)
 
-    assert ask(Recorder()) == {"answer": "answer to hello"}
+    assert ask(Recorder()) == {"answer": "answer to hello", "sources": []}
 
 
 class DeniedTable:

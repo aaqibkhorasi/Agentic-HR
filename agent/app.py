@@ -93,10 +93,13 @@ THINKING_BLOCK: Final = re.compile(
 )
 THINKING_OPEN: Final = re.compile(r"<thinking\s*>.*", re.DOTALL | re.IGNORECASE)
 EMPTY_ANSWER: Final = "Sorry, I could not put together an answer. Please try again or contact HR."
-CITATION: Final = re.compile(r"§\s*(\d+\.\d+)")
+SECTION_ID: Final = r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*"
+CITATION: Final = re.compile(rf"§\s*({SECTION_ID})")
 RESPONSE_TAG: Final = re.compile(r"</?response\s*>", re.IGNORECASE)
 THINKING_TAG: Final = re.compile(r"</?thinking\s*>", re.IGNORECASE)
-QUOTED_SECTION: Final = re.compile(r'\\?"section\\?"\s*:\s*\\?"(\d+\.\d+)\\?"')
+QUOTED_SECTION: Final = re.compile(rf'\\?"section\\?"\s*:\s*\\?"({SECTION_ID})\\?"')
+MAX_SOURCE_TITLE: Final = 120
+MAX_SOURCE_QUOTE: Final = 300
 SEARCH_TOOL: Final = "search_policy"
 NEEDS_CONFIRMATION: Final = "NEEDS_CONFIRMATION"
 CONFIRM_MENTION: Final = re.compile(r"\b(press|click|tap)\w*\s+(the\s+)?confirm\b", re.IGNORECASE)
@@ -255,9 +258,12 @@ def strip_thinking(text: str) -> str:
     return cleaned or EMPTY_ANSWER
 
 
-def result_sections(content: Any) -> set[str]:
-    """Section ids in one search_policy toolResult's content (the ``results[].section`` values)."""
-    found: set[str] = set()
+def result_hits(content: Any) -> dict[str, str]:
+    """Section id -> chunk text for one search_policy toolResult's content (``results[]``).
+
+    A result that is cut off mid-JSON still yields its section ids, with empty text.
+    """
+    found: dict[str, str] = {}
     for part in content if isinstance(content, list) else []:
         raw = part.get("text") if isinstance(part, dict) else None
         data = part.get("json") if isinstance(part, dict) else None
@@ -265,25 +271,35 @@ def result_sections(content: Any) -> set[str]:
             try:
                 data = json.loads(raw)
             except ValueError:
-                found.update(QUOTED_SECTION.findall(raw))
+                for section in QUOTED_SECTION.findall(raw):
+                    found.setdefault(section, "")
                 continue
         results = data.get("results") if isinstance(data, dict) else None
         for hit in results if isinstance(results, list) else []:
             section = hit.get("section") if isinstance(hit, dict) else None
             if isinstance(section, str):
-                found.add(section)
+                text = hit.get("text")
+                found.setdefault(section, text if isinstance(text, str) else "")
     return found
 
 
-def searched_sections(messages: Messages) -> set[str]:
-    """Section ids that search_policy returned in the current turn (after the last user text)."""
+def result_sections(content: Any) -> set[str]:
+    """Section ids in one search_policy toolResult's content (the ``results[].section`` values)."""
+    return set(result_hits(content))
+
+
+def searched_hits(messages: Messages) -> dict[str, str]:
+    """Section id -> chunk text that search_policy returned in the current turn.
+
+    The turn is everything after the last user text; the first text seen for an id is kept.
+    """
     start = 0
     for index, message in enumerate(messages):
         content = message.get("content") or []
         if message.get("role") == "user" and any("text" in part for part in content):
             start = index
     names: dict[str, str] = {}
-    sections: set[str] = set()
+    hits: dict[str, str] = {}
     for message in messages[start:]:
         for part in message.get("content") or []:
             use = part.get("toolUse")
@@ -293,8 +309,45 @@ def searched_sections(messages: Messages) -> set[str]:
             if isinstance(found, dict):
                 name = names.get(str(found.get("toolUseId")), "")
                 if name == SEARCH_TOOL or name.endswith(f"___{SEARCH_TOOL}"):
-                    sections.update(result_sections(found.get("content")))
-    return sections
+                    for section, text in result_hits(found.get("content")).items():
+                        hits.setdefault(section, text)
+    return hits
+
+
+def searched_sections(messages: Messages) -> set[str]:
+    """Section ids that search_policy returned in the current turn (after the last user text)."""
+    return set(searched_hits(messages))
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "\u2026"
+
+
+def cited_sources(text: str, messages: Messages) -> list[dict[str, str]]:
+    """The sections the answer cites that search_policy returned this turn, for the web page.
+
+    Each is ``{section, title, quote}``: the id as cited after the section sign, the chunk's
+    heading line (at most 120 characters) and the body after it with whitespace collapsed (at
+    most 300 characters, ending with an ellipsis when cut). Order is first appearance in the
+    answer, without repeats. Cited ids that search did not return are left out.
+    """
+    hits = searched_hits(messages)
+    sources: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for match in CITATION.finditer(text):
+        section = match.group(1)
+        if section in seen or section not in hits:
+            continue
+        seen.add(section)
+        heading, _, body = hits[section].strip().partition("\n")
+        sources.append(
+            {
+                "section": section,
+                "title": _clip(" ".join(heading.split()), MAX_SOURCE_TITLE),
+                "quote": _clip(" ".join(body.split()), MAX_SOURCE_QUOTE),
+            }
+        )
+    return sources
 
 
 def unverified_citations(text: str, messages: Messages) -> list[str]:
@@ -486,7 +539,10 @@ def answer(
         tokens_out=tokens_out,
         latency_ms=elapsed_ms(started),
     )
-    response: dict[str, Any] = {"answer": text}
+    response: dict[str, Any] = {
+        "answer": text,
+        "sources": cited_sources(text, list(agent.messages)),
+    }
     pending = pending_action(list(agent.messages))
     if pending:
         response["pending_action"] = pending

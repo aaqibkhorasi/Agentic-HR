@@ -108,7 +108,10 @@ def test_token_goes_to_the_transport_and_the_prompt_is_untouched() -> None:
 
     result = ask(rec, "What is my vacation balance?")
 
-    assert result == {"answer": "answer to What is my vacation balance?"}
+    assert result == {
+        "answer": "answer to What is my vacation balance?",
+        "sources": [],
+    }
     assert rec.mcps[0].authorization == TOKEN
     assert rec.mcps[0].role == "manager"
     assert rec.agents[0].prompts == ["What is my vacation balance?"]
@@ -200,7 +203,7 @@ def test_invoke_reads_authorization_from_the_request(monkeypatch: pytest.MonkeyP
 
     result = invoke({"prompt": "hello"}, Context({"authorization": TOKEN}))
 
-    assert result == {"answer": "answer to hello"}
+    assert result == {"answer": "answer to hello", "sources": []}
     assert rec.mcps[0].authorization == TOKEN
 
 
@@ -410,7 +413,7 @@ def test_a_topic_block_returns_the_blocked_message_and_logs_the_topic_name(
 
     reply, fields, events = _blocked_turn(monkeypatch, [_trace_chunk(topic)], secret)
 
-    assert reply == {"answer": BLOCKED}
+    assert reply == {"answer": BLOCKED, "sources": []}
     assert fields == {
         "tenant_id": "acme",
         "role": "manager",
@@ -526,7 +529,7 @@ def test_answer_has_no_thinking_text() -> None:
     rec = Recorder()
     rec.agent = lambda tools, messages: ThinkingAgent(tools, messages)  # type: ignore[method-assign]
 
-    assert ask(rec, "hello") == {"answer": "Hi there."}
+    assert ask(rec, "hello") == {"answer": "Hi there.", "sources": []}
 
 
 def _search_turn(result_text: str, name: str = "policy___search_policy") -> list[dict[str, Any]]:
@@ -570,7 +573,7 @@ def test_a_fabricated_citation_is_logged_with_numbers_only_and_the_answer_is_unc
     rec = Recorder()
     rec.agent = lambda tools, messages: CitingAgent(tools, messages)  # type: ignore[method-assign]
 
-    assert ask(rec, "hello") == {"answer": "Bonus days apply (§2.9)."}
+    assert ask(rec, "hello") == {"answer": "Bonus days apply (§2.9).", "sources": []}
     logged = [f for event, f in events if event == "citation_unverified"]
     assert len(logged) == 1 and logged[0]["sections"] == ["2.9"]
     assert "Bonus" not in str(logged[0])
@@ -1063,3 +1066,100 @@ def test_the_tools_reason_is_the_type_and_the_http_status(
     ((_, fields),) = events
     assert fields["reason"] == "StatusError:403"
     assert "secret" not in str(fields)
+
+
+def _hit(section: str, text: str) -> dict[str, str]:
+    return {"section": section, "text": text}
+
+
+def _sources_turn(*hits: dict[str, str]) -> list[dict[str, Any]]:
+    return _search_turn(json.dumps({"results": list(hits)}))
+
+
+HEADING_23 = "Acme Corp handbook, section 2.3 Carryover (Vacation)"
+
+
+def test_sources_carry_the_cited_sections_with_title_and_quote() -> None:
+    messages = _sources_turn(
+        _hit("2.3", f"{HEADING_23}\n\nUp to  5 days\ncarry over\tinto March."),
+        _hit("4.1", "Acme Corp handbook, section 4.1 Sick leave\n\nNot cited."),
+    )
+
+    assert module.cited_sources("You may carry over 5 days (§2.3).", messages) == [
+        {
+            "section": "2.3",
+            "title": HEADING_23,
+            "quote": "Up to 5 days carry over into March.",
+        }
+    ]
+
+
+def test_sources_ignore_unverified_ids_and_ids_search_did_not_return() -> None:
+    messages = _sources_turn(_hit("2.3", f"{HEADING_23}\n\nBody."))
+
+    assert [s["section"] for s in module.cited_sources("(§9.9) and (§2.3)", messages)] == ["2.3"]
+    assert module.cited_sources("(§9.9)", messages) == []
+
+
+def test_sources_follow_first_appearance_in_the_answer_and_are_deduplicated() -> None:
+    messages = _sources_turn(
+        _hit("2.3", "H23\nb23"), _hit("4.1", "H41\nb41"), _hit("1.2", "H12\nb12")
+    )
+    text = "First (§4.1), then (§1.2), again §4.1 and (§ 2.3), (§1.2)."
+
+    assert [s["section"] for s in module.cited_sources(text, messages)] == ["4.1", "1.2", "2.3"]
+
+
+def test_sources_match_dotted_ids_with_letters_and_do_not_swallow_the_final_period() -> None:
+    sid = "handbook.leave.hours_per_day"
+    messages = _sources_turn(_hit(sid, "Hours per day\nEight."), _hit("2.3", "H\nb"))
+
+    found = module.cited_sources(f"Eight hours (§{sid}). See §2.3.", messages)
+    assert [s["section"] for s in found] == [sid, "2.3"]
+    assert module.unverified_citations(f"(§{sid}) §7.7.", messages) == ["7.7"]
+
+
+def test_sources_truncate_title_and_quote_with_an_ellipsis() -> None:
+    messages = _sources_turn(_hit("2.3", f"{'T' * 200}\n{'word ' * 100}"))
+
+    (source,) = module.cited_sources("(§2.3)", messages)
+    assert len(source["title"]) == 120 and source["title"].endswith("…")
+    assert len(source["quote"]) == 300 and source["quote"].endswith("…")
+    short = module.cited_sources("(§2.3)", _sources_turn(_hit("2.3", "T\nshort body")))
+    assert short[0]["quote"] == "short body"
+
+
+def test_sources_are_empty_without_a_citation_or_a_search() -> None:
+    messages = _sources_turn(_hit("2.3", "H\nb"))
+    assert module.cited_sources("No citation.", messages) == []
+    assert module.cited_sources("(§2.3)", _search_turn("{}", name="pto___get_pto_balance")) == []
+    assert module.cited_sources("(§2.3)", []) == []
+
+
+def test_sources_ignore_search_results_from_an_earlier_turn() -> None:
+    messages = [
+        *_sources_turn(_hit("2.3", "H\nb")),
+        {"role": "assistant", "content": [{"text": "answer"}]},
+        {"role": "user", "content": [{"text": "next question"}]},
+    ]
+    assert module.cited_sources("(§2.3)", messages) == []
+
+
+def test_the_answer_response_carries_sources_and_early_returns_do_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class CitingAgent(FakeAgent):
+        def __call__(self, prompt: str) -> str:
+            super().__call__(prompt)
+            self.messages = _sources_turn(_hit("2.3", f"{HEADING_23}\n\nBody text."))
+            return "Carry over 5 days (§2.3) but not (§9.9)."
+
+    rec = Recorder()
+    rec.agent = lambda tools, messages: CitingAgent(tools, messages)  # type: ignore[method-assign]
+
+    assert ask(rec, "hello") == {
+        "answer": "Carry over 5 days (§2.3) but not (§9.9).",
+        "sources": [{"section": "2.3", "title": HEADING_23, "quote": "Body text."}],
+    }
+    monkeypatch.setattr(module, "over_budget", lambda identity: True)
+    assert ask(Recorder(), "hello") == {"answer": module.BUDGET_MESSAGE}
