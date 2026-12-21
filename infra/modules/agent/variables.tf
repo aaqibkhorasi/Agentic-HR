@@ -110,3 +110,25 @@ variable "agent_artifact_version_id" {
     error_message = "agent_artifact_version_id must be null or a non-empty S3 version id."
   }
 }
+
+variable "daily_token_budgets" {
+  description = "Daily token budget per tenant: tenant id to tokens a day (positive whole numbers). Overrides the tenant's budget item. Set in the environment, not here."
+  type        = map(number)
+  default     = {}
+
+  validation {
+    condition     = alltrue([for v in values(var.daily_token_budgets) : v > 0 && v == floor(v)])
+    error_message = "Each daily token budget must be a positive whole number."
+  }
+}
+
+variable "daily_token_budget_default" {
+  description = "Daily token budget for a tenant with no entry in daily_token_budgets and no budget item."
+  type        = number
+  default     = 200000
+
+  validation {
+    condition     = var.daily_token_budget_default > 0 && var.daily_token_budget_default == floor(var.daily_token_budget_default)
+    error_message = "daily_token_budget_default must be a positive whole number."
+  }
+}

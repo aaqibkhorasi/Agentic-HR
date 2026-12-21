@@ -949,3 +949,42 @@ run "an_empty_pin_is_rejected" {
 
   expect_failures = [var.agent_artifact_version_id]
 }
+
+run "daily_token_budget_comes_from_variables" {
+  variables {
+    daily_token_budgets        = { acme = 1000000 }
+    daily_token_budget_default = 150000
+  }
+
+  assert {
+    condition     = jsondecode(aws_bedrockagentcore_agent_runtime.agent.environment_variables["DAILY_TOKEN_BUDGETS"]) == { acme = 1000000 } && aws_bedrockagentcore_agent_runtime.agent.environment_variables["DAILY_TOKEN_BUDGET_DEFAULT"] == "150000"
+    error_message = "The runtime must get the per-tenant budget map and the default as environment variables."
+  }
+}
+
+run "daily_token_budget_defaults_to_200000_with_no_map" {
+  assert {
+    condition     = aws_bedrockagentcore_agent_runtime.agent.environment_variables["DAILY_TOKEN_BUDGETS"] == "{}" && aws_bedrockagentcore_agent_runtime.agent.environment_variables["DAILY_TOKEN_BUDGET_DEFAULT"] == "200000"
+    error_message = "With no variables set the budget is the 200,000 default and the map is empty."
+  }
+}
+
+run "daily_token_budget_must_be_positive_whole_numbers" {
+  command = plan
+
+  variables {
+    daily_token_budgets = { acme = 0 }
+  }
+
+  expect_failures = [var.daily_token_budgets]
+}
+
+run "daily_token_budget_default_must_be_positive" {
+  command = plan
+
+  variables {
+    daily_token_budget_default = -1
+  }
+
+  expect_failures = [var.daily_token_budget_default]
+}

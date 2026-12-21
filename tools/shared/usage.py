@@ -8,12 +8,18 @@ Keys: the budget is ``TENANT#<t>`` / ``BUDGET`` (``daily_tokens``); usage is one
 ``requests`` and ``est_cost_micro_usd``. Everything is an integer; cost is in micro-dollars
 (1 USD = 1,000,000), so no float is ever stored.
 
+The daily budget comes from, in order: ``DAILY_TOKEN_BUDGETS`` (a JSON map of tenant id to tokens,
+set from the ``daily_token_budgets`` Terraform variable), the tenant's BUDGET item, then
+``DAILY_TOKEN_BUDGET_DEFAULT`` (200,000 if unset). Values must be positive integers; a bad one is
+logged as ``budget_config_invalid`` (no values) and the next source is used.
+
 The budget is a soft quota: it is read once per turn before the first model call, so a turn that
 starts under the budget may finish over it. A failed read lets the turn run (fail open).
 """
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -23,10 +29,54 @@ from tools.shared.logs import log_event
 from tools.shared.tenant_data import tenant_table
 
 DEFAULT_DAILY_TOKENS: Final = 200_000
+BUDGETS_ENV: Final = "DAILY_TOKEN_BUDGETS"
+DEFAULT_ENV: Final = "DAILY_TOKEN_BUDGET_DEFAULT"
 BUDGET_MESSAGE: Final = (
     "Your company has reached today's HR agent usage limit. "
     "Please try again tomorrow or contact HR."
 )
+
+
+def _positive_int(value: Any) -> int | None:
+    """The value when it is a positive integer (not a bool, float or string), else None."""
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def configured_default() -> int:
+    """The default daily budget: DAILY_TOKEN_BUDGET_DEFAULT, or 200,000 when unset or invalid."""
+    raw = os.environ.get(DEFAULT_ENV)
+    if raw is None or not raw.strip():
+        return DEFAULT_DAILY_TOKENS
+    try:
+        value = _positive_int(int(raw))
+    except ValueError:
+        value = None
+    if value is None:
+        log_event("budget_config_invalid", setting=DEFAULT_ENV)
+        return DEFAULT_DAILY_TOKENS
+    return value
+
+
+def configured_budget(tenant_id: str) -> int | None:
+    """The tenant's budget from DAILY_TOKEN_BUDGETS, or None when it has no valid entry."""
+    raw = os.environ.get(BUDGETS_ENV)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        budgets = json.loads(raw)
+    except ValueError:
+        budgets = None
+    if not isinstance(budgets, dict):
+        log_event("budget_config_invalid", setting=BUDGETS_ENV)
+        return None
+    if tenant_id not in budgets:
+        return None
+    value = _positive_int(budgets[tenant_id])
+    if value is None:
+        log_event("budget_config_invalid", setting=BUDGETS_ENV, tenant_id=tenant_id)
+    return value
 
 
 def _now() -> datetime:
@@ -72,12 +122,14 @@ def over_budget(identity: Identity, *, table: Any = None, now: datetime | None =
     try:
         tenant = identity.tenant_id
         tbl = table if table is not None else usage_table(identity)
-        item = tbl.get_item(
-            Key={"PK": f"TENANT#{tenant}", "SK": "BUDGET"},
-            ProjectionExpression="daily_tokens",
-            ConsistentRead=True,
-        )
-        budget = (item.get("Item") or {}).get("daily_tokens", DEFAULT_DAILY_TOKENS)
+        budget = configured_budget(tenant)
+        if budget is None:
+            item = tbl.get_item(
+                Key={"PK": f"TENANT#{tenant}", "SK": "BUDGET"},
+                ProjectionExpression="daily_tokens",
+                ConsistentRead=True,
+            )
+            budget = (item.get("Item") or {}).get("daily_tokens", configured_default())
         used = (
             tbl.get_item(Key=usage_key(tenant, now or _now()), ConsistentRead=True).get("Item")
             or {}

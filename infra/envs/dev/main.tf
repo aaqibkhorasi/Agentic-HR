@@ -51,6 +51,9 @@ module "workflows" {
   price_in_micro_usd_per_1k  = var.price_in_micro_usd_per_1k
   price_out_micro_usd_per_1k = var.price_out_micro_usd_per_1k
 
+  daily_token_budgets        = var.daily_token_budgets
+  daily_token_budget_default = var.daily_token_budget_default
+
   # Tenants the nightly nudge job covers. Load-test tenants are never listed.
   nudge_tenants = ["acme", "globex"]
 
@@ -88,6 +91,9 @@ module "agent" {
 
   price_in_micro_usd_per_1k  = var.price_in_micro_usd_per_1k
   price_out_micro_usd_per_1k = var.price_out_micro_usd_per_1k
+
+  daily_token_budgets        = var.daily_token_budgets
+  daily_token_budget_default = var.daily_token_budget_default
 
   # Built by make build.
   agent_zip_path          = "${path.root}/../../../dist/agent.zip"

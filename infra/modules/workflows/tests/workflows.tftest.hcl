@@ -527,3 +527,15 @@ run "audit_writing_hold_lambda_carries_the_agent_version" {
     error_message = "Lambdas that write audit records must carry the agent version."
   }
 }
+
+run "brief_function_gets_the_daily_token_budget" {
+  variables {
+    daily_token_budgets        = { acme = 1000000 }
+    daily_token_budget_default = 150000
+  }
+
+  assert {
+    condition     = jsondecode(aws_lambda_function.brief.environment[0].variables.DAILY_TOKEN_BUDGETS) == { acme = 1000000 } && aws_lambda_function.brief.environment[0].variables.DAILY_TOKEN_BUDGET_DEFAULT == "150000"
+    error_message = "The brief function checks the same daily budget as the agent."
+  }
+}

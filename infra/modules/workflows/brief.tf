@@ -166,6 +166,8 @@ resource "aws_lambda_function" "brief" {
       AGENT_VERSION              = var.agent_version
       PRICE_IN_MICRO_USD_PER_1K  = tostring(var.price_in_micro_usd_per_1k)
       PRICE_OUT_MICRO_USD_PER_1K = tostring(var.price_out_micro_usd_per_1k)
+      DAILY_TOKEN_BUDGETS        = jsonencode(var.daily_token_budgets)
+      DAILY_TOKEN_BUDGET_DEFAULT = tostring(var.daily_token_budget_default)
     }
   }
 

@@ -156,6 +156,10 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
     DATA_ROLE_ARN              = aws_iam_role.data_agent.arn
     PRICE_IN_MICRO_USD_PER_1K  = tostring(var.price_in_micro_usd_per_1k)
     PRICE_OUT_MICRO_USD_PER_1K = tostring(var.price_out_micro_usd_per_1k)
+
+    # Daily token budget (tools/shared/usage.py): per-tenant map, then the default.
+    DAILY_TOKEN_BUDGETS        = jsonencode(var.daily_token_budgets)
+    DAILY_TOKEN_BUDGET_DEFAULT = tostring(var.daily_token_budget_default)
   }
 
   depends_on = [aws_iam_role_policy.runtime, aws_iam_role_policy.runtime_assume_data]
