@@ -57,7 +57,12 @@ def chat(token: str, prompt: str) -> str:
     __tracebackhide__ = True  # keep the access token out of failure output
     result = ask(runtime_url(RUNTIME_ARN), token, new_session_id(), prompt)
     assert "answer" in result, result
-    return str(result["answer"])
+    answer = str(result["answer"])
+    # The tenant's daily token budget is shared with every other run and eval that day, so
+    # whether a chat test passes would otherwise depend on how much was spent before it.
+    if "usage limit" in answer:
+        pytest.skip("the tenant's daily usage limit is spent; try again tomorrow")
+    return answer
 
 
 def call_balance_tool(token: str, extra_headers: dict[str, str]) -> str:
@@ -80,6 +85,12 @@ def test_policy_answer_cites_the_section(token: Callable[[str], str]) -> None:
 
     assert "2.3" in answer
     assert "5" in answer
+
+
+def test_balance_tool_returns_the_callers_own_numbers(token: Callable[[str], str]) -> None:
+    # Same check as below without a model call, so it never depends on the usage budget.
+    assert "104.00" in call_balance_tool(token(SOFIA), {})
+    assert "20.00" in call_balance_tool(token(MIA), {})
 
 
 def test_balance_is_the_callers_own(token: Callable[[str], str]) -> None:
