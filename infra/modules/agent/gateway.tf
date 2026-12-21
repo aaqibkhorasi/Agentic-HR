@@ -289,7 +289,7 @@ resource "aws_bedrockagentcore_gateway_target" "escalate_to_hr" {
               property {
                 name        = "topic"
                 type        = "string"
-                description = "A short, neutral topic of at most 120 characters, with no personal data beyond what HR needs."
+                description = "The question the HR agent could not answer, as a short, neutral topic of at most 120 characters, with no personal data beyond what HR needs."
                 required    = true
               }
 

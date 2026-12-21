@@ -59,6 +59,16 @@ TOOL_CAP_MESSAGE: Final = (
     "I couldn't finish that in one go. Nothing else was changed - please try a simpler request."
 )
 GUARDRAIL_STOP_REASON: Final = "guardrail_intervened"
+# Strands replaces a blocked prompt in the history with this placeholder, so the words are never
+# replayed. The placeholder alone leaves a later "open a ticket about it" with nothing to refer
+# to, so the denied topic that fired (a name from the guardrail, never the employee's text) is
+# added to it.
+REDACTED_INPUT: Final = "[User input redacted.]"
+BLOCKED_TOPIC_LABELS: Final = {
+    "legal-advice": "a request for legal advice",
+    "medical-advice": "a request for medical advice",
+    "others-personal-data": "a question about another person's personal data",
+}
 
 MODEL_RETRY_ATTEMPTS: Final = 3
 MODEL_RETRY_INITIAL_DELAY: Final = 2
@@ -468,6 +478,43 @@ def write_tool_ran(messages: Messages) -> bool:
     return False
 
 
+def label_redacted_input(messages: Messages, policies: list[str]) -> Messages:
+    """Name the denied topic in the last redacted prompt, e.g. "[User input redacted: ...]".
+
+    ``policies`` are GuardrailTrace labels like ``input:topic:others-personal-data:BLOCKED``. Only
+    a known topic name is used; the employee's words are never restored.
+    """
+    label = next(
+        (
+            BLOCKED_TOPIC_LABELS[name]
+            for policy in policies
+            if (parts := policy.split(":"))[:2] == ["input", "topic"]
+            and (name := parts[2]) in BLOCKED_TOPIC_LABELS
+        ),
+        None,
+    )
+    if label is None:
+        return messages
+    labelled = list(messages)
+    for index in range(len(labelled) - 1, -1, -1):
+        message = labelled[index]
+        if message.get("role") != "user":
+            continue
+        content = message.get("content") or []
+        if any(part.get("text") == REDACTED_INPUT for part in content):
+            labelled[index] = {
+                **message,
+                "content": [
+                    {"text": f"[User input redacted: {label}.]"}
+                    if part.get("text") == REDACTED_INPUT
+                    else part
+                    for part in content
+                ],
+            }
+        break
+    return labelled
+
+
 def trim_history(messages: Messages, limit: int = MAX_HISTORY_MESSAGES) -> Messages:
     """Keep the last messages, starting at a user's text so tool pairs stay whole."""
     recent = messages[-limit:]
@@ -546,6 +593,7 @@ def answer(
         # the reply or the matched text.
         trace = getattr(agent, "callback_handler", None)
         found = trace if isinstance(trace, GuardrailTrace) else GuardrailTrace()
+        history[key] = label_redacted_input(history.get(key, []), found.policies)
         log_event(
             "guardrail_intervened",
             tenant_id=identity.tenant_id,
