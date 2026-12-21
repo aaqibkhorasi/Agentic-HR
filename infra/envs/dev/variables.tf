@@ -34,7 +34,7 @@ variable "agent_artifact_version_id" {
 variable "daily_token_budgets" {
   description = "Daily token budget per tenant (tenant id to tokens a day). Passed to the agent and the approval briefing."
   type        = map(number)
-  default     = { acme = 1000000 }
+  default     = { acme = 1000000, globex = 1000000 }
 }
 
 variable "daily_token_budget_default" {
