@@ -127,3 +127,72 @@ def test_admin_page_calls_the_admin_api_and_keeps_its_key_across_retries() -> No
 def test_admin_link_is_shown_to_hr_only_in_the_inbox_header() -> None:
     assert 'id="nav-admin"' in (WEB / "inbox.html").read_text()
     assert 'role !== "hr"' in (WEB / "app.js").read_text()
+
+
+def test_every_page_links_the_stylesheet_and_has_the_shared_header() -> None:
+    headers = []
+    for page in PAGES:
+        html = page.read_text()
+        assert '<link rel="stylesheet" href="style.css">' in html, page.name
+        match = re.search(r'<header class="site-header">.*?</header>', html, re.S)
+        assert match, page.name
+        header = match.group(0)
+        needles = ('class="brand">HR agent<', 'id="nav-inbox"', 'id="nav-admin"')
+        for needle in (*needles, 'id="whoami"', 'id="sign-out"'):
+            assert needle in header, (page.name, needle)
+        assert header.count('aria-current="page"') == 1, page.name
+        # Same header apart from which link is the current page.
+        headers.append(re.sub(r' aria-current="page"', "", header))
+    assert len(set(headers)) == 1
+
+
+def test_header_shows_the_signed_in_user_and_role_links_from_app_js() -> None:
+    code = (WEB / "app.js").read_text()
+    assert 'getElementById("whoami")' in code and "whoami.textContent" in code
+    assert 'role === "manager" || role === "hr"' in code
+
+
+def test_chat_shows_progress_and_replaces_it_with_the_answer_or_an_error() -> None:
+    code = (WEB / "chat.js").read_text()
+    assert "HR agent is working" in code
+    assert "Still working" in code and "SLOW_AFTER_S = 30" in code
+    assert "setInterval" in code and "clearInterval" in code
+    assert "input.disabled" in code and "send.disabled" in code
+    assert "Sorry, the request failed" in code  # network error shown in the chat
+    assert "response.ok" in code  # non-2xx shown in the chat
+    assert 'event.key === "Enter" && !event.shiftKey' in code
+    html = (WEB / "index.html").read_text()
+    assert "<textarea" in html
+    assert html.count('class="example"') == 3
+
+
+def test_chat_renders_sources_as_chips_and_markers_with_text_only() -> None:
+    code = (WEB / "chat.js").read_text()
+    assert "body.sources" in code and "validSources" in code
+    assert '"Sources"' in code and "aria-expanded" in code
+    assert "\\u00a7" in code  # the section sign in the citation pattern
+    assert "createTextNode" in code and "textContent" in code
+    assert "innerHTML" not in code
+
+
+@pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
+def test_no_html_is_built_from_strings(script: Path) -> None:
+    code = script.read_text()
+    assert not re.search(r"\.(?:inner|outer)HTML\s*[+]?=", code)
+    assert "DOMParser" not in code and "createContextualFragment" not in code
+
+
+def test_stylesheet_has_focus_loading_responsive_and_dark_rules() -> None:
+    css = (WEB / "style.css").read_text()
+    assert ":focus-visible" in css and "button.loading" in css and "button:disabled" in css
+    assert "@media (max-width" in css and "prefers-color-scheme: dark" in css
+
+
+def test_inbox_and_admin_buttons_show_a_loading_state() -> None:
+    assert '"loading"' in (WEB / "inbox.js").read_text()
+    assert 'classList.add("loading")' in (WEB / "admin.js").read_text()
+
+
+def test_only_known_file_types_are_published() -> None:
+    kinds = {p.suffix for p in WEB.iterdir() if p.is_file() and not p.name.startswith(".")}
+    assert kinds <= {".html", ".js", ".css", ".json"}

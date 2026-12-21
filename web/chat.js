@@ -16,14 +16,153 @@ function sessionId() {
   return id;
 }
 
+const SLOW_AFTER_S = 30;
+const CITE = /\(\u00a7\s*([^)\s][^)]*?)\s*\)/g;
+let counter = 0;
+
+const empty = document.getElementById("empty");
+
+function scrollDown(node) {
+  node.scrollIntoView({ block: "end", behavior: "smooth" });
+}
+
+function bubble(who) {
+  empty?.remove();
+  const row = document.createElement("div");
+  row.className = `msg ${who}`;
+  const body = document.createElement("div");
+  body.className = "bubble";
+  row.append(body);
+  log.append(row);
+  scrollDown(row);
+  return { row, body };
+}
+
 function add(who, text) {
-  const item = document.createElement("p");
-  item.className = `msg ${who}`;
-  const label = document.createElement("strong");
-  label.textContent = who === "user" ? "You: " : "HR agent: ";
-  item.append(label, document.createTextNode(text));
-  log.append(item);
-  item.scrollIntoView({ block: "end" });
+  const made = bubble(who);
+  made.body.textContent = text;
+  return made;
+}
+
+// Toggle one source chip and its quote.
+function toggleSource(chip, quote, open) {
+  const show = open ?? quote.hidden;
+  quote.hidden = !show;
+  chip.setAttribute("aria-expanded", String(show));
+}
+
+// Answer text with "(\u00a7id)" turned into numbered markers for the matching sources.
+function answerNodes(text, sources, chips) {
+  const byId = new Map(sources.map((s, i) => [String(s.section).trim(), i]));
+  const out = [];
+  let last = 0;
+  for (const match of text.matchAll(CITE)) {
+    const index = byId.get(match[1].trim());
+    if (index === undefined) continue; // unmatched: leave the text as it is
+    if (match.index > last) out.push(document.createTextNode(text.slice(last, match.index)));
+    const marker = document.createElement("a");
+    marker.className = "cite";
+    marker.href = `#${chips[index].chip.id}`;
+    marker.textContent = `[${index + 1}]`;
+    marker.setAttribute("aria-label", `Source ${index + 1}`);
+    marker.addEventListener("click", (event) => {
+      event.preventDefault();
+      toggleSource(chips[index].chip, chips[index].quote, true);
+      chips[index].chip.focus();
+    });
+    out.push(marker);
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) out.push(document.createTextNode(text.slice(last)));
+  return out;
+}
+
+function sourcesRow(sources, chips) {
+  const wrap = document.createElement("div");
+  wrap.className = "sources";
+  const label = document.createElement("span");
+  label.className = "sources-label";
+  label.textContent = "Sources";
+  const chipRow = document.createElement("div");
+  chipRow.className = "chips";
+  const quotes = document.createElement("div");
+  quotes.className = "quotes";
+  sources.forEach((source, i) => {
+    const id = `src-${++counter}`;
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "chip";
+    chip.id = id;
+    chip.setAttribute("aria-expanded", "false");
+    chip.setAttribute("aria-controls", `${id}-quote`);
+    chip.textContent = `[${i + 1}] ${source.title || source.section}`;
+    const quote = document.createElement("blockquote");
+    quote.id = `${id}-quote`;
+    quote.className = "quote";
+    quote.hidden = true;
+    quote.textContent = source.quote ?? "";
+    chip.addEventListener("click", () => toggleSource(chip, quote));
+    chips.push({ chip, quote });
+    chipRow.append(chip);
+    quotes.append(quote);
+  });
+  wrap.append(label, chipRow, quotes);
+  return wrap;
+}
+
+function validSources(value) {
+  if (!Array.isArray(value)) return [];
+  return value.filter((s) => s && typeof s === "object" && s.section != null);
+}
+
+// Fill the agent bubble with the answer, markers and the sources row.
+function renderAnswer(body, text, sourceList) {
+  const sources = validSources(sourceList);
+  const chips = [];
+  const row = sources.length ? sourcesRow(sources, chips) : null;
+  const paragraph = document.createElement("div");
+  paragraph.className = "answer";
+  paragraph.append(...answerNodes(text, sources, chips));
+  body.replaceChildren(paragraph);
+  if (row) body.append(row);
+}
+
+// The "working" bubble: animated dots, seconds counter, slower message after 30 s.
+function working() {
+  const made = bubble("agent");
+  made.row.classList.add("working");
+  made.body.setAttribute("role", "status");
+  const text = document.createElement("span");
+  const dots = document.createElement("span");
+  dots.className = "dots";
+  dots.setAttribute("aria-hidden", "true");
+  for (let i = 0; i < 3; i += 1) dots.append(document.createElement("span"));
+  const secs = document.createElement("span");
+  secs.className = "elapsed";
+  made.body.append(text, dots, secs);
+  const begun = Date.now();
+  const tick = () => {
+    const s = Math.floor((Date.now() - begun) / 1000);
+    text.textContent = s >= SLOW_AFTER_S ? "Still working \u2014 this is taking longer than usual" : "HR agent is working";
+    secs.textContent = `${s}s`;
+  };
+  tick();
+  const timer = setInterval(tick, 1000);
+  return {
+    body: made.body,
+    row: made.row,
+    stop() {
+      clearInterval(timer);
+      made.row.classList.remove("working");
+      made.body.removeAttribute("role");
+    },
+  };
+}
+
+function busy(on) {
+  send.disabled = on;
+  input.disabled = on;
+  send.classList.toggle("loading", on);
 }
 
 // Stored hours are hundredths of an hour; show hours.
@@ -36,21 +175,41 @@ function describe(pending) {
   return lines.join("\n");
 }
 
-// Ask the agent. A reply with a pending_action also gets a Confirm button.
+// Ask the agent. The working bubble is replaced by the answer or by an error, never left behind.
+// A reply with a pending_action also gets a Confirm card.
 async function ask(config, prompt) {
-  const response = await api(config, "/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", [SESSION_HEADER]: sessionId() },
-    body: JSON.stringify({ prompt }),
-  });
-  const body = await response.json().catch(() => ({}));
-  add("agent", body.answer ?? `Sorry, that did not work (${body.error ?? response.status}).`);
+  const wait = working();
+  let body = {};
+  let response;
+  try {
+    response = await api(config, "/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", [SESSION_HEADER]: sessionId() },
+      body: JSON.stringify({ prompt }),
+    });
+    body = await response.json().catch(() => ({}));
+  } catch {
+    wait.stop();
+    wait.row.classList.add("error");
+    wait.body.textContent = "Sorry, the request failed. Check your connection and try again.";
+    return;
+  }
+  wait.stop();
+  if (response.ok && typeof body.answer === "string") {
+    renderAnswer(wait.body, body.answer, body.sources);
+  } else {
+    wait.row.classList.add("error");
+    wait.body.textContent = `Sorry, that did not work (${body.error ?? response.status}).`;
+  }
+  scrollDown(wait.row);
   if (body.pending_action) addConfirm(config, body.pending_action);
 }
 
 function addConfirm(config, pending) {
   const box = document.createElement("div");
-  box.className = "confirm";
+  box.className = "confirm card";
+  const heading = document.createElement("h2");
+  heading.textContent = "Please confirm";
   const summary = document.createElement("p");
   summary.className = "confirm-summary";
   summary.textContent = describe(pending);
@@ -61,7 +220,8 @@ function addConfirm(config, pending) {
   note.className = "confirm-note";
   button.addEventListener("click", async () => {
     button.disabled = true; // one click, one use
-    send.disabled = true;
+    button.classList.add("loading");
+    busy(true);
     try {
       const response = await api(
         config,
@@ -86,30 +246,42 @@ function addConfirm(config, pending) {
       note.textContent = "The request failed. Try again.";
       button.disabled = false;
     } finally {
-      send.disabled = false;
+      button.classList.remove("loading");
+      busy(false);
+      input.focus();
     }
   });
-  box.append(summary, button, note);
+  box.append(heading, summary, button, note);
   log.append(box);
-  box.scrollIntoView({ block: "end" });
+  scrollDown(box);
+}
+
+async function submit(config, prompt) {
+  add("user", prompt);
+  input.value = "";
+  busy(true);
+  try {
+    await ask(config, prompt);
+  } finally {
+    busy(false);
+    input.focus();
+  }
 }
 
 const config = await start();
 if (config) {
-  form.addEventListener("submit", async (event) => {
+  form.addEventListener("submit", (event) => {
     event.preventDefault();
     const prompt = input.value.trim();
-    if (!prompt) return;
-    add("user", prompt);
-    input.value = "";
-    send.disabled = true;
-    try {
-      await ask(config, prompt);
-    } catch {
-      add("agent", "Sorry, the request failed. Try again.");
-    } finally {
-      send.disabled = false;
-      input.focus();
+    if (prompt && !input.disabled) submit(config, prompt);
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      form.requestSubmit();
     }
   });
+  for (const button of document.querySelectorAll(".example")) {
+    button.addEventListener("click", () => submit(config, button.textContent));
+  }
 }

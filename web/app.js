@@ -122,7 +122,10 @@ export async function start() {
     await signIn(config);
     return null;
   }
-  const role = decodePayload(sessionStorage.getItem(KEYS.access)).role;
+  const payload = decodePayload(sessionStorage.getItem(KEYS.access));
+  const role = payload.role;
+  const whoami = document.getElementById("whoami");
+  if (whoami) whoami.textContent = payload.email ?? payload.username ?? payload["cognito:username"] ?? "";
   const inboxLink = document.getElementById("nav-inbox");
   if (inboxLink) inboxLink.hidden = !(role === "manager" || role === "hr"); // cosmetic only
   const adminLink = document.getElementById("nav-admin");

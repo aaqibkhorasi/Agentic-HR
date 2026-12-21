@@ -59,6 +59,7 @@ function card(config, req) {
   for (const [decision, text] of [["APPROVE", "Approve"], ["REJECT", "Reject"]]) {
     const button = document.createElement("button");
     button.type = "button";
+    button.className = decision === "REJECT" ? "secondary" : "";
     button.textContent = text;
     button.addEventListener("click", () => decide(config, req.request_id, decision, reason.value, actions));
     actions.append(button);
@@ -72,7 +73,12 @@ function card(config, req) {
 
 async function decide(config, id, decision, reason, actions) {
   const buttons = actions.querySelectorAll("button");
-  buttons.forEach((b) => (b.disabled = true));
+  const busy = (on) =>
+    buttons.forEach((b) => {
+      b.disabled = on;
+      b.classList.toggle("loading", on);
+    });
+  busy(true);
   let result;
   try {
     const body = { decision };
@@ -89,7 +95,7 @@ async function decide(config, id, decision, reason, actions) {
     result = await response.json().catch(() => ({}));
   } catch {
     say("The request failed. Try again.");
-    buttons.forEach((b) => (b.disabled = false));
+    busy(false);
     return;
   }
   say(MESSAGES[result.status] ?? result.message ?? "That did not work.");
@@ -98,7 +104,13 @@ async function decide(config, id, decision, reason, actions) {
 
 // note: the decision text to keep on screen (the reload must not overwrite it).
 async function load(config, note) {
-  const response = await api(config, "/inbox");
+  status.classList.add("loading-text");
+  let response;
+  try {
+    response = await api(config, "/inbox");
+  } finally {
+    status.classList.remove("loading-text");
+  }
   if (response.status === 403) {
     list.replaceChildren();
     return say("Only managers and HR can use the inbox.");

@@ -116,6 +116,7 @@ function adjustForm(config, employee, reload) {
       return;
     }
     submit.disabled = true;
+    submit.classList.add("loading");
     note.textContent = "";
     try {
       const values = { leave_type: type.value, hours: hours.value.trim(), reason: text };
@@ -137,6 +138,7 @@ function adjustForm(config, employee, reload) {
       note.textContent = "The request failed. Try again.";
     } finally {
       submit.disabled = false;
+      submit.classList.remove("loading");
     }
   });
   form.append(type, hours, reason, counter, submit, note);
@@ -321,6 +323,7 @@ function setupPolicy(config) {
   upload.addEventListener("click", async () => {
     if (!text.value.trim()) return say("Add the handbook text first.");
     upload.disabled = true;
+    upload.classList.add("loading");
     try {
       const response = await api(config, "/admin/policy", {
         method: "POST",
@@ -340,6 +343,7 @@ function setupPolicy(config) {
       say("The upload failed. Try again.");
     } finally {
       upload.disabled = false;
+      upload.classList.remove("loading");
     }
   });
   return refresh;

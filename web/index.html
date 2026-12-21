@@ -7,17 +7,33 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <nav aria-label="Main">
-    <a href="index.html" aria-current="page">Chat</a>
-    <a id="nav-inbox" href="inbox.html" hidden>Inbox</a>
-    <button id="sign-out" type="button">Sign out</button>
-  </nav>
-  <main>
-    <h1>HR agent</h1>
-    <div id="log" role="log" aria-live="polite" aria-label="Conversation"></div>
+  <header class="site-header">
+    <span class="brand">HR agent</span>
+    <nav aria-label="Main">
+      <a href="index.html" aria-current="page">Chat</a>
+      <a id="nav-inbox" href="inbox.html" hidden>Inbox</a>
+      <a id="nav-admin" href="admin.html" hidden>HR admin</a>
+    </nav>
+    <span class="who">
+      <span id="whoami"></span>
+      <button id="sign-out" type="button" class="secondary">Sign out</button>
+    </span>
+  </header>
+  <main class="chat">
+    <div id="log" role="log" aria-live="polite" aria-label="Conversation">
+      <div id="empty" class="empty">
+        <h1>How can I help?</h1>
+        <p>Ask about company policy or your time off. Try one of these:</p>
+        <div class="examples">
+          <button type="button" class="example">How many sick days do I get?</button>
+          <button type="button" class="example">What's my PTO balance?</button>
+          <button type="button" class="example">Can I carry over unused vacation?</button>
+        </div>
+      </div>
+    </div>
     <form id="chat-form">
-      <label for="prompt">Ask about policy or time off</label>
-      <input id="prompt" name="prompt" type="text" autocomplete="off" maxlength="2000" required>
+      <label for="prompt" class="sr-only">Ask about policy or time off</label>
+      <textarea id="prompt" name="prompt" rows="2" autocomplete="off" maxlength="2000" required placeholder="Ask about policy or time off. Enter to send, Shift+Enter for a new line."></textarea>
       <button id="send" type="submit">Send</button>
     </form>
   </main>
