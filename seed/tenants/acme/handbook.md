@@ -85,9 +85,26 @@ You do not need to give a reason for a personal day. Personal days need manager 
 
 ## 5 Company holidays
 
-### 5.1 Holidays in 2027
+### 5.1 Holidays in 2026, 2027 and 2028
 
-Acme observes these paid holidays in 2027. When a holiday falls on a weekend, it is observed on the nearest weekday.
+Acme observes these paid holidays. When a holiday falls on a weekend, it is observed on the nearest weekday. New Year's Day 2028 falls on a Saturday and is observed on Friday, December 31, 2027.
+
+Holidays in 2026:
+
+| Date | Day | Holiday |
+|---|---|---|
+| January 1, 2026 | Thursday | New Year's Day |
+| January 19, 2026 | Monday | Martin Luther King Jr. Day |
+| February 16, 2026 | Monday | Presidents' Day |
+| May 25, 2026 | Monday | Memorial Day |
+| June 19, 2026 | Friday | Juneteenth |
+| July 3, 2026 | Friday | Independence Day (observed) |
+| September 7, 2026 | Monday | Labor Day |
+| November 26, 2026 | Thursday | Thanksgiving Day |
+| November 27, 2026 | Friday | Day after Thanksgiving |
+| December 25, 2026 | Friday | Christmas Day |
+
+Holidays in 2027:
 
 | Date | Day | Holiday |
 |---|---|---|
@@ -102,6 +119,20 @@ Acme observes these paid holidays in 2027. When a holiday falls on a weekend, it
 | November 26, 2027 | Friday | Day after Thanksgiving |
 | December 24, 2027 | Friday | Christmas Day (observed) |
 | December 31, 2027 | Friday | New Year's Day 2028 (observed) |
+
+Holidays in 2028:
+
+| Date | Day | Holiday |
+|---|---|---|
+| January 17, 2028 | Monday | Martin Luther King Jr. Day |
+| February 21, 2028 | Monday | Presidents' Day |
+| May 29, 2028 | Monday | Memorial Day |
+| June 19, 2028 | Monday | Juneteenth |
+| July 4, 2028 | Tuesday | Independence Day |
+| September 4, 2028 | Monday | Labor Day |
+| November 23, 2028 | Thursday | Thanksgiving Day |
+| November 24, 2028 | Friday | Day after Thanksgiving |
+| December 25, 2028 | Monday | Christmas Day |
 
 ### 5.2 Holidays during time off
 

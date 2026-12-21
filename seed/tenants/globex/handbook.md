@@ -61,9 +61,25 @@ Every employee receives 3 days of personal leave on January 1 of each policy yea
 
 ## 6 Company holidays
 
-### 6.1 Holidays in 2027
+### 6.1 Holidays in 2026, 2027 and 2028
 
-Globex observes these paid holidays in 2027:
+Globex observes these paid holidays.
+
+Holidays in 2026:
+
+| Date | Day | Holiday |
+|---|---|---|
+| January 1, 2026 | Thursday | New Year's Day |
+| April 3, 2026 | Friday | Good Friday |
+| April 6, 2026 | Monday | Easter Monday |
+| May 4, 2026 | Monday | Spring Day |
+| May 25, 2026 | Monday | Memorial Day |
+| August 31, 2026 | Monday | Summer Bank Day |
+| December 24, 2026 | Thursday | Christmas Eve |
+| December 25, 2026 | Friday | Christmas Day |
+| December 28, 2026 | Monday | Boxing Day (observed) |
+
+Holidays in 2027:
 
 | Date | Day | Holiday |
 |---|---|---|
@@ -76,6 +92,19 @@ Globex observes these paid holidays in 2027:
 | December 24, 2027 | Friday | Christmas Eve |
 | December 27, 2027 | Monday | Christmas Day (observed) |
 | December 28, 2027 | Tuesday | Boxing Day (observed) |
+
+Holidays in 2028:
+
+| Date | Day | Holiday |
+|---|---|---|
+| January 3, 2028 | Monday | New Year's Day (observed) |
+| April 14, 2028 | Friday | Good Friday |
+| April 17, 2028 | Monday | Easter Monday |
+| May 1, 2028 | Monday | Spring Day |
+| May 29, 2028 | Monday | Memorial Day |
+| August 28, 2028 | Monday | Summer Bank Day |
+| December 25, 2028 | Monday | Christmas Day |
+| December 26, 2028 | Tuesday | Boxing Day |
 
 A company holiday that falls inside your time off is not taken from your balance.
 

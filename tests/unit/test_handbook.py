@@ -132,7 +132,7 @@ def test_holidays(acme: SeedData, sections: dict[str, Section]) -> None:
 def test_holiday_dates_are_real_weekdays(sections: dict[str, Section]) -> None:
     from datetime import date
 
-    rows = re.findall(r"\| (\w+ \d{1,2}, 2027) \| (\w+) \|", text(sections, "5.1"))
+    rows = re.findall(r"\| (\w+ \d{1,2}, \d{4}) \| (\w+) \|", text(sections, "5.1"))
     assert len(rows) >= 10
     for when, weekday in rows:
         month_name, day, year = when.replace(",", "").split()
