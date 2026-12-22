@@ -34,6 +34,7 @@ FIXED_TIME: Final = (1980, 1, 1, 0, 0, 0)
 AGENT_SOURCES: Final = (
     "agent/__init__.py",
     "agent/app.py",
+    "agent/grounding.py",
     "agent/prompt.py",
     "agent/tools_by_role.py",
     "agent/usage.py",

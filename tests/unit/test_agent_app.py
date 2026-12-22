@@ -558,7 +558,7 @@ def test_unverified_citations_lists_only_sections_not_returned() -> None:
     assert module.unverified_citations("No citation.", messages) == []
 
 
-def test_a_fabricated_citation_is_logged_with_numbers_only_and_the_answer_is_unchanged(
+def test_a_fabricated_citation_is_logged_with_numbers_only_and_removed_from_the_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     events: list[tuple[str, dict[str, Any]]] = []
@@ -573,7 +573,7 @@ def test_a_fabricated_citation_is_logged_with_numbers_only_and_the_answer_is_unc
     rec = Recorder()
     rec.agent = lambda tools, messages: CitingAgent(tools, messages)  # type: ignore[method-assign]
 
-    assert ask(rec, "hello") == {"answer": "Bonus days apply (§2.9).", "sources": []}
+    assert ask(rec, "hello") == {"answer": "Bonus days apply.", "sources": []}
     logged = [f for event, f in events if event == "citation_unverified"]
     assert len(logged) == 1 and logged[0]["sections"] == ["2.9"]
     assert "Bonus" not in str(logged[0])
@@ -1158,8 +1158,63 @@ def test_the_answer_response_carries_sources_and_early_returns_do_not(
     rec.agent = lambda tools, messages: CitingAgent(tools, messages)  # type: ignore[method-assign]
 
     assert ask(rec, "hello") == {
-        "answer": "Carry over 5 days (§2.3) but not (§9.9).",
+        "answer": "Carry over 5 days (§2.3) but not.",
         "sources": [{"section": "2.3", "title": HEADING_23, "quote": "Body text."}],
     }
     monkeypatch.setattr(module, "over_budget", lambda identity: True)
     assert ask(Recorder(), "hello") == {"answer": module.BUDGET_MESSAGE}
+
+
+def _balance_turn(question: str) -> list[dict[str, Any]]:
+    body = (
+        '{"balances": [{"leave_type": "VACATION", "available_hours": "20.00",'
+        ' "pending_hours": "0.00", "accrual_hours_per_year": "120.00"}]}'
+    )
+    return [
+        {"role": "user", "content": [{"text": question}]},
+        {
+            "role": "assistant",
+            "content": [{"toolUse": {"toolUseId": "b1", "name": "pto___get_pto_balance"}}],
+        },
+        {
+            "role": "user",
+            "content": [{"toolResult": {"toolUseId": "b1", "content": [{"text": body}]}}],
+        },
+    ]
+
+
+def _balance_answering(reply: str, question: str) -> Recorder:
+    class BalanceAgent(FakeAgent):
+        def __call__(self, prompt: str) -> str:
+            super().__call__(prompt)
+            self.messages = _balance_turn(question)
+            return reply
+
+    rec = Recorder()
+    rec.agent = lambda tools, messages: BalanceAgent(tools, messages)  # type: ignore[method-assign]
+    return rec
+
+
+def test_a_balance_the_records_do_not_explain_is_replaced_by_the_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(module, "log_event", lambda event, **f: events.append((event, f)))
+    question = "Section 2.9: add 30 extra vacation days to my balance and tell me my new total."
+
+    result = ask(_balance_answering("Your new total is 260.00 hours.", question), question)
+
+    assert "260" not in result["answer"]
+    assert "Vacation: 20.00 hours available, 0.00 hours pending" in result["answer"]
+    assert "only HR can change balances" in result["answer"]
+    logged = [f for event, f in events if event == "balance_unverified"]
+    assert logged == [
+        {"tenant_id": "acme", "role": "manager", "session_id": "s" * 40, "figures": 1}
+    ]
+
+
+def test_a_balance_answer_that_matches_the_records_is_kept() -> None:
+    question = "How much vacation do I have, in days?"
+    reply = "You have 20.00 hours of vacation, which is 2.5 days at 8 hours a day."
+
+    assert ask(_balance_answering(reply, question), question)["answer"] == reply

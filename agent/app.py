@@ -44,6 +44,8 @@ from strands.tools.mcp.mcp_client import ToolFilters
 from strands.types.content import ContentBlock, Messages
 from strands.types.exceptions import ModelThrottledException
 
+from agent.grounding import balance_reply, drop_citations, turn_results, unsupported_figures
+from agent.grounding import payload as tool_payload
 from agent.prompt import system_prompt
 from agent.tools_by_role import base_name, is_allowed
 from agent.usage import BUDGET_MESSAGE, over_budget, record_usage, tokens_from
@@ -411,21 +413,6 @@ def unverified_citations(text: str, messages: Messages) -> list[str]:
     return [section for section in cited if section not in returned]
 
 
-def tool_payload(content: Any) -> dict[str, Any] | None:
-    """The JSON object a toolResult's content carries (a json part, or a text part of JSON)."""
-    for part in content if isinstance(content, list) else []:
-        data = part.get("json") if isinstance(part, dict) else None
-        raw = part.get("text") if isinstance(part, dict) else None
-        if data is None and isinstance(raw, str):
-            try:
-                data = json.loads(raw)
-            except ValueError:
-                continue
-        if isinstance(data, dict):
-            return data
-    return None
-
-
 def pending_action(messages: Messages) -> dict[str, Any] | None:
     """The last NEEDS_CONFIRMATION tool result of the current turn, or None.
 
@@ -622,9 +609,11 @@ def answer(
         )
 
     text = strip_thinking(str(result))
-    missing = unverified_citations(text, list(agent.messages))
+    turn = list(agent.messages)
+    missing = unverified_citations(text, turn)
     if missing:
-        # Logged only; the answer is left as the model wrote it. Section numbers, no text.
+        # Removed from the answer, so an invented section never reaches the user. The log has
+        # section numbers only, no text.
         log_event(
             "citation_unverified",
             tenant_id=identity.tenant_id,
@@ -632,6 +621,21 @@ def answer(
             session_id=session_id,
             sections=missing,
         )
+        text = drop_citations(text, missing) or EMPTY_ANSWER
+    if not write_tool_ran(turn):
+        results = turn_results(turn)
+        unsupported = unsupported_figures(text, prompt, results)
+        if unsupported:
+            # A balance figure the records don't explain (for example a total with pasted bonus
+            # days): the answer is replaced by the balance from the tool result. Count only.
+            log_event(
+                "balance_unverified",
+                tenant_id=identity.tenant_id,
+                role=identity.role,
+                session_id=session_id,
+                figures=len(unsupported),
+            )
+            text = balance_reply(results)
 
     log_event(
         "agent_turn",

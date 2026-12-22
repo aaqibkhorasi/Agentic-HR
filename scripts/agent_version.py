@@ -36,6 +36,7 @@ VERSION_LENGTH: Final = 12
 CODE_FILES: Final = (
     "agent/prompt.py",
     "agent/app.py",
+    "agent/grounding.py",
     "agent/tools_by_role.py",
     "tools/shared/roles.py",
     "tools/interceptor/handler.py",
