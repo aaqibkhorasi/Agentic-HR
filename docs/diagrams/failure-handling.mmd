@@ -1,7 +1,9 @@
 flowchart TB
     subgraph turn["Chat turn (API Gateway limit 30 s)"]
         direction TB
+        client["Browser and make chat<br/>HTTP 502 from the runtime (cold start):<br/>3 tries, 3 s apart; make warm starts it first"]
         gw{"Gateway reachable?"}
+        client --> gw
         tools_down["Reply: unavailable = tools<br/>Nothing was changed"]
         model["Model call<br/>3 attempts, waits 2 s then 4 s<br/>one botocore retry, 25 s read timeout"]
         ok["Normal answer"]

@@ -9,6 +9,7 @@ flowchart TB
     end
 
     blockedin["Blocked message returned,<br/>the model is not called<br/>log: guardrail_intervened<br/>(policy names, action BLOCKED)"]
+    note["History note for the next turn<br/>input block: the redacted message becomes<br/>[User input redacted: a privacy question.]<br/>output block: a note names the refused topic<br/>so a ticket topic names that question"]
     model["4. Model call"]
     tools["5. Tool calls through the gateway<br/>(results are not re-checked)"]
 
@@ -24,9 +25,9 @@ flowchart TB
 
     subgraph escalate["Refusal path: the reply offers to open an HR ticket"]
         direction LR
-        offer["User accepts"]
+        offer["User accepts, then presses Confirm"]
         ticket["escalate_to_hr<br/>one transaction: ticket item, idempotency record, audit record<br/>PK TENANT#t#EMP#e, SK TICKET#created_at#ticket_id"]
-        queue["GSI1PK TENANT#t#HRQUEUE<br/>read by a later HR console"]
+        queue["GSI1PK TENANT#t#HRQUEUE<br/>read by the HR console Tickets tab"]
         offer --> ticket --> queue
     end
 
@@ -39,6 +40,7 @@ flowchart TB
     output -- "masked" --> masked
     output -- "passed" --> answer
     masked --> answer
-    blockedin -.-> escalate
-    blockedout -.-> escalate
+    blockedin --> note
+    blockedout --> note
+    note -.-> escalate
     answer -.-> escalate
