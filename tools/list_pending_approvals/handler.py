@@ -21,7 +21,7 @@ from tools.shared.errors import guarded
 from tools.shared.hours import hours
 from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
-from tools.shared.requests import pending_for_approver, tenant_pk
+from tools.shared.requests import PENDING, own_requests, pending_for_approver, tenant_pk
 from tools.shared.roles import APPROVER_ROLES, not_allowed
 from tools.shared.tenant_data import tenant_table
 
@@ -29,6 +29,10 @@ TOOL: Final = "list_pending_approvals"
 MAX_PENDING: Final = 50
 MAX_LINES: Final = 12
 MAX_LINE_CHARS: Final = 300
+OWN_PENDING_NOTE: Final = (
+    "Your own pending requests are not in this list: no one can approve or reject their own "
+    "request. Each one waits for your approver."
+)
 
 
 def _employee_name(table: Any, identity: Identity, employee_id: str, cache: dict[str, str]) -> str:
@@ -61,8 +65,12 @@ def list_pending(identity: Identity, table: Any) -> dict[str, Any]:
     if identity.role not in APPROVER_ROLES:
         return not_allowed()
     items = pending_for_approver(table, identity)
+    # Said in the result so a request to approve one's own request gets the reason, not just
+    # an empty queue. Count only: the caller's own requests are listed by get_my_requests.
+    own = sum(1 for i in own_requests(table, identity) if i.get("status") == PENDING)
+    note = {"own_pending": own, "own_pending_note": OWN_PENDING_NOTE} if own else {}
     if not items:
-        return {"requests": [], "message": "Nothing is waiting for your approval."}
+        return {"requests": [], "message": "Nothing is waiting for your approval.", **note}
     names: dict[str, str] = {}
     requests = [
         {
@@ -79,7 +87,7 @@ def list_pending(identity: Identity, table: Any) -> dict[str, Any]:
         }
         for i in items[:MAX_PENDING]
     ]
-    result: dict[str, Any] = {"requests": requests}
+    result: dict[str, Any] = {"requests": requests, **note}
     if len(items) > MAX_PENDING:
         result["message"] = f"{len(items)} requests are waiting; showing the oldest {MAX_PENDING}."
     return result

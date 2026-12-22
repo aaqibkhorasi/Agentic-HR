@@ -60,6 +60,20 @@ def test_another_managers_requests_never_appear(table: Any) -> None:
     }
 
 
+def test_the_callers_own_pending_request_is_explained_not_listed(table: Any) -> None:
+    own = book(SOFIA, "2027-04-05", "2027-04-06", table)
+
+    result = list_pending(SOFIA, table)
+
+    assert own["request_id"] not in [r["request_id"] for r in result["requests"]]
+    assert result["own_pending"] == 1
+    assert "no one can approve or reject their own request" in result["own_pending_note"]
+
+
+def test_no_own_note_without_an_own_pending_request(table: Any) -> None:
+    assert "own_pending" not in list_pending(SOFIA, table)
+
+
 def test_decided_requests_leave_the_queue(table: Any) -> None:
     done = book(LIAM, "2027-04-05", "2027-04-09", table)
     table.update_item(
