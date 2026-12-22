@@ -6,12 +6,12 @@ from typing import Any
 
 import pytest
 
-from auth.pre_token import InvalidIdentityError
+from auth.pre_token import Identity, InvalidIdentityError
 from tests.unit.request_helpers import AVA, LIAM, NOW, table
 from tests.unit.request_helpers import cancel_confirmed as cancel
 from tests.unit.request_helpers import submit_confirmed as submit
 from tests.unit.tool_helpers import tool_context
-from tools.get_my_requests.handler import MAX_REQUESTS, handler, my_requests
+from tools.get_my_requests.handler import MAX_REQUESTS, OWN_ONLY_NOTE, handler, my_requests
 
 __all__ = ["table"]
 
@@ -52,14 +52,24 @@ def test_lists_own_requests_active_first(table: Any) -> None:
                 "status": "CANCELLED",
                 "created_at": "2027-03-01T09:30:00.000+00:00",
             },
-        ]
+        ],
+        "scope_note": OWN_ONLY_NOTE,
     }
     assert "private" not in str(result)
 
 
 def test_other_employees_requests_are_not_listed(table: Any) -> None:
     book("2027-04-05", "2027-04-09", who=AVA)(table)
-    assert my_requests(LIAM, table) == {"requests": [], "message": "You have no requests."}
+    assert my_requests(LIAM, table) == {
+        "requests": [],
+        "message": "You have no requests.",
+        "scope_note": OWN_ONLY_NOTE,
+    }
+
+
+def test_an_approver_gets_no_scope_note(table: Any) -> None:
+    sofia = Identity("acme", "e004", "manager")
+    assert "scope_note" not in my_requests(sofia, table)
 
 
 def test_the_list_is_capped(table: Any) -> None:

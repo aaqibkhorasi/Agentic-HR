@@ -18,10 +18,17 @@ from tools.shared.errors import guarded
 from tools.shared.identity import identity_from_context, session_id_from_context
 from tools.shared.logs import elapsed_ms, log_event, tool_name
 from tools.shared.requests import ACTIVE_STATUSES, own_requests, request_view
+from tools.shared.roles import APPROVER_ROLES
 from tools.shared.tenant_data import tenant_table
 
 TOOL: Final = "get_my_requests"
 MAX_REQUESTS: Final = 50
+# Said in the result so an employee who asks for their team's pending approvals gets the
+# reason, not "nothing is pending on your team" from their own list.
+OWN_ONLY_NOTE: Final = (
+    "These are only your own requests. Requests waiting for approval on a team are shown "
+    "only to managers and HR."
+)
 
 
 def _by_start(item: dict[str, Any]) -> tuple[str, str]:
@@ -29,6 +36,14 @@ def _by_start(item: dict[str, Any]) -> tuple[str, str]:
 
 
 def my_requests(identity: Identity, table: Any) -> dict[str, Any]:
+    """The caller's requests; for a role that cannot approve, with OWN_ONLY_NOTE."""
+    result = _listed(identity, table)
+    if identity.role not in APPROVER_ROLES:
+        result["scope_note"] = OWN_ONLY_NOTE
+    return result
+
+
+def _listed(identity: Identity, table: Any) -> dict[str, Any]:
     """Active requests (pending, approved) always come first, soonest start first.
 
     The rest of the MAX_REQUESTS slots go to the other requests with the latest start
