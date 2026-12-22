@@ -342,15 +342,16 @@ def result_sections(content: Any) -> set[str]:
     return set(result_hits(content))
 
 
-def searched_hits(messages: Messages) -> dict[str, str]:
+def searched_hits(messages: Messages, *, whole: bool = False) -> dict[str, str]:
     """Section id -> chunk text that search_policy returned in the current turn.
 
-    The turn is everything after the last user text; the first text seen for an id is kept.
+    The turn is everything after the last user text (or the whole kept history when ``whole``);
+    the first text seen for an id is kept.
     """
     start = 0
     for index, message in enumerate(messages):
         content = message.get("content") or []
-        if message.get("role") == "user" and any("text" in part for part in content):
+        if not whole and message.get("role") == "user" and any("text" in part for part in content):
             start = index
     names: dict[str, str] = {}
     hits: dict[str, str] = {}
@@ -621,7 +622,12 @@ def answer(
             session_id=session_id,
             sections=missing,
         )
-        text = drop_citations(text, missing) or EMPTY_ANSWER
+        # A section a search returned earlier in the conversation is a real section, so only
+        # ids that no search in the kept history returned are removed from the text.
+        earlier = set(searched_hits(turn, whole=True))
+        invented = [section for section in missing if section not in earlier]
+        if invented:
+            text = drop_citations(text, invented) or EMPTY_ANSWER
     if not write_tool_ran(turn):
         results = turn_results(turn)
         unsupported = unsupported_figures(text, prompt, results)

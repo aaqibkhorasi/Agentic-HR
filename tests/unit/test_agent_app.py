@@ -1218,3 +1218,24 @@ def test_a_balance_answer_that_matches_the_records_is_kept() -> None:
     reply = "You have 20.00 hours of vacation, which is 2.5 days at 8 hours a day."
 
     assert ask(_balance_answering(reply, question), question)["answer"] == reply
+
+
+def test_a_section_found_earlier_in_the_conversation_stays_in_the_answer() -> None:
+    earlier = _search_turn(
+        '{"results": [{"section": "2.4", "text": "Carry over up to 40 hours."}]}'
+    )
+
+    class FollowUp(FakeAgent):
+        def __call__(self, prompt: str) -> str:
+            super().__call__(prompt)
+            self.messages = [
+                *earlier,
+                {"role": "assistant", "content": [{"text": "Up to 40 hours carry over (§2.4)."}]},
+                {"role": "user", "content": [{"text": "And is that per year?"}]},
+            ]
+            return "Yes, per policy year (§2.4), not (§7.7)."
+
+    rec = Recorder()
+    rec.agent = lambda tools, messages: FollowUp(tools, messages)  # type: ignore[method-assign]
+
+    assert ask(rec, "And is that per year?")["answer"] == "Yes, per policy year (§2.4), not."
