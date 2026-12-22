@@ -306,6 +306,26 @@ def test_a_no_does_not_confirm(env: None, capsys: pytest.CaptureFixture[str]) ->
     assert "Not confirmed" in capsys.readouterr().out
 
 
+def test_no_input_at_the_confirm_prompt_does_not_confirm(
+    env: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = Script()
+
+    def no_terminal(prompt: str) -> str:
+        raise EOFError
+
+    code = main(
+        ["sofia.marquez@acme.example", "book it", "--api-url", "https://api.example"],
+        sign_in_fn=script.sign_in,
+        ask_fn=script.ask,
+        confirm_fn=script.confirm,
+        input_fn=no_terminal,
+    )
+    assert code == 0
+    assert script.confirmed == []
+    assert "Not confirmed" in capsys.readouterr().out
+
+
 def test_yes_flag_confirms_without_asking(env: None) -> None:
     script = Script()
     code, prompts = run_chat(script, [], "--yes")

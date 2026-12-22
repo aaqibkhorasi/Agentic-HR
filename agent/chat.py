@@ -130,6 +130,16 @@ def describe_action(pending: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _ask_yes(input_fn: Callable[[str], str]) -> bool:
+    """True only for an explicit yes; no input (for example no terminal) counts as no."""
+    try:
+        answer = input_fn("Confirm? [y/N] ")
+    except EOFError:
+        print()
+        return False
+    return answer.strip().lower() in ("y", "yes")
+
+
 def confirm_pending(
     result: dict[str, Any],
     *,
@@ -160,7 +170,7 @@ def confirm_pending(
             print("The action still needs confirmation; stopping. Ask again to start over.")
             return last
         seen.add(action_id)
-        if not auto_yes and input_fn("Confirm? [y/N] ").strip().lower() not in ("y", "yes"):
+        if not auto_yes and _ask_yes(input_fn) is False:
             print("Not confirmed; nothing was done.")
             return last
         status = confirm_fn(api_url, token, action_id)
