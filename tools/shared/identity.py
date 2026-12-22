@@ -27,7 +27,6 @@ from auth.pre_token import Identity, InvalidIdentityError, parse_identity
 TENANT_HEADER: Final = "x-tenant-id"
 EMPLOYEE_HEADER: Final = "x-employee-id"
 ROLE_HEADER: Final = "x-role"
-IDENTITY_HEADERS: Final = (TENANT_HEADER, EMPLOYEE_HEADER, ROLE_HEADER)
 SESSION_HEADER: Final = "x-session-id"
 _SESSION_ID: Final = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 

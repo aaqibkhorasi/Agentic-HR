@@ -32,7 +32,6 @@ class Score(TypedDict, total=False):
     passed: int
     pass_rate_bps: int
     repeat: int
-    seeded_from: str
 
 
 class NotRecordable(Exception):

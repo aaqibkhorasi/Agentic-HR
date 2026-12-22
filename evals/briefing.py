@@ -74,8 +74,6 @@ _RECOMMENDATION: Final = re.compile(
     re.I,
 )
 
-Generate = Callable[[str, Briefing], Summary]
-
 
 class BriefingCaseError(ValueError):
     """The case file is malformed."""
