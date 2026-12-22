@@ -148,3 +148,18 @@ def test_our_code_wins_over_a_dependency_with_the_same_name(tmp_path: Path) -> N
 
     with zipfile.ZipFile(dest) as archive:
         assert archive.read("main.py") == b"ours"
+
+
+def test_the_otel_launcher_is_the_only_executable(tmp_path: Path) -> None:
+    from scripts.build import OTEL_LAUNCHER
+
+    dest = tmp_path / "agent.zip"
+    write_zip(dest, [("main.py", b"print(1)\n"), OTEL_LAUNCHER])
+
+    with zipfile.ZipFile(dest) as archive:
+        modes = {i.filename: (i.external_attr >> 16) & 0o777 for i in archive.infolist()}
+        launcher = archive.read(OTEL_LAUNCHER[0]).decode()
+    assert modes[OTEL_LAUNCHER[0]] == 0o755
+    assert modes["main.py"] == 0o644
+    assert launcher.startswith("#!/usr/bin/env python3\n")
+    assert "auto_instrumentation import run" in launcher

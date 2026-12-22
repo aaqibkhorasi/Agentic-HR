@@ -109,7 +109,8 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
 
   agent_runtime_artifact {
     code_configuration {
-      entry_point = ["main.py"]
+      # ADOT starts the agent so Strands spans reach AgentCore observability.
+      entry_point = ["opentelemetry-instrument", "main.py"]
       runtime     = "PYTHON_3_12"
 
       code {
@@ -160,6 +161,12 @@ resource "aws_bedrockagentcore_agent_runtime" "agent" {
     # Daily token budget (tools/shared/usage.py): per-tenant map, then the default.
     DAILY_TOKEN_BUDGETS        = jsonencode(var.daily_token_budgets)
     DAILY_TOKEN_BUDGET_DEFAULT = tostring(var.daily_token_budget_default)
+
+    # Traces carry timings, tokens, tool names and status, never message text: an empty
+    # unredacted list makes Strands redact every prompt, answer, tool input and tool result,
+    # and the Bedrock auto-instrumentation does not copy message content.
+    OTEL_SEMCONV_STABILITY_OPT_IN                      = "gen_ai_unredacted_attributes="
+    OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT = "false"
   }
 
   depends_on = [aws_iam_role_policy.runtime, aws_iam_role_policy.runtime_assume_data]

@@ -12,6 +12,7 @@ agent = [
     "strands-agents>=1.70,<2",
     "bedrock-agentcore>=1.30,<2",
     "mcp>=2.3,<3",
+    "aws-opentelemetry-distro>=0.18.0",
 ]
 # Packaged into the tool Lambdas zip, so the s3vectors client is the tested version.
 tools = [

@@ -131,6 +131,17 @@ TOOLS_SOURCES: Final = (
     "workflows/policy/reindex.py",
 )
 AGENT_MAIN: Final = b'from agent.app import app\n\nif __name__ == "__main__":\n    app.run()\n'
+# The runtime starts the agent with `opentelemetry-instrument main.py` and looks for this
+# launcher in the zip. pip's own launcher names the build machine's Python, so a portable
+# one is written instead; it is the only executable file in the zip.
+OTEL_LAUNCHER: Final = (
+    "bin/opentelemetry-instrument",
+    b"#!/usr/bin/env python3\n"
+    b"import sys\n\n"
+    b"from opentelemetry.instrumentation.auto_instrumentation import run\n\n"
+    b'if __name__ == "__main__":\n'
+    b"    sys.exit(run())\n",
+)
 
 _SKIP_PARTS: Final = frozenset({"__pycache__", "tests"})
 _SKIP_SUFFIXES: Final = (".pyc", ".pyo")
@@ -164,7 +175,8 @@ def write_zip(dest: Path, files: Iterable[tuple[str, Path | bytes]]) -> None:
             source = seen[name]
             data = source if isinstance(source, bytes) else source.read_bytes()
             info = zipfile.ZipInfo(name, FIXED_TIME)
-            info.external_attr = 0o100644 << 16
+            mode = 0o100755 if name == OTEL_LAUNCHER[0] else 0o100644
+            info.external_attr = mode << 16
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, data)
 
@@ -224,7 +236,12 @@ def build(work: Path) -> list[Path]:
     agent_zip, tools_zip = DIST / "agent.zip", DIST / "tools.zip"
     write_zip(
         agent_zip,
-        [*dependency_files(agent_deps), *sources(AGENT_SOURCES), ("main.py", AGENT_MAIN)],
+        [
+            *dependency_files(agent_deps),
+            *sources(AGENT_SOURCES),
+            ("main.py", AGENT_MAIN),
+            OTEL_LAUNCHER,
+        ],
     )
     write_zip(tools_zip, [*dependency_files(tools_deps), *sources(TOOLS_SOURCES)])
     agent_version.write(DIST / "agent_version.txt")
