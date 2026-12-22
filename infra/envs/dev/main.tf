@@ -132,6 +132,10 @@ module "observability" {
 
   name_prefix                  = local.name_prefix
   runtime_id                   = module.agent.runtime_id
+  runtime_arn                  = module.agent.runtime_arn
+  gateway_arn                  = module.agent.gateway_arn
+  trace_agentcore              = true
+  enable_transaction_search    = true
   tool_log_groups              = module.agent.tool_log_groups
   api_log_groups               = module.api.api_log_groups
   approval_state_machine_arn   = module.workflows.state_machine_arn

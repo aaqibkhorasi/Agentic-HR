@@ -57,3 +57,8 @@ output "runtime_agent_version" {
   description = "Agent version the runtime runs: the pinned zip's (\"unknown\" when it has no metadata) or the version of this build."
   value       = local.runtime_agent_version
 }
+
+output "gateway_arn" {
+  description = "Gateway ARN."
+  value       = aws_bedrockagentcore_gateway.tools.gateway_arn
+}

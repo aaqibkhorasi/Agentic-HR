@@ -87,3 +87,27 @@ variable "dlq_name" {
   description = "Name of the async dead-letter queue. An alarm fires when it holds a message."
   type        = string
 }
+
+variable "runtime_arn" {
+  description = "Agent runtime ARN, whose AgentCore spans are sent to X-Ray."
+  type        = string
+  default     = ""
+}
+
+variable "gateway_arn" {
+  description = "Gateway ARN, whose AgentCore spans (one per tool call) are sent to X-Ray."
+  type        = string
+  default     = ""
+}
+
+variable "trace_agentcore" {
+  description = "Send the runtime's and the gateway's AgentCore spans to X-Ray."
+  type        = bool
+  default     = false
+}
+
+variable "enable_transaction_search" {
+  description = "Turn on CloudWatch Transaction Search for the account and Region. One environment per account sets this."
+  type        = bool
+  default     = false
+}

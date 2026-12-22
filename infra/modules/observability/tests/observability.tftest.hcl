@@ -285,3 +285,38 @@ run "agent_unavailable_has_a_filter_and_an_alarm" {
     error_message = "missing data is fine and the alarm goes to the alarms topic"
   }
 }
+
+run "tracing_is_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(aws_xray_trace_segment_destination.this) == 0 && length(aws_cloudwatch_log_delivery.traces) == 0
+    error_message = "tracing must be opt-in, and Transaction Search set by one environment only"
+  }
+}
+
+run "tracing_sends_runtime_and_gateway_spans_to_xray" {
+  command = plan
+
+  variables {
+    runtime_arn               = "arn:aws:bedrock-agentcore:us-east-1:111111111111:runtime/agentic_hr_test_agent-AbCdEfGhIj"
+    gateway_arn               = "arn:aws:bedrock-agentcore:us-east-1:111111111111:gateway/agentic-hr-test-tools-abc"
+    trace_agentcore           = true
+    enable_transaction_search = true
+  }
+
+  assert {
+    condition     = aws_xray_trace_segment_destination.this[0].destination == "CloudWatchLogs"
+    error_message = "Transaction Search must store spans in CloudWatch Logs"
+  }
+
+  assert {
+    condition     = toset(keys(aws_cloudwatch_log_delivery_source.traces)) == toset(["runtime", "gateway"]) && alltrue([for s in aws_cloudwatch_log_delivery_source.traces : s.log_type == "TRACES"])
+    error_message = "the runtime and the gateway must each have a TRACES delivery source"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_delivery_destination.xray[0].delivery_destination_type == "XRAY"
+    error_message = "spans must go to X-Ray"
+  }
+}
