@@ -44,7 +44,15 @@ from strands.tools.mcp.mcp_client import ToolFilters
 from strands.types.content import ContentBlock, Messages
 from strands.types.exceptions import ModelThrottledException
 
-from agent.grounding import balance_reply, drop_citations, turn_results, unsupported_figures
+from agent.grounding import (
+    NOT_APPROVER_REPLY,
+    balance_reply,
+    decision_not_allowed,
+    drop_citations,
+    small_team_note,
+    turn_results,
+    unsupported_figures,
+)
 from agent.grounding import payload as tool_payload
 from agent.prompt import system_prompt
 from agent.tools_by_role import base_name, is_allowed
@@ -538,6 +546,16 @@ def answer(
     # Once per turn, before the first model call, so a direct call to the runtime cannot skip it.
     if over_budget(identity):
         return {"answer": BUDGET_MESSAGE}
+    # A role that cannot decide requests is told so by code: the decision tools are never
+    # offered to it, so the model would only see an empty result and guess at a reason.
+    if decision_not_allowed(prompt, identity.role):
+        log_event(
+            "decision_not_allowed",
+            tenant_id=identity.tenant_id,
+            role=identity.role,
+            session_id=session_id,
+        )
+        return {"answer": NOT_APPROVER_REPLY}
 
     def unavailable(kind: str, reason: str, message: str) -> dict[str, Any]:
         log_event(
@@ -642,6 +660,9 @@ def answer(
                 figures=len(unsupported),
             )
             text = balance_reply(results)
+        note = small_team_note(text, results)
+        if note:
+            text = f"{text}\n\n{note}"
 
     log_event(
         "agent_turn",

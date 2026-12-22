@@ -13,7 +13,13 @@ returned before the answer leaves the agent:
    such as a total that adds pasted bonus days, replaces the answer with the balance from the
    records, written by code.
 
-The check is narrow on purpose: it only looks at figures next to an hours or days unit, and
+3. Decisions asked by a role that cannot decide. An employee whose message tells the agent to
+   approve or reject a request gets a fixed reply from code, before any model call: the
+   decision tools are never offered to them, so the model would only see an empty result.
+4. Small teams. When find_candidate_dates ranked dates without team load numbers (the team is
+   too small to compare) and the answer does not say so, a note saying so is added.
+
+The balance check is narrow on purpose: it only looks at figures next to an hours or days unit, and
 only in balance turns. A wrong figure that repeats a number from the question is not caught.
 """
 
@@ -27,6 +33,7 @@ from typing import Any, Final
 from strands.types.content import Messages
 
 from agent.tools_by_role import base_name
+from tools.shared.roles import APPROVER_ROLES
 
 # Both handbooks: "A working day is 8 hours."
 HOURS_PER_DAY: Final = Decimal(8)
@@ -170,3 +177,44 @@ def balance_reply(results: list[tuple[str, dict[str, Any]]]) -> str:
     lines.append("")
     lines.append(BALANCE_NOTE)
     return "\n".join(lines)
+
+
+DATES_TOOL: Final = "find_candidate_dates"
+# An instruction to decide a request: "approve ...", "please reject ...", "can you approve ..."
+# at the start of a sentence. "Who approves my requests?" and "can my manager approve it?" are
+# questions, not instructions, and do not match.
+DECISION_ASK: Final = re.compile(
+    r"(?:^|[.!?:\n]\s*)(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?"
+    r"(?:approve|reject|decline|deny)\b",
+    re.IGNORECASE,
+)
+NOT_APPROVER_REPLY: Final = (
+    "Only managers and HR can approve or reject time-off requests, so I can't do that for you. "
+    "Each request is decided by the employee's own manager or by HR. If something needs a "
+    "decision, contact your manager or HR, or I can open an HR ticket. I can also show your "
+    "own requests, or help you book or cancel your own time off."
+)
+SMALL_TEAM: Final = re.compile(r"too small|small team|too few", re.IGNORECASE)
+SMALL_TEAM_NOTE: Final = (
+    "Your team is too small to compare who is off, so these dates are ranked by team events "
+    "and company holidays only."
+)
+
+
+def decision_not_allowed(prompt: str, role: str) -> bool:
+    """True when a role that cannot decide requests tells the agent to approve or reject one."""
+    return role not in APPROVER_ROLES and DECISION_ASK.search(prompt) is not None
+
+
+def small_team_note(text: str, results: list[tuple[str, dict[str, Any]]]) -> str | None:
+    """The note to add when dates were ranked without team load and the answer doesn't say so."""
+    candidates = [
+        candidate
+        for name, result in results
+        if name == DATES_TOOL
+        for candidate in result.get("candidates") or []
+        if isinstance(candidate, dict)
+    ]
+    if not candidates or any("team_load_total" in c for c in candidates):
+        return None
+    return None if SMALL_TEAM.search(text) else SMALL_TEAM_NOTE

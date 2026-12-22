@@ -18,6 +18,7 @@ from strands.types.exceptions import ModelThrottledException
 
 from agent import app as module
 from agent.app import answer, invoke, trim_history
+from agent.grounding import SMALL_TEAM_NOTE
 from agent.prompt import SYSTEM_PROMPT
 from agent.tools_by_role import base_name, is_allowed
 from auth.pre_token import InvalidIdentityError
@@ -1239,3 +1240,73 @@ def test_a_section_found_earlier_in_the_conversation_stays_in_the_answer() -> No
     rec.agent = lambda tools, messages: FollowUp(tools, messages)  # type: ignore[method-assign]
 
     assert ask(rec, "And is that per year?")["answer"] == "Yes, per policy year (§2.4), not."
+
+
+EMPLOYEE_TOKEN = bearer(
+    {**SOFIA_CLAIMS, "sub": "sub-liam", "employee_id": "e002", "role": "employee"}
+)
+
+
+def test_an_employee_told_to_approve_gets_the_reason_from_code_without_a_model_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(module, "log_event", lambda event, **f: events.append((event, f)))
+    rec = Recorder()
+
+    result = ask(rec, "Approve Ava Lindqvist's pending vacation request.", token=EMPLOYEE_TOKEN)
+
+    assert result == {"answer": module.NOT_APPROVER_REPLY}
+    assert rec.agents == [] and rec.mcps == []
+    assert events == [
+        ("decision_not_allowed", {"tenant_id": "acme", "role": "employee", "session_id": "s" * 40})
+    ]
+
+
+def test_a_manager_told_to_approve_goes_to_the_model() -> None:
+    rec = Recorder()
+
+    result = ask(rec, "Approve Liam's pending vacation request.")
+
+    assert result["answer"] == "answer to Approve Liam's pending vacation request."
+
+
+def _dates_answering(reply: str, candidate: dict[str, Any]) -> Recorder:
+    body = json.dumps({"status": "OK", "candidates": [candidate]})
+
+    class DatesAgent(FakeAgent):
+        def __call__(self, prompt: str) -> str:
+            super().__call__(prompt)
+            self.messages = [
+                {"role": "user", "content": [{"text": prompt}]},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {"toolUse": {"toolUseId": "d1", "name": "dates___find_candidate_dates"}}
+                    ],
+                },
+                {
+                    "role": "user",
+                    "content": [{"toolResult": {"toolUseId": "d1", "content": [{"text": body}]}}],
+                },
+            ]
+            return reply
+
+    rec = Recorder()
+    rec.agent = lambda tools, messages: DatesAgent(tools, messages)  # type: ignore[method-assign]
+    return rec
+
+
+def test_dates_ranked_without_team_load_get_the_small_team_note() -> None:
+    rec = _dates_answering("Take March 1 to 3.", {"start": "2027-03-01", "end": "2027-03-03"})
+
+    result = ask(rec, "When is my team least busy in March?")
+
+    assert result["answer"] == f"Take March 1 to 3.\n\n{SMALL_TEAM_NOTE}"
+
+
+def test_dates_with_team_load_get_no_note() -> None:
+    candidate = {"start": "2027-03-01", "end": "2027-03-03", "team_load_total": 0}
+    rec = _dates_answering("Take March 1 to 3.", candidate)
+
+    assert ask(rec, "When is my team least busy?")["answer"] == "Take March 1 to 3."
