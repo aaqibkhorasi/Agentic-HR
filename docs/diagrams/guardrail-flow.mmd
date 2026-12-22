@@ -21,6 +21,7 @@ flowchart TB
 
     blockedout["Blocked message returned<br/>log: guardrail_intervened<br/>(policy names, action BLOCKED)"]
     masked["Masked reply returned<br/>log: guardrail_intervened<br/>(policy names, action ANONYMIZED)"]
+    checks["Answer checks in code<br/>remove sections no search returned;<br/>replace a balance figure the records<br/>don't explain with the records"]
     answer["7. Answer to the user"]
 
     subgraph escalate["Refusal path: the reply offers to open an HR ticket"]
@@ -38,8 +39,9 @@ flowchart TB
     model --> output
     output -- "blocked" --> blockedout
     output -- "masked" --> masked
-    output -- "passed" --> answer
-    masked --> answer
+    output -- "passed" --> checks
+    masked --> checks
+    checks --> answer
     blockedin --> note
     blockedout --> note
     note -.-> escalate
