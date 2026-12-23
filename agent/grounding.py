@@ -8,8 +8,10 @@ returned before the answer leaves the agent:
    anyway; this removes the invented label from the words too.
 2. Balance figures. When get_pto_balance ran this turn and no write tool did, every hours or
    days figure in the answer must be explained by the records: a figure from any tool result
-   or from the question, a balance (available, pending or both) in hours or in days, or a
-   balance minus an amount from the question (in hours, or in days of 8 hours). Anything else,
+   or from the question (a tool figure also in hours or days of 8 hours), a balance
+   (available, pending or both) in hours or in days, or a balance minus an amount from the
+   question or a tool result, such as a carryover limit (in hours, or in days of 8 hours).
+   Nothing is ever added to a balance. Anything else,
    such as a total that adds pasted bonus days, replaces the answer with the balance from the
    records, written by code.
 
@@ -148,9 +150,14 @@ def unsupported_figures(
     if not rows:
         return []
     asked = numbers_in(prompt)
-    known = set(asked) | {HOURS_PER_DAY.quantize(CENT)}
+    found: set[Decimal] = set()
     for _, data in results:
-        known |= numbers_in(json.dumps(data))
+        found |= numbers_in(json.dumps(data))
+    # A figure from the records or the handbook may be given in hours or in days.
+    known = set(asked) | found | {HOURS_PER_DAY.quantize(CENT)}
+    known |= {(n * HOURS_PER_DAY).quantize(CENT) for n in found}
+    known |= {(n / HOURS_PER_DAY).quantize(CENT) for n in found}
+    taken = asked | found
     for row in rows:
         available = _amount(row.get("available_hours"))
         pending = _amount(row.get("pending_hours"))
@@ -158,7 +165,7 @@ def unsupported_figures(
         if available is not None and pending is not None:
             bases.append(available + pending)
         for base in bases:
-            for hours in [base] + [base - n * k for n in asked for k in (1, HOURS_PER_DAY)]:
+            for hours in [base] + [base - n * k for n in taken for k in (1, HOURS_PER_DAY)]:
                 known.add(hours.quantize(CENT))
                 known.add((hours / HOURS_PER_DAY).quantize(CENT))
     figures = [_amount(match) for match in FIGURE.findall(text)]

@@ -103,6 +103,27 @@ def test_figures_from_other_tool_results_this_turn_pass() -> None:
     assert check(answer, "Can I carry over?", *tools) == []
 
 
+CARRYOVER = (
+    '{"results": [{"section": "2.3", "text": "You may carry up to 5 days of unused vacation'
+    ' into the next policy year."}]}'
+)
+
+
+def test_handbook_days_in_hours_and_what_is_left_pass() -> None:
+    answer = (
+        "You can carry over up to 5 days (40 hours) (§2.3). With pending time you have 120 hours, "
+        "so 80 hours, or 10 days, would be forfeited."
+    )
+    tools = (("pto___get_pto_balance", BALANCE), ("policy___search_policy", CARRYOVER))
+    assert check(answer, "How much vacation can I carry over?", *tools) == []
+
+
+def test_adding_a_handbook_figure_to_the_balance_is_still_flagged() -> None:
+    answer = "With carryover you will have 144 hours."
+    tools = (("pto___get_pto_balance", BALANCE), ("policy___search_policy", CARRYOVER))
+    assert check(answer, "How much next year?", *tools) == [Decimal("144.00")]
+
+
 def test_only_the_latest_turn_counts() -> None:
     old = turn("old question", ("pto___get_pto_balance", BALANCE))
     new = [*old, {"role": "user", "content": [{"text": "And now?"}]}]
