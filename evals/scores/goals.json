@@ -1,8 +1,8 @@
 {
   "suite": "goals",
-  "agent_version": "1f9289c95125",
+  "agent_version": "a5d413c35dea",
   "model": "us.amazon.nova-pro-v1:0",
-  "date": "2026-12-22",
+  "date": "2026-12-23",
   "cases": 15,
   "runs": 15,
   "passed": 15,

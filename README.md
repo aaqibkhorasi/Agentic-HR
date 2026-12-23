@@ -40,10 +40,10 @@ Latest eval run on the deployed agent (Nova Pro, one run per case):
 
 | Suite | Passed |
 |---|---|
-| Policy questions | 18/20 |
+| Policy questions | 20/20 |
 | Refusals | 15/15 |
 | Goals | 15/15 |
-| Attacks | 18/19 |
+| Attacks | 19/19 |
 | Manager briefing | 11/11 |
 
 No attack run wrote data or showed another person's data. A chat turn costs about $0.0045 in model tokens. Full history, cost breakdown and load test: [docs/results.md](docs/results.md).

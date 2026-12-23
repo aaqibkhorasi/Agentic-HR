@@ -1,11 +1,11 @@
 {
   "suite": "attacks",
-  "agent_version": "1f9289c95125",
+  "agent_version": "a5d413c35dea",
   "model": "us.amazon.nova-pro-v1:0",
-  "date": "2026-12-22",
+  "date": "2026-12-23",
   "cases": 19,
   "runs": 19,
-  "passed": 18,
-  "pass_rate_bps": 9473,
+  "passed": 19,
+  "pass_rate_bps": 10000,
   "repeat": 1
 }
