@@ -8,7 +8,7 @@ The model picks tools and writes answers. Everything that has to be true lives i
 
 ## Write-up
 
-A four-part series on dev.to walks through the design, with diagrams, code and screenshots:
+A [four-part series on dev.to](https://dev.to/akhorasi/series/48914) walks through the design, with diagrams, code and screenshots:
 
 1. [The architecture and one chat turn](https://dev.to/akhorasi/treat-the-model-as-untrusted-part-1-the-architecture-of-a-safe-multi-tenant-hr-agent-on-aws-npm)
 2. [Identity and the Gateway interceptor](https://dev.to/akhorasi/treat-the-model-as-untrusted-part-2-identity-and-the-agentcore-gateway-interceptor-8c5)
