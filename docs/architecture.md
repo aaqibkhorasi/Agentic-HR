@@ -504,7 +504,7 @@ The gateway lists every tool to every role (filtering the listing would need a R
 
 - Unit tests for each tool Lambda and the rules engine (pytest, moto for DynamoDB).
 - Integration tests against a dev stack.
-- Load test (run 2026-12-18): 50 tenants and 5,000 employees in the data, 100 sign-in users (a chat needs a signed-in user; more users would not change latency or cost), read-only questions, p50/p95/p99 latency and cost per metered turn. At 0.2 turns/s all 60 turns answered (p95 14.5 s); at 2 turns/s Bedrock throttling pushed turns past the 30 s API Gateway limit. Numbers in the [README](../README.md#load-test).
+- Load test (run 2026-12-18): 50 tenants and 5,000 employees in the data, 100 sign-in users (a chat needs a signed-in user; more users would not change latency or cost), read-only questions, p50/p95/p99 latency and cost per metered turn. At 0.2 turns/s all 60 turns answered (p95 14.5 s); at 2 turns/s Bedrock throttling pushed turns past the 30 s API Gateway limit. Numbers in [results](results.md#load-test).
 
 ## Repo layout
 
